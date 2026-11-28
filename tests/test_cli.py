@@ -1,0 +1,280 @@
+import plistlib
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+
+from lineups_agent import cli, paths
+from lineups_agent.config import load_config
+from lineups_agent.models import Move
+from lineups_agent.runner import LeagueOutcome
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def fake_tools(monkeypatch):
+    """Hermetic uv/claude: real executables that exist everywhere."""
+    real = load_config
+
+    def cfg(*a, **k):
+        c = real(*a, **k)
+        return replace(c, claude=replace(c.claude, uv=sys.executable, executable=sys.executable))
+
+    monkeypatch.setattr(cli, "load_config", cfg)
+
+
+def test_install_dry_run_prints_plist(capsys):
+    assert cli.main(["install", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "<string>daemon</string>" in out
+    assert str(cli.repo_root()) in out
+
+
+def test_mode_live_updates_config():
+    assert cli.main(["mode", "live"]) == 0
+    assert load_config().mode == "live"
+
+
+def test_notes_add_then_list(capsys):
+    assert cli.main(["notes", "add", "bench", "Danny Wolf", "--league", "57007"]) == 0
+    capsys.readouterr()
+    assert cli.main(["notes", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "Danny Wolf" in out and "57007" in out
+
+
+def test_dry_run_path_and_exit_timeout(capsys):
+    cli.main(["install", "--dry-run"])
+    out = capsys.readouterr().out
+    assert "<key>ExitTimeOut</key>" in out and "<integer>180</integer>" in out
+    assert ":/usr/local/bin:/usr/bin:/bin</string>" in out
+    assert "launchctl bootstrap" in out
+
+
+class Fake:
+    """A launchctl stand-in. ``lag``: prints still succeeding after a bootout."""
+
+    def __init__(self, loaded):
+        self.loaded = loaded
+        self.lag = 0
+        self.fail_bootstrap = False
+        self.bootout_rc = None
+        self.calls = []
+
+    def __call__(self, cmd):
+        self.calls.append(cmd)
+        verb, rc, err = cmd[1], 0, ""
+        if verb == "print":
+            if self.loaded and self.lag < 0:
+                self.lag += 1
+                self.loaded = self.lag < 0
+            rc = 0 if self.loaded else 113
+        elif verb == "bootout":
+            if self.bootout_rc is not None:
+                rc, err = self.bootout_rc, "boom"
+            elif self.loaded:
+                self.lag = -2  # still loaded for the next two prints
+            else:
+                rc = 3
+        elif verb == "bootstrap" and self.fail_bootstrap:
+            rc, err = 5, "boom"
+        return subprocess.CompletedProcess(cmd, rc, "", err)
+
+
+def test_install_idempotent_when_loaded(tmp_path):
+    fake = Fake(loaded=True)
+    la = tmp_path / "LA"
+    assert cli.install(run=fake, agents_dir=la, sleep=lambda s: None) == 0
+    verbs = [c[1] for c in fake.calls]
+    assert verbs[:2] == ["print", "bootout"] and verbs[-1] == "bootstrap"
+    data = plistlib.loads((la / "com.fantasy-lineups-agent.plist").read_bytes())
+    assert data["ProcessType"] == "Background" and data["KeepAlive"] is True
+    assert data["ProgramArguments"][-2:] == ["lineups", "daemon"]
+
+
+def test_install_fresh_skips_bootout(tmp_path):
+    fake = Fake(loaded=False)
+    assert cli.install(run=fake, agents_dir=tmp_path, sleep=lambda s: None) == 0
+    assert [c[1] for c in fake.calls] == ["print", "bootstrap"]
+
+
+def test_uninstall_not_loaded(tmp_path):
+    fake = Fake(loaded=False)
+    plist = tmp_path / "com.fantasy-lineups-agent.plist"
+    plist.write_text("x")
+    assert cli.uninstall(run=fake, agents_dir=tmp_path) == 0
+    assert not plist.exists()
+    assert fake.calls[0][1] == "bootout"
+
+
+def _outcome(wrote, shadow):
+    from lineups_agent.models import KeptChoices
+
+    return LeagueOutcome(
+        "57007", date(2026, 11, 27), [Move("1", "Danny Wolf", "BN", "PG")],
+        KeptChoices(frozenset(), frozenset()), False, "cap", wrote, shadow,
+    )
+
+
+def test_install_waits_for_bootout(tmp_path):
+    fake = Fake(loaded=True)
+    assert cli.install(run=fake, agents_dir=tmp_path, sleep=lambda s: None) == 0
+    verbs = [c[1] for c in fake.calls]
+    assert verbs[0] == "print" and verbs.count("print") == 3  # initial, then polled until it fails
+    assert verbs[-1] == "bootstrap"
+
+
+def test_install_bootstrap_failure_removes_plist(tmp_path, capsys):
+    fake = Fake(loaded=False)
+    fake.fail_bootstrap = True
+    assert cli.install(run=fake, agents_dir=tmp_path, sleep=lambda s: None) == 1
+    assert not (tmp_path / "com.fantasy-lineups-agent.plist").exists()
+    assert "boom" in capsys.readouterr().out
+
+
+def test_uninstall_real_failure_keeps_plist(tmp_path):
+    fake = Fake(loaded=True)
+    fake.bootout_rc = 5
+    plist = tmp_path / "com.fantasy-lineups-agent.plist"
+    plist.write_text("x")
+    assert cli.uninstall(run=fake, agents_dir=tmp_path) == 1
+    assert plist.exists()
+
+
+def test_install_missing_uv_errors(tmp_path, monkeypatch, capsys):
+    real = cli.load_config
+
+    def cfg():
+        c = real()
+        return replace(c, claude=replace(c.claude, uv="/nonexistent/uv"))
+
+    monkeypatch.setattr(cli, "load_config", cfg)
+    assert cli.main(["install", "--dry-run"]) == 1
+    assert "uv not found" in capsys.readouterr().out
+
+
+def test_plist_carries_home(capsys, home):
+    cli.main(["install", "--dry-run"])
+    out = capsys.readouterr().out
+    assert "<key>LINEUPS_AGENT_HOME</key>" in out and str(home) in out
+
+
+class FakeSession:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _outcome(shadow):
+    from lineups_agent.models import KeptChoices
+
+    return LeagueOutcome(
+        "57007", date(2026, 11, 27), [Move("1", "Danny Wolf", "BN", "PG")],
+        KeptChoices(frozenset(), frozenset()), False, "cap", False, shadow,
+    )
+
+
+@pytest.fixture
+def wired(monkeypatch):
+    seen = []
+    built = []
+
+    def sessions(cfg, store, blocks):
+        def make(account):
+            built.append((account, store, blocks))
+            return FakeSession()
+
+        return make
+
+    monkeypatch.setattr(cli, "_sessions", sessions)
+    monkeypatch.setattr(
+        cli.runner, "load_leagues",
+        lambda *a, **k: [SimpleNamespace(league_id="57007", name="Main")],
+    )
+
+    def fake_run_pass(session, account, leagues, fdates, now, **k):
+        assert "projections" in k  # the BBM source reaches the pass
+        seen.append((account, k["cfg"].mode, len(fdates)))
+        k["store"].log("pass", {"account": account, "result": "ok"}, now)
+        return [_outcome(k["cfg"].mode == "shadow")]
+
+    monkeypatch.setattr(cli.runner, "run_pass", fake_run_pass)
+    monkeypatch.setattr(cli, "Adviser", lambda *a, **k: None)
+    monkeypatch.setattr(cli.daemon, "configure_logging", lambda: None)
+    return seen, built
+
+
+@pytest.mark.parametrize(
+    "mode,live_ok,expected",
+    [("live", False, "shadow"), ("live", True, "live"), ("shadow", True, "shadow")],
+)
+def test_run_once_forces_shadow(wired, capsys, mode, live_ok, expected):
+    seen, _ = wired
+    cli.main(["mode", mode])
+    args = ["run-once"] + (["--live-ok"] if live_ok else [])
+    assert cli.main(args) == 0
+    assert [s[1] for s in seen] == [expected, expected]
+    assert [s[0] for s in seen] == ["h2h", "roto"]
+    assert all(s[2] == 3 for s in seen)  # today plus two preset days
+    assert "Danny Wolf: BN\u2192PG" in capsys.readouterr().out
+
+
+def test_session_factory_has_page_counter_and_on_block(monkeypatch):
+    from lineups_agent import daemon
+    from lineups_agent.state import StateStore
+
+    got = {}
+
+    class Spy:
+        def __init__(self, account, own, limits, on_block=None, **kw):
+            got.update(on_block=on_block, counter=kw.get("page_counter"))
+
+    monkeypatch.setattr(daemon, "BrowserSession", Spy)
+    store = StateStore(paths.state_db())
+    try:
+        factory = cli._sessions(load_config(), store, daemon.GuardBlocks())
+        factory("h2h")
+    finally:
+        store.close()
+    assert callable(got["on_block"]) and callable(got["counter"])
+
+
+def test_run_once_parse_error_is_one_line(wired, monkeypatch, capsys):
+    from lineups_agent.yahoo.parsers import ParseError
+
+    def boom(*a, **k):
+        raise ParseError("home", "bad page")
+
+    monkeypatch.setattr(cli.runner, "load_leagues", boom)
+    assert cli.main(["run-once", "--account", "h2h"]) == 1
+    out = capsys.readouterr().out
+    assert "bad page" in out and "Traceback" not in out
+
+
+def test_run_once_reports_mid_pass_failure(wired, monkeypatch, capsys):
+    def run_pass(session, account, leagues, fdates, now, **k):
+        k["store"].log("pass", {"account": account, "result": "needs_login"}, now)
+        return []
+
+    monkeypatch.setattr(cli.runner, "run_pass", run_pass)
+    assert cli.main(["run-once", "--account", "roto"]) == 1
+    assert "roto: needs login (run `lineups login roto`" in capsys.readouterr().out
+
+
+def test_main_turns_unexpected_errors_into_one_line(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_status", lambda: 1 / 0)
+    assert cli.main(["status"]) == 1
+    assert "division by zero" in capsys.readouterr().out
+    monkeypatch.setattr(cli, "_status", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["status"])

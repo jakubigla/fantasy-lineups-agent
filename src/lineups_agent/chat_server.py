@@ -1,0 +1,183 @@
+"""MCP server (stdio) for talking to the lineup agent: notes, status, last night, mode.
+
+Local files and the state database only. It has no tool that touches Yahoo and it
+must never import the browser package (a test pins that).
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from mcp.server.mcpserver import MCPServer
+
+from lineups_agent import paths
+from lineups_agent.config import load_config
+from lineups_agent.config import set_mode as _set_mode
+from lineups_agent.engine.notes import Note, NotesStore
+from lineups_agent.scheduler import fantasy_date
+from lineups_agent.state import StateStore
+
+HEARTBEAT_MAX_AGE_S = 300
+KINDS = ("bench", "start", "guidance")
+ACCOUNTS = ("h2h", "roto")
+
+mcp = MCPServer(
+    "fantasy-lineups",
+    instructions=(
+        "Talk to the fantasy lineups agent: store notes, check status, read last "
+        "night's summary, switch shadow/live. Nothing here touches Yahoo."
+    ),
+)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _note(n: Note) -> dict[str, Any]:
+    d = asdict(n)
+    d["created"] = n.created.isoformat()
+    d["until"] = n.until.isoformat()
+    return d
+
+
+def _resolve_until(until: str | None, now: datetime) -> date | None:
+    if until is None or not until.strip():
+        return None
+    word = until.strip().lower()
+    if word in ("tonight", "today"):
+        return fantasy_date(now, load_config().fantasy_day_tz)
+    return date.fromisoformat(word)
+
+
+@mcp.tool()
+def add_note(
+    kind: str,
+    text: str,
+    player: str | None = None,
+    league: str | None = None,
+    until: str | None = None,
+) -> dict:
+    """Store a note: kind is bench, start or guidance. player is required for bench/start,
+    as the user typed it or the full name. league (id) is optional: omit for all leagues.
+    until is an ISO date, "tonight" or "today"; omit for two weeks."""
+    if kind not in KINDS:
+        return {"error": f"invalid kind {kind!r}: use one of {', '.join(KINDS)}"}
+    now = _now()
+    try:
+        end = _resolve_until(until, now)
+        fdate = fantasy_date(now, load_config().fantasy_day_tz)
+        if end is not None and end < fdate:
+            return {"error": f"until {end.isoformat()} is already past"}
+        note = NotesStore(paths.notes_file()).add(
+            kind, player or None, league or None, text, fdate, end
+        )
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - tools never raise
+        return {"error": f"could not store note: {exc}"}
+    return {"note": _note(note)}
+
+
+@mcp.tool()
+def list_notes() -> dict:
+    """List the active notes (id, kind, player, league, text, expiry)."""
+    try:
+        cfg = load_config()
+        today = fantasy_date(_now(), cfg.fantasy_day_tz)
+        notes = NotesStore(paths.notes_file()).all(today)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+    return {"notes": [_note(n) for n in notes]}
+
+
+@mcp.tool()
+def remove_note(id: int) -> dict:
+    """Remove a note by id."""
+    try:
+        return {"removed": NotesStore(paths.notes_file()).remove(id), "id": id}
+    except Exception as exc:  # noqa: BLE001
+        return {"removed": False, "id": id, "error": str(exc)}
+
+
+@mcp.tool()
+def status() -> dict:
+    """Mode, daemon heartbeat, last login result per account, Claude calls today, alerts (24h)."""
+    try:
+        cfg = load_config()
+        now = _now()
+        local = ZoneInfo(cfg.local_tz)
+        store = StateStore(paths.state_db())
+        try:
+            beats = store.events(now - timedelta(seconds=HEARTBEAT_MAX_AGE_S), ["heartbeat"])
+            if beats:
+                age = max(0, round((now - beats[-1]["at"]).total_seconds()))
+                daemon: Any = {"state": "running", "heartbeat_age_s": age}
+            else:
+                daemon = "not running"
+            logins: dict[str, Any] = {a: None for a in ACCOUNTS}
+            for e in store.events(now - timedelta(days=7), ["pass"]):
+                acct = e["payload"].get("account")
+                logins[acct] = {
+                    "result": e["payload"].get("result"),
+                    "at": e["at"].astimezone(local).isoformat(),
+                }
+            used = store.count("claude", fantasy_date(now, cfg.fantasy_day_tz))
+            alerts = [
+                {
+                    "key": e["payload"].get("key"),
+                    "title": e["payload"].get("title"),
+                    "body": e["payload"].get("body"),
+                    "sent": bool(e["payload"].get("sent")),
+                    # Older rows predate quiet alerts: then every sent alert was notified.
+                    "notified": bool(e["payload"].get("notified", e["payload"].get("sent"))),
+                    "at": e["at"].astimezone(local).isoformat(),
+                }
+                for e in store.events(now - timedelta(hours=24), ["alert"])
+            ]
+        finally:
+            store.close()
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+    return {
+        "mode": cfg.mode,
+        "daemon": daemon,
+        "logins": logins,
+        "claude": {"used_today": used, "cap": cfg.claude.daily_cap},
+        "alerts": alerts,
+    }
+
+
+@mcp.tool()
+def last_night() -> dict:
+    """The latest nightly summary: its Markdown and path."""
+    try:
+        files = sorted(paths.summaries_dir().glob("*.md"))
+    except OSError as exc:
+        return {"error": str(exc)}
+    if not files:
+        return {"summary": None, "message": "no summaries yet"}
+    latest = files[-1]
+    return {"path": str(latest), "date": latest.stem, "markdown": latest.read_text()}
+
+
+@mcp.tool()
+def set_mode(mode: str) -> dict:
+    """Switch to "live" or "shadow". Only when the user explicitly asks."""
+    if mode not in ("live", "shadow"):
+        return {"error": f"mode must be 'live' or 'shadow', got {mode!r}"}
+    try:
+        _set_mode(mode)  # type: ignore[arg-type]
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+    return {
+        "mode": mode,
+        "message": "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart.",
+    }
+
+
+def serve() -> None:
+    mcp.run("stdio")

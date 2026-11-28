@@ -1,0 +1,311 @@
+"""Request guard.
+
+``decide`` is a pure function that says whether one browser request may leave
+the machine. The only state-changing request ever allowed is the lineup save
+POST for the user's own teams. Every rule denies when in doubt: a request is
+allowed only when a rule affirmatively allows it.
+"""
+
+import re
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from importlib import resources
+from pathlib import Path
+from typing import Any
+from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
+
+READ_METHODS = frozenset({"GET", "HEAD"})
+DEFAULT_PORTS = {"http": 80, "https": 443}
+MAX_DECODE_ROUNDS = 10
+# IL and IL+ are deliberately absent: the agent never moves a player in or out of them.
+SLOT_VALUES = frozenset({"PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN"})
+# Yahoo's lineup form carries one hidden "0_<slot>=<slot>" per empty active slot.
+EMPTY_SLOT_PLACEHOLDERS = frozenset(f"0_{s}" for s in SLOT_VALUES - {"BN"})
+LINEUP_POST_PATH = re.compile(r"/nba/([0-9]+)/([0-9]+)/editroster", re.ASCII)
+DATE_FORMAT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
+DIGITS = re.compile(r"[0-9]+", re.ASCII)
+
+
+@dataclass(frozen=True)
+class RequestInfo:
+    method: str
+    url: str
+    resource_type: str
+    is_navigation: bool
+    post_data: str | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    allowed: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class HostRules:
+    yahoo: frozenset[str]
+    # Login pages: never fetched, only recognised (a redirect there means NeedsLogin).
+    login: frozenset[str]
+
+
+@dataclass(frozen=True)
+class GuardRules:
+    hosts: HostRules
+    action_patterns: tuple[str, ...]
+    post_host: str
+    post_fields: Mapping[str, re.Pattern[str]]
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "GuardRules":
+        """Load rules from ``path`` or the packaged ``guard_rules.toml``.
+
+        Every key is required: a rules file with a missing section raises
+        rather than silently falling back to something more permissive.
+        """
+        if path is None:
+            text = (
+                resources.files("lineups_agent.browser")
+                .joinpath("guard_rules.toml")
+                .read_text(encoding="utf-8")
+            )
+        else:
+            text = path.read_text(encoding="utf-8")
+        return cls.from_dict(tomllib.loads(text))
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "GuardRules":
+        hosts, yahoo, post = data["hosts"], data["yahoo"], data["lineup_post"]
+        patterns = tuple(p.lower() for p in yahoo["action_patterns"])
+        if not patterns:
+            raise ValueError("yahoo action_patterns must not be empty")
+        return cls(
+            hosts=HostRules(
+                yahoo=_lower_set(hosts["yahoo"]), login=_lower_set(hosts["login"])
+            ),
+            action_patterns=patterns,
+            post_host=post["host"].lower(),
+            post_fields={
+                name: re.compile(rx, re.ASCII) for name, rx in post["fields"].items()
+            },
+        )
+
+
+def _lower_set(values: list[str]) -> frozenset[str]:
+    return frozenset(v.lower() for v in values)
+
+
+def normalize_host(host: str | None) -> str:
+    """Lowercase ``host`` and drop one trailing dot (``example.com.`` is ``example.com``)."""
+    return (host or "").lower().removesuffix(".")
+
+
+def _decode_fully(text: str) -> str | None:
+    """Percent-decode until stable so %2564 cannot hide a pattern; None if it never settles."""
+    for _ in range(MAX_DECODE_ROUNDS):
+        decoded = unquote(text)
+        if decoded == text:
+            return text
+        text = decoded
+    return None
+
+
+def _deny(reason: str) -> Verdict:
+    return Verdict(False, reason)
+
+
+def _allow(reason: str) -> Verdict:
+    return Verdict(True, reason)
+
+
+def decide(
+    req: RequestInfo,
+    rules: GuardRules,
+    own_teams: frozenset[tuple[str, str]],
+    il_players: frozenset[str] = frozenset(),
+) -> Verdict:
+    try:
+        return _decide(req, rules, own_teams, il_players)
+    except Exception as exc:  # noqa: BLE001 - fail closed: a guard bug must never allow
+        return _deny(f"guard error ({type(exc).__name__})")
+
+
+# Yahoo's own page scripts POST here (news "Stream"/"Headlines" widgets) on every page.
+# Still blocked; only counted as routine instead of alerted.
+PAGE_WIDGET_POST_PATHS = frozenset({"/sports_ms/_rcv/remote"})
+
+
+def _page_widget_post(req: RequestInfo, method: str, raw_path: str, path: str) -> bool:
+    return (
+        method == "POST"
+        and not req.is_navigation
+        and raw_path == path
+        and path in PAGE_WIDGET_POST_PATHS
+    )
+
+
+def is_alarming(req: RequestInfo, rules: GuardRules, *, top_frame: bool) -> bool:
+    """For a denied request: did the agent itself try something forbidden?
+
+    True for any non-GET/HEAD to the lineup host (except a page-script POST to a
+    known Yahoo widget endpoint), any request there matching an
+    action pattern (or whose URL hides its form behind unstable encoding), and a
+    top-frame navigation off Yahoo Fantasy that is not a Yahoo login page.
+    Everything else (foreign scripts, ads, Yahoo telemetry) is routine. Never raises.
+    """
+    try:
+        method = req.method.strip().upper()
+        parts = urlsplit(req.url)
+        host = normalize_host(parts.hostname)
+    except Exception:  # noqa: BLE001 - an unparsable URL is suspicious only up top
+        return bool(req.is_navigation and top_frame)
+    if host == rules.post_host:
+        path, query = _decode_fully(parts.path), _decode_fully(parts.query)
+        if path is None or query is None:
+            return True
+        target = path.lower() + ("?" + query.lower() if query else "")
+        if any(pattern in target for pattern in rules.action_patterns):
+            return True
+        if method not in READ_METHODS and not _page_widget_post(req, method, parts.path, path):
+            return True
+    return bool(
+        req.is_navigation
+        and top_frame
+        and host not in rules.hosts.yahoo
+        and host not in rules.hosts.login
+    )
+
+
+def _decide(
+    req: RequestInfo,
+    rules: GuardRules,
+    own_teams: frozenset[tuple[str, str]],
+    il_players: frozenset[str],
+) -> Verdict:
+    method = req.method.strip().upper()
+    try:
+        parts = urlsplit(req.url)
+        scheme = parts.scheme.lower()
+        host = normalize_host(parts.hostname)
+        port = parts.port
+    except ValueError:
+        return _deny("malformed URL")
+
+    if scheme == "about":
+        if req.url == "about:blank" and req.is_navigation and method == "GET":
+            return _allow("about:blank navigation")
+        return _deny("about: URL other than an about:blank navigation")
+    if scheme not in DEFAULT_PORTS:
+        return _deny(f"scheme '{scheme}' is not http(s)")
+    if not host:
+        return _deny("URL has no host")
+    if parts.username is not None or parts.password is not None:
+        return _deny("URL contains credentials")
+    if port is not None and port != DEFAULT_PORTS[scheme]:
+        return _deny(f"non-default port {port}")
+
+    if host in rules.hosts.login:
+        return _deny("login page")
+    if host not in rules.hosts.yahoo:
+        return _deny(f"foreign host {host}")
+    if scheme != "https":
+        return _deny("Yahoo requests must use https")
+
+    decoded_path = _decode_fully(parts.path)
+    decoded_query = _decode_fully(parts.query)
+    if decoded_path is None or decoded_query is None:
+        return _deny("URL percent-encoding does not decode to a stable form")
+
+    if method in READ_METHODS:
+        target = decoded_path.lower()
+        if decoded_query:
+            target += "?" + decoded_query.lower()
+        for pattern in rules.action_patterns:
+            if pattern in target:
+                return _deny(f"action pattern '{pattern}'")
+        return _allow(f"{method} read")
+    if method != "POST":
+        return _deny(f"method {method or '<empty>'} not allowed")
+    return _decide_post(req, parts, decoded_path, host, rules, own_teams, il_players)
+
+
+def _decide_post(
+    req: RequestInfo,
+    parts: SplitResult,
+    decoded_path: str,
+    host: str,
+    rules: GuardRules,
+    own_teams: frozenset[tuple[str, str]],
+    il_players: frozenset[str],
+) -> Verdict:
+    if host != rules.post_host:
+        return _deny("POST to a static-asset host")
+    if not req.is_navigation:
+        return _deny("POST is not a navigation")
+    if parts.query:
+        return _deny("POST URL has a query string")
+    # Own-team paths are plain ASCII; any encoding in a POST path is suspicious.
+    if parts.path != decoded_path:
+        return _deny("POST path is percent-encoded")
+    match = LINEUP_POST_PATH.fullmatch(decoded_path)
+    if match is None:
+        return _deny("POST path is not a lineup save")
+    if (match.group(1), match.group(2)) not in own_teams:
+        return _deny("POST for a team that is not ours")
+    content_type = next(
+        (v for k, v in req.headers.items() if k.lower() == "content-type"), ""
+    )
+    if content_type.split(";")[0].strip().lower() != FORM_CONTENT_TYPE:
+        return _deny("lineup POST is not application/x-www-form-urlencoded")
+    return _check_lineup_body(req.post_data, rules, il_players)
+
+
+def _check_lineup_body(
+    post_data: str | None, rules: GuardRules, il_players: frozenset[str]
+) -> Verdict:
+    if not post_data:
+        return _deny("lineup POST has no body")
+    try:
+        pairs = parse_qsl(post_data, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return _deny("lineup POST body is not a url-encoded form")
+
+    # Empty-slot placeholders: exact name, value equal to the slot; may repeat
+    # (two empty Util slots). They name no player, so they can't move anyone.
+    placeholders = [(n, v) for n, v in pairs if n in EMPTY_SLOT_PLACEHOLDERS]
+    for name, value in placeholders:
+        if value != name[2:]:
+            return _deny(f"empty-slot field '{name}' has value '{value}'")
+    pairs = [(n, v) for n, v in pairs if n not in EMPTY_SLOT_PLACEHOLDERS]
+
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        return _deny("lineup POST has duplicate field names")
+
+    fields = dict(pairs)
+    for name, value in fields.items():
+        if DIGITS.fullmatch(name):
+            if name.startswith("0"):
+                return _deny(f"player id with leading zero ({name})")
+            if name in il_players:
+                return _deny(f"IL player in body ({name})")
+            if value not in SLOT_VALUES:
+                return _deny(
+                    f"lineup POST slot '{value}' not allowed for player {name}"
+                )
+        elif name not in rules.post_fields:
+            return _deny(f"lineup POST field '{name}' not allowed")
+        elif not rules.post_fields[name].fullmatch(value):
+            return _deny(f"lineup POST field '{name}' has a malformed value")
+
+    date = fields.get("date")
+    if date is None or not DATE_FORMAT.fullmatch(date):
+        return _deny("lineup POST date missing or not YYYY-MM-DD")
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return _deny("lineup POST date is not a real date")
+    return _allow("lineup save for own team")

@@ -1,0 +1,438 @@
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from lineups_agent.models import RosterRow, TeamPage
+from lineups_agent.yahoo import urls
+from lineups_agent.yahoo.parsers import (
+    ParseError,
+    is_broken_team_page,
+    lineup_of,
+    parse_games_played,
+    parse_league_list,
+    parse_settings,
+    parse_team_page,
+)
+
+FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
+LIVE = Path(__file__).parent / "fixtures/yahoo"
+WARSAW = ZoneInfo("Europe/Warsaw")
+
+
+def page51006() -> TeamPage:
+    html = (FIX / "team_51006.html").read_text()
+    return parse_team_page(html, "51006", "9", date(2026, 11, 25), WARSAW)
+
+
+def row(p: TeamPage, yid: str) -> RosterRow:
+    return next(r for r in p.rows if r.yahoo_id == yid)
+
+
+def test_team_page_rows():
+    p = page51006()
+    assert len(p.rows) == 14 and p.form is not None and not p.roster_illegal
+    first = p.rows[0]
+    assert (first.yahoo_id, first.slot, first.allowed_slots) == (
+        "6057",
+        "PG",
+        ("PG", "SG", "G", "Util", "BN"),
+    )
+    f = row(p, "6032")
+    assert f.status == "O" and "IL" in f.allowed_slots
+    assert row(p, "5294").status == "D"
+    assert row(p, "10440").game is None
+    assert p.slot_counts == {
+        "PG": 1,
+        "SG": 1,
+        "G": 1,
+        "SF": 1,
+        "PF": 1,
+        "F": 1,
+        "C": 1,
+        "Util": 3,
+        "BN": 3,
+        "IL": 1,
+    }
+    assert (
+        dict(p.form.hidden)["crumb"] == "X"
+        and dict(p.form.hidden)["date"] == "2026-11-25"
+    )
+    assert [k for k, _ in p.form.hidden] == [
+        "date",
+        "stat1",
+        "stat2",
+        "crumb",
+        "jsubmit",
+    ]
+    assert p.form.action == "/nba/51006/9/editroster"
+
+
+def test_game_time_after_midnight_is_next_local_day():
+    p = page51006()
+    assert row(p, "6057").game.tip == datetime(2026, 11, 26, 4, 0, tzinfo=WARSAW)
+    assert row(p, "5294").game.tip == datetime(2026, 11, 25, 23, 0, tzinfo=WARSAW)
+    assert (
+        row(p, "6057").game.opponent == "SAC" and row(p, "6616").game.opponent == "@HOU"
+    )
+
+
+def test_team_page_basics_57007():
+    html = (FIX / "team_57007.html").read_text()
+    p = parse_team_page(html, "57007", "6", date(2026, 11, 25), WARSAW)
+    assert len(p.rows) == 14 and p.slot_counts["BN"] == 5 and p.slot_counts["Util"] == 1
+    assert next(r for r in p.rows if r.slot == "IL").status == "Q"
+    assert lineup_of(p)[p.rows[0].yahoo_id] == "PG"
+    assert len(lineup_of(p)) == 14
+
+
+def test_unparseable_game_text_raises():
+    html = (FIX / "team_51006.html").read_text().replace("4:00 am vs SAC", "TBD")
+    with pytest.raises(ParseError):
+        parse_team_page(html, "51006", "9", date(2026, 11, 25), WARSAW)
+
+
+def test_missing_table_raises():
+    with pytest.raises(ParseError):
+        parse_team_page("<html></html>", "1", "2", date(2026, 11, 25), WARSAW)
+
+
+def test_league_list():
+    html = (FIX / "home.html").read_text()
+    got = {(lid, tid) for lid, tid, _ in parse_league_list(html, "h2h")}
+    assert got == {
+        ("51006", "9"),
+        ("210011", "9"),
+        ("250013", "9"),
+        ("57007", "6"),
+        ("59008", "7"),
+    }
+    assert ("51006", "9", "League 1") in parse_league_list(html, "h2h")
+
+
+def test_urls():
+    assert urls.home() == "https://basketball.fantasysports.yahoo.com/nba"
+    assert urls.settings("51006").endswith("/nba/51006/settings")
+    # Ranks view (stat1=K) carries the per-game Season rank (docs/discovery.md)
+    assert urls.team("51006", "9").endswith("/nba/51006/9?stat1=K")
+    assert urls.team("51006", "9", date(2026, 11, 26)).endswith(
+        "/9?date=2026-11-26&stat1=K"
+    )
+
+
+def test_empty_slot_is_skipped_but_counted():
+    import re
+
+    html = (FIX / "team_51006.html").read_text()
+    # replace the player cell of the first row (PG, 6057) with an empty-slot cell
+    new = re.sub(
+        r'<td style="width: 270px;" class="Alt Ta-start player Bdrend">.*?</td>(?=<td style="width: 60px;" class="Ta-start Nowrap Bdrend">)',
+        '<td class="player"><div class="emptyplayer">(Empty)</div></td>',
+        html,
+        count=1,
+        flags=re.DOTALL,
+    )
+    assert new != html
+    p = parse_team_page(new, "51006", "9", date(2026, 11, 25), WARSAW)
+    assert len(p.rows) == 13 and all(r.yahoo_id != "6057" for r in p.rows)
+    assert p.slot_counts == page51006().slot_counts
+
+
+def test_preseason_rank_from_fixture():
+    assert row(page51006(), "6057").rank_preseason == 250
+    assert row(page51006(), "6057").rank_current is None
+
+
+def test_current_rank_column_with_icon():
+    html = (FIX / "team_51006.html").read_text()
+    # relabel "% Ros" as a Current column (with a trailing icon char) and set row 1's cell
+    html = html.replace("<div>% Ros</div>", "<div>Current</div>", 1)
+    html = html.replace(
+        '<td class="Alt Ta-end Nowrap Bdrend"><div>19%</div></td>',
+        '<td class="Alt Ta-end Nowrap Bdrend"><div>42</div></td>',
+        1,
+    )
+    p = parse_team_page(html, "51006", "9", date(2026, 11, 25), WARSAW)
+    assert p.rows[0].rank_current == 42 and p.rows[0].rank_preseason == 250
+
+
+# --- live fixtures (docs/discovery.md) ---------------------------------------
+
+STD = {"PG": 1, "SG": 1, "G": 1, "SF": 1, "PF": 1, "F": 1, "C": 1}
+STD_SLOTS = {**STD, "Util": 3, "BN": 3, "IL": 1}
+NO_GF = {"PG": 1, "SG": 1, "SF": 1, "PF": 1, "C": 1, "Util": 5, "BN": 3, "IL": 1}
+H2H_SMALL_UTIL = {**STD, "Util": 1, "BN": 5, "IL": 1}
+
+H2H_LEAGUES = {
+    "51006": ("9", "League 1", STD_SLOTS),
+    "57007": ("6", "League 2", H2H_SMALL_UTIL),
+    "59008": ("7", "League 3", H2H_SMALL_UTIL),
+    "210011": ("9", "League 4", STD_SLOTS),
+    "250013": ("9", "League 5", STD_SLOTS),
+}
+H2H_END = {
+    "51006": date(2027, 3, 28),
+    "57007": date(2027, 3, 28),
+    "59008": date(2027, 3, 28),
+    "210011": date(2027, 4, 4),
+    "250013": date(2027, 4, 4),
+}
+ROTO_LEAGUES = {
+    "1801": ("12", "League 6", STD_SLOTS),
+    "2902": ("5", "League 7", STD_SLOTS),
+    "20003": ("3", "League 8", NO_GF),
+    "50004": ("12", "League 9", STD_SLOTS),
+    "51005": ("9", "League 10", STD_SLOTS),
+    "91010": ("1", "League 11", NO_GF | {"IL": 2}),
+    "210012": (
+        "6",
+        "League 12",
+        {**STD, "C": 2, "Util": 2, "BN": 3, "IL": 1},
+    ),
+    "83009": ("5", "League 13", NO_GF),
+}
+
+
+def live(account: str, name: str) -> str:
+    return (LIVE / account / "live" / name).read_text()
+
+
+def test_league_list_live_h2h_home():
+    got = parse_league_list(live("h2h", "home.html"), "h2h")
+    assert got == [(lid, t, n) for lid, (t, n, _) in H2H_LEAGUES.items()]
+
+
+def test_league_list_live_roto_home():
+    got = parse_league_list(live("roto", "home.html"), "roto")
+    assert sorted(got) == sorted((lid, t, n) for lid, (t, n, _) in ROTO_LEAGUES.items())
+
+
+def test_league_list_empty_raises():
+    with pytest.raises(ParseError):
+        parse_league_list('<div id="gamehome-teams"></div>', "roto")
+
+
+@pytest.mark.parametrize("league_id", sorted(H2H_LEAGUES))
+def test_settings_live_h2h(league_id):
+    team_id, name, slots = H2H_LEAGUES[league_id]
+    info = parse_settings(
+        live("h2h", f"settings_{league_id}.html"), league_id, team_id, "h2h"
+    )
+    assert (info.league_id, info.team_id, info.name, info.account) == (
+        league_id,
+        team_id,
+        name,
+        "h2h",
+    )
+    assert info.scoring == "h2h" and info.deadline == "today"
+    assert info.slot_counts == slots
+    assert info.max_games_played is None and info.week is None
+    assert info.season_start is None  # "Week 1": no date shown
+    assert info.season_end == H2H_END[league_id]  # "Playoffs: ... (ends Sunday, ...)"
+
+
+@pytest.mark.parametrize("league_id", sorted(ROTO_LEAGUES))
+def test_settings_live_roto(league_id):
+    team_id, name, slots = ROTO_LEAGUES[league_id]
+    info = parse_settings(
+        live("roto", f"settings_{league_id}.html"), league_id, team_id, "roto"
+    )
+    assert (info.league_id, info.team_id, info.name, info.account) == (
+        league_id,
+        team_id,
+        name,
+        "roto",
+    )
+    assert info.scoring == "roto" and info.deadline == "today"
+    assert info.slot_counts == slots
+    assert info.max_games_played == 82 and info.week is None
+    assert (info.season_start, info.season_end) == (
+        date(2026, 10, 20),
+        date(2027, 4, 11),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Daily - Tomorrow", "tomorrow"),
+        ("Weekly - Monday", "weekly"),
+        ("Daily - Today", "today"),
+    ],
+)
+def test_settings_deadline_variants(text, expected):
+    h2h = live("h2h", "settings_51006.html").replace("Daily - Today", text)
+    roto = live("roto", "settings_1801.html").replace("Daily - Today", text)
+    assert parse_settings(h2h, "51006", "9", "h2h").deadline == expected
+    assert parse_settings(roto, "1801", "12", "roto").deadline == expected
+
+
+def test_settings_unknown_deadline_raises():
+    html = live("h2h", "settings_51006.html").replace("Daily - Today", "Whenever")
+    with pytest.raises(ParseError):
+        parse_settings(html, "51006", "9", "h2h")
+
+
+def test_settings_unknown_scoring_raises():
+    html = live("roto", "settings_1801.html").replace(
+        "<b>Rotisserie</b>", "<b>Points</b>"
+    )
+    assert html != live("roto", "settings_1801.html")
+    with pytest.raises(ParseError):
+        parse_settings(html, "1801", "12", "roto")
+
+
+def test_settings_wrong_league_raises():
+    with pytest.raises(ParseError):
+        parse_settings(live("roto", "settings_1801.html"), "2902", "5", "roto")
+
+
+def test_settings_missing_table_raises():
+    with pytest.raises(ParseError):
+        parse_settings("<html></html>", "1801", "12", "roto")
+
+
+def test_roto_games_played_1801():
+    got = parse_games_played(live("roto", "team_1801.html"))
+    assert got == {
+        "PG": (18, 82),
+        "SG": (17, 82),
+        "G": (18, 82),
+        "SF": (20, 82),
+        "PF": (15, 82),
+        "F": (16, 82),
+        "C": (17, 82),
+        "Util": (54, 246),
+    }
+
+
+def test_roto_games_played_other_shapes():
+    assert parse_games_played(live("roto", "team_210012.html"))["C"] == (38, 164)
+    got = parse_games_played(live("roto", "team_83009.html"))
+    assert set(got) == {"PG", "SG", "SF", "PF", "C", "Util"}
+    assert got["Util"] == (99, 410)
+
+
+def test_games_played_missing_section_raises():
+    with pytest.raises(ParseError):
+        parse_games_played(live("h2h", "team_51006.html"))
+
+
+def test_ranks_view_current_rank_is_average_stats_season():
+    # served as the Ranks view (stat1=K): first Season = totals, second = per game
+    p = parse_team_page(
+        live("roto", "team_83009_season.html"), "83009", "5", date(2026, 11, 26), WARSAW
+    )
+    edwards = row(p, "6355")
+    assert edwards.name == "Anthony Edwards"
+    assert (edwards.rank_preseason, edwards.rank_current) == (81, 7)
+    p = parse_team_page(
+        live("roto", "team_91010_season.html"), "91010", "1", date(2026, 11, 26), WARSAW
+    )
+    kawhi = row(p, "4896")
+    assert kawhi.name == "Kawhi Leonard"
+    assert (kawhi.rank_preseason, kawhi.rank_current) == (61, 8)
+    p = parse_team_page(
+        live("roto", "team_1801_season.html"), "1801", "12", date(2026, 11, 26), WARSAW
+    )
+    assert (row(p, "6420").rank_preseason, row(p, "6420").rank_current) == (40, 14)
+    assert all(r.rank_current is not None for r in p.rows)
+
+
+def _shift_stat_table(html: str) -> str:
+    """Prepend one extra column to every row of table#statTable0."""
+    import re
+
+    i = html.index('id="statTable0"')
+    j = html.index("</table>", i)
+    rows = re.split(r"(<tr[^>]*>)", html[i:j])
+    out, in_body = [], False
+    for part in rows:
+        out.append(part)
+        if part.startswith("<tr"):
+            out.append("<td>999</td>" if in_body else "<th>Extra</th>")
+        elif "<tbody" in part:
+            in_body = True
+    return html[:i] + "".join(out) + html[j:]
+
+
+def test_ranks_view_found_by_group_colspans_not_index():
+    html = _shift_stat_table(live("roto", "team_1801_season.html"))
+    p = parse_team_page(html, "1801", "12", date(2026, 11, 26), WARSAW)
+    mcd = row(p, "6420")
+    assert (mcd.rank_preseason, mcd.rank_current) == (40, 14)
+
+
+def test_average_stats_group_without_season_raises():
+    # widen "Actual Rankings" by one: the Average Stats group no longer covers a
+    # "Season" header, which means the layout changed
+    html = live("roto", "team_1801_season.html")
+    html = html.replace('colspan="3"', 'colspan="4"', 1).replace(
+        'colspan="4" class="">', 'colspan="3" class="">', 1
+    )
+    with pytest.raises(ParseError):
+        parse_team_page(html, "1801", "12", date(2026, 11, 26), WARSAW)
+
+
+def test_default_view_live_has_no_current_rank():
+    p = parse_team_page(
+        live("roto", "team_1801.html"), "1801", "12", date(2026, 11, 26), WARSAW
+    )
+    assert all(r.rank_current is None for r in p.rows)
+    assert row(p, "6420").rank_preseason == 40
+
+
+def test_live_team_pages_are_legal_and_unlocked():
+    for account, name, lid, tid in [
+        ("roto", "team_1801.html", "1801", "12"),
+        ("roto", "team_83009_season.html", "83009", "5"),
+        ("h2h", "team_51006_tomorrow.html", "51006", "9"),
+    ]:
+        p = parse_team_page(live(account, name), lid, tid, date(2026, 11, 26), WARSAW)
+        assert not p.roster_illegal
+        assert not any(r.locked for r in p.rows)
+
+
+def test_roster_illegal_only_from_visible_alert():
+    html = live("roto", "team_1801.html")
+    visible = html.replace(
+        'class="Alert Alert-critical Hidden">',
+        'class="Alert Alert-critical"><p>Your roster is currently illegal.</p>',
+        1,
+    )
+    assert visible != html
+    p = parse_team_page(visible, "1801", "12", date(2026, 11, 26), WARSAW)
+    assert p.roster_illegal
+    hidden = html.replace(
+        'class="Alert Alert-critical Hidden">',
+        'class="Alert Alert-critical Hidden"><p>Your roster is currently illegal.</p>',
+        1,
+    )
+    p = parse_team_page(hidden, "1801", "12", date(2026, 11, 26), WARSAW)
+    assert not p.roster_illegal
+
+
+def test_locked_row_has_no_allowed_slots():
+    # Unconfirmed live (discovery open question 2): a started player's Edit cell
+    # is expected to have no <select>.
+    import re
+
+    html = (FIX / "team_51006.html").read_text()
+    new = re.sub(r'<select name="6057".*?</select>', "", html, count=1, flags=re.DOTALL)
+    assert new != html
+    p = parse_team_page(new, "51006", "9", date(2026, 11, 25), WARSAW)
+    locked = row(p, "6057")
+    assert locked.locked is True and locked.allowed_slots == ()
+    assert locked.slot == "PG"
+    assert not any(r.locked for r in p.rows if r.yahoo_id != "6057")
+
+
+def test_broken_team_page_detection():
+    assert is_broken_team_page(live("roto", "error_report_iframe.html"))
+    assert not is_broken_team_page(live("roto", "team_1801.html"))
+    assert not is_broken_team_page(live("h2h", "team_51006_season.html"))
+    no_form = live("roto", "team_1801.html").replace(
+        'id="roster-edit-form"', 'id="something-else"'
+    )
+    assert is_broken_team_page(no_form)

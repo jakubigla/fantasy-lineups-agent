@@ -1,0 +1,307 @@
+# Discovery: what Yahoo's pages look like for both accounts
+
+Captured 2026-11-26 between 22:12 and 22:30 Europe/Warsaw (fantasy week 6). Both accounts
+were logged in to the agent's own Chrome profiles (`h2h`, `roto`). Only GETs were made,
+through `BrowserSession` with the guard on. Nothing was saved to Yahoo: Step 4, the no-op
+save, is still open. 2026-11-26 is US Thanksgiving and **the NBA has no games that day**, so
+none of today's pages has a game, a tip time or a locked row. The `?date=2026-11-27` pages
+do have games.
+
+Fixtures (saved by `lineups discover`, then run through `scripts/sanitize_fixture.py`: scripts,
+styles and the account header removed, crumbs `X`, emails masked, league names `League N`, team
+names `Team N`, managers `Manager N`; league ids replaced with fake ones):
+
+- `tests/fixtures/yahoo/h2h/live/`: `home.html`; and for each league L, `settings_L.html`,
+  `team_L.html` (no date param), `team_L_tomorrow.html` (`?date=2026-11-27`),
+  `team_L_season.html` (`?stat1=S_AS_2026`, served as the Ranks view, see below) and
+  `links_L.txt`.
+- `tests/fixtures/yahoo/roto/live/`: the same set for the 8 roto leagues, plus
+  `players_myteam_1801.html` (players page, used to check what `Current` rank means) and
+  `error_report_iframe.html` (a broken load, see "Broken page loads").
+  These are missing because their loads came back broken: `team_2902_tomorrow`,
+  `team_20003_season`, `team_51005_season` and `team_210012_tomorrow`.
+
+Locate columns by header text, never by index, and normalise whitespace first (`\xa0`).
+Header cells can carry icons (`Current`) or emoji (`% Start 💎`), so match by prefix,
+and take the first match.
+
+## Leagues and teams
+
+Read team ids from `GET /nba` (home) every time. They differ per league.
+
+### H2H account (team "Team 1" in every league)
+
+| League | Team | Name | Scoring type | Deadline | Roster positions |
+|---|---|---|---|---|---|
+| 51006 | 9 | League 1 | Head-to-Head - One Win | Daily - Today | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+| 57007 | 6 | League 2 | Head-to-Head - Categories | Daily - Today | PG, SG, G, SF, PF, F, C, Util, BN×5, IL |
+| 59008 | 7 | League 3 | Head-to-Head - Categories | Daily - Today | PG, SG, G, SF, PF, F, C, Util, BN×5, IL |
+| 210011 | 9 | League 4 | Head-to-Head - Categories | Daily - Today | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+| 250013 | 9 | League 5 | Head-to-Head - Categories | Daily - Today | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+
+All five: 9-cat (FG%, FT%, 3PTM, PTS, REB, AST, ST, BLK, TO), "Lock Benched Players: No".
+Max acquisitions per week: 5 (57007: 7). Playoffs: 51006, 57007, 59008 run weeks 19 to 21
+and end Sunday, Mar 28; 210011 and 250013 run weeks 20 to 22 and end Sunday, Apr 4.
+
+### Roto account
+
+| League | Team | Team name | League name | Scoring type | Deadline | Max Games Played | Roster positions |
+|---|---|---|---|---|---|---|---|
+| 1801 | 12 | Team 1 | League 6 | Rotisserie | Daily - Today | 82 | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+| 2902 | 5 | Team 1 | League 7 | Rotisserie | Daily - Today | 82 | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+| 20003 | 3 | Team 1 | League 8 | Rotisserie | Daily - Today | 82 | PG, SG, SF, PF, C, Util×5, BN×3, IL |
+| 50004 | 12 | **Team 1** | League 9 | Rotisserie | Daily - Today | 82 | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+| 51005 | 9 | Team 1 | League 10 | Rotisserie | Daily - Today | 82 | PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL |
+| 91010 | 1 | Team 1 | League 11 | Rotisserie | Daily - Today | 82 | PG, SG, SF, PF, C, Util×5, BN×3, **IL×2** |
+| 210012 | 6 | Team 1 | League 12 | Rotisserie | Daily - Today | 82 | PG, SG, G, SF, PF, F, **C×2**, Util×2, BN×3, IL |
+| 83009 | 5 | Team 1 | League 13 | Rotisserie | Daily - Today | 82 | PG, SG, SF, PF, C, Util×5, BN×3, IL |
+
+All eight are 9-cat with the same categories as H2H, "Lock Benched Players: No",
+"Start Scoring on: Tuesday, Oct 20" and "End Scoring on: Sunday, Apr 11". There are
+no IL+ slots in any league on either account. The roster shapes that differ from the
+standard `PG, SG, G, SF, PF, F, C, Util×3, BN×3, IL` are:
+
+- no G or F slots, with Util×5: 20003, 83009, 91010;
+- two IL slots: 91010;
+- two C slots and Util×2: 210012;
+- Util×1 and BN×5: H2H 57007, 59008.
+
+**No league says "Daily - Tomorrow" or weekly.** Every league on both accounts is
+"Daily - Today".
+
+## Settings: `GET /nba/{L}/settings`
+
+`table#settings-table`: each row is `td` (label, with a trailing colon) then `td` (value).
+Labels differ between H2H and roto:
+
+| Item | H2H label → example | Roto label → example |
+|---|---|---|
+| Scoring type | `Scoring Type:` → `Head-to-Head - Categories` / `Head-to-Head - One Win` | `Scoring Type:` → `Rotisserie` |
+| Deadline | `Weekly Deadline:` → `Daily - Today` | `Roster Changes:` → `Daily - Today` (there is no `Weekly Deadline:` row) |
+| Games limit | (no row) | `Max Games Played:` → `82` (per roster spot, see below) |
+| Season start | `Start Scoring on:` → `Week 1` | `Start Scoring on:` → `Tuesday, Oct 20` |
+| Season end | (no end row; `Playoffs:` → `8 teams - Week 19, 20 and 21 (ends Sunday, Mar 28)`) | `End Scoring on:` → `Sunday, Apr 11` |
+| Roster slots | `Roster Positions:` → `PG, SG, G, SF, PF, F, C, Util, Util, Util, BN, BN, BN, IL` | same |
+
+Other rows that matter: `Lock Benched Players:` → `No` everywhere, and
+`IL-eligible statuses:` (some leagues add `Questionable, Doubtful`). In keeper leagues
+51005 and 91010 the header row reads `Setting Value Edit`, and a nested `Team Budget` table
+sits inside the `Salary Cap Draft Budget:` row, so read only 2-cell rows whose first cell
+ends in `:`. Dates carry no year. The season is Oct 20, 2026 to Apr 11, 2027.
+
+## Home: `GET /nba`
+
+H2H layout (unchanged from h2h-advisor): `#gamehome-teams h3 > a[href="/nba/<L>"]`, then
+`li[data-target="/nba/<L>/matchup?week=6&mid1=<me>&mid2=<opp>"]`. `mid1` is my team.
+`#home-myleagues h1` reads `My Teams and Leagues - Week 6`.
+
+**Roto layout is different.** It has no `h3` and no matchup. Instead there is one
+`#gamehome-teams table.Table-interactive` whose header is
+`Teams - Rotisserie | Rank | Points | Point Difference`. Each `tbody tr` row holds:
+
+- my team link `a[href="/nba/<L>/<T>"]`, twice (an empty logo link, then the team name;
+  the name is not always "Team 1": 50004 is "Team 1");
+- then the league link `dd > a.F-reset[href="/nba/<L>"]` (the league name);
+- then the cells `6 of 20` (rank), `106.5` (points) and
+  `22.5 points behind league leader`.
+
+The roto `#home-myleagues h1` is just `My Teams and Leagues`, with no week.
+`discover.find_teams` handles both layouts, and
+`tests/test_discover.py::test_find_teams_roto_live_home` covers the roto one.
+**`yahoo.parsers.parse_league_list` does not handle roto yet:** on the roto home it raises
+`ParseError: no leagues found`.
+
+## Team page: `GET /nba/{L}/{T}[?date=YYYY-MM-DD][&stat1=..&stat2=..]`
+
+The structure from h2h-advisor still holds: `table#statTable0.ysf-rosterswapper`,
+`form#roster-edit-form` (`action=/nba/<L>/<T>/editroster`) with hidden `date`, `stat1`,
+`stat2`, `crumb` and `jsubmit=Save Changes`, and one `select[name=<player id>]` per row in
+`td.edit`. Roto pages look the same as H2H pages, plus the Maximum Games box.
+
+- Date shown: `#selectlist_nav[title="Thu, Nov 26"]`, the hidden `input[name=date]`
+  (`2026-11-26`) and the JS `gameData.editKey` (`"2026-11-26"`). `gameData` also gives
+  `"week":6,"start":"Thu, Nov 26","end":"Sun, Nov 29"`: the editable days left this week.
+  Week 6 runs Mon Nov 23 to Sun Nov 29. Week 1 was Oct 20 to 25.
+- **Empty IL slots have no row.** 1801, 2902 and H2H 57007 have an IL slot in settings,
+  but their pages have 13 rows and no `IL` label. `#teamnotes` says
+  `You have used 0 of 1 IL positions on your roster.` So take the slot counts for
+  validation from settings `Roster Positions`, not from the rows. Filled IL rows look like
+  `span.pos-label[data-pos=IL]`, and their select includes `IL` plus the slots the player
+  is eligible for (`SG, SF, Util, BN, IL`).
+- `#teamnotes .teamnotes-content[data-unused-roster-spots="0"]`: text such as
+  `You have used 2 of 2 IL positions on your roster. Waiver Budget: $100`. H2H adds
+  `You have used 2 of your 5 player adds for this week.`.
+- Row classes are only `First`, `Alt`, `bench` and `Last`. There is no `editable` class in
+  the served HTML. The page JS queries `#team-roster tr.editable`, so scripts add that
+  class, and we can't rely on it.
+
+### Roto games played and limits (per slot type): `section#position-caps-roto`
+
+This box is on the **team page itself**, in every view (default, `?date=`, Ranks). No
+extra page is needed. `links_L.txt`'s `/nba/<L>/<T>/positioncaps?date=...` is the "?"
+overlay link next to the heading (`a.yfa-overlay-trigger[data-overlay-name=max_games_legend]`).
+`stat1=M` is "Matchup Ratings", which has nothing to do with games played.
+
+```
+h2 "Maximum Games"   span "Season Ends: Apr 11 (135 days)"
+table: Pos | Played | Remaining | Projected | Max
+       PG  | 18     | 64        | 80 (-2)   | 82        (league 1801)
+       Util| 54     | 192       | 241 (-5)  | 246
+```
+
+- Rows: `#position-caps-roto tbody tr`. Cells: slot type, games played so far, remaining
+  (= Max − Played), Yahoo's projection with its difference from Max in an `em`
+  (`F-positive` when under, `F-negative` when over, e.g. 2902 SG `83 (+1)`, 83009 Util
+  `411 (+1)`), and `td.maximum`.
+- Max = `Max Games Played` (82) × the number of slots of that type: Util×3 → 246,
+  Util×5 → 410, C×2 → 164 (210012). BN and IL have no row. Leagues without G/F slots
+  (20003, 83009, 91010) list only PG, SG, SF, PF, C and Util.
+- The legend explains: "Each spot on your roster (not each player) allows for a maximum
+  number of games played. ... Once you exceed the maximum, you will no longer accumulate
+  stats for the position."
+- Pace inputs for the planner: season start and end come from settings (Oct 20 to Apr 11,
+  174 days inclusive). Yahoo's own "days left" is in the header: `(135 days)` on Nov 26.
+  Nov 26 to Apr 11 is 136 calendar days, so Yahoo counts one fewer. Its exact rule is
+  unconfirmed. Example: 1801 SG played 17 of 82 (20.7%) with 37 of 174 days elapsed
+  (21.3%), so it is on pace.
+- The today page and the tomorrow page show the same Played numbers. Today had no games,
+  so we can't yet tell whether a future-date view counts games in between.
+
+### Rank columns
+
+- Default view (`stat1=S&stat2=D`, "Today"): the `Rank` group has only `Pre-Season`.
+  **There is no current-rank column.**
+- **Ranks view `?stat1=K` (form hidden `stat1=K`, `stat2=K`):** the group row is
+  `Rankings` (colspan 2), `Actual Rankings` (3), `Rankings (Average Stats)` (4).
+  The second header row is
+  `Pos, Edit, Players, Opp, Pre-Season, Season, Last 30 Days, Last 14 Days, Last 7 Days,
+  Season, Last 30 Days, Last 14 Days, Last 7 Days, ''`.
+  **No view on the team page has a `Current` header**, so `parse_team_page` currently
+  sets `rank_current=None` for every row of every fixture.
+- Which `Season` means "current": the players page (`players_myteam_1801.html`) has
+  `Current`. For the 16 players that appear on both pages, `Current` matches the
+  **second `Season`** (under `Rankings (Average Stats)`, per-game). It does not match the
+  first `Season` (totals so far). Examples: Anthony Edwards `Current` 7, K-view first
+  Season 259, second Season 7; Kawhi Leonard 8 / 326 / 8; Jaden McDaniels (1801) 14 / 5 /
+  14. Matches are exact within the same league and off by 1 or 2 across leagues (ranks
+  are computed per league).
+  - Example row (1801, Nikola Jokić): `Pre-Season 3`, `Season 2` (totals),
+    `Season 2` (average).
+  - Recommendation: current rank = second `Season` header in the K view.
+    Preseason rank = `Pre-Season`.
+- **`?stat1=S_AS_2026` isn't a team-page view.** The six good roto season pages and all
+  five H2H ones came back as the Ranks view (hidden `stat1=K`). It's unclear whether that
+  is a fallback or a remembered view, so request `stat1=K` explicitly. The K page's date
+  nav links to `/nba/<L>/<T>/team?&date=2026-11-27&stat1=K&stat2=K`, and the K page still
+  holds the form, the selects and `.ysf-game-status`. So one GET of
+  `?date=D&stat1=K&stat2=K` probably gives lineup, games and ranks together
+  (not fetched yet).
+- `Pre-Season` can differ between the team page and the players page in the same league
+  (McDaniels in 1801: 40 vs 51). I think the team page follows the user's own pre-draft
+  list (`/nba/<L>/<T>/prerank`), but that is unconfirmed. We are in week 6, so the
+  preseason rank no longer matters this season (the spec uses it for weeks 1 to 3 only).
+
+### Tip times and time zone
+
+- `.ysf-player-detail .ysf-game-status`: `1:30 am vs BKN`, `3:30 am @ LAC`,
+  `1:00 am @ NYK`. It is empty when the player has no game (every row on the Nov 26 pages).
+  The `Opp` cell holds `@LAC` / `BKN`.
+- **The times are Europe/Warsaw.** The footer `span.official-stats` says
+  `All game times are shown in CET.`, and the page JS has `timezone: "Europe\/Warsaw"`.
+  Both accounts are set up this way.
+- Cross-check: on the Fri Nov 27 page, MIA @ NYK is `1:00 am` (7:00 pm ET), BKN @ TOR
+  `1:30 am` (7:30 pm ET) and GSW @ POR `3:30 am`. h2h-advisor's `4:00 am vs SAC` is a
+  standard 7:00 pm PT Sacramento home tip. All fit Warsaw = ET+6 = PT+9.
+- Evening US games show `am` on the calendar day **after** the fantasy date.
+  `parse_team_page` already does `am → page_date + 1`. Parsed example:
+  `2026-11-28T01:30+01:00` from the Nov 27 page.
+
+### Locked rows
+
+**None captured.** No games were played on Nov 26, and the Nov 27 pages were taken before
+any tip. Every row on every fixture has a `select` (13 to 15 of 13 to 15).
+What we expect (unconfirmed): once a player's game starts, his `td.edit` has no `select`
+(spec and parser rule `locked = select is None`). The page JS only adds `tr.editable` to
+rows that stay editable. We need a fixture taken during a game night.
+
+### Illegal roster warning
+
+**Not seen on any page.** Every page has the alert container
+`#Alerts.AlertsMod`, with hidden templates `#Alert-critical-block`,
+`#Alert-warning-block`, `#Alert-info-block` and `#Alert-confirmation-block`
+(`div.Alert.Hidden`, an empty `.Message p` inside an HTML comment). A server-side warning
+would most likely appear as one of these without `Hidden`, but that is unconfirmed.
+`parsers._ROSTER_ILLEGAL` (`roster is (currently )?illegal|exceeds the maximum`) matches
+nothing in the fixtures. Careful: the Maximum Games legend contains
+"Once you **exceed the maximum**", one letter away from that pattern. Prefer checking a
+visible `#Alerts .Alert:not(.Hidden)` once real warning text is known.
+
+### Roster-save message
+
+`p#top-rostersave-msg.rostersave-msg` holds a single space on GET. A second
+`p.rostersave-msg`, without an id, sits under the table. Page JS (XHR save path) sets:
+`Saving...` → `All changes saved` (class `saved`), or on error `e.title || "Roster
+changes unsaved"` (class `saved-error`). A deferred save shows
+`Saving in <span class='countdown'>N</span> seconds. Press Save to submit now.` We don't
+know yet what a plain form POST response shows there. Step 4 will record that.
+
+### Fantasy date of `GET /nba/{L}/{T}` with no `date`
+
+- At 22:12 to 22:20 Warsaw on 2026-11-26 (16:12 ET, 13:12 PT), every team page with no
+  date param showed **Thu, Nov 26** (`#selectlist_nav[title]`, hidden `date=2026-11-26`,
+  `editKey`). Warsaw, ET and PT were all on Nov 26 then, so this capture **cannot tell ET
+  from PT rollover**.
+- The pages give no rollover hint. The only time-zone setting is the display zone
+  (Europe/Warsaw), and the fantasy date is clearly not the Warsaw date (that would put
+  1:30 am games on the "wrong" day).
+- What we can infer: a fantasy day's games tip between about 7 pm and 10:30 pm ET (1:00 to
+  4:30 am Warsaw) and end by about 7 am Warsaw. ET and PT dates differ only from 06:00 to
+  09:00 Warsaw (CET), when no NBA game is in progress. So `fantasy_day_tz =
+  "America/Los_Angeles"` and `"America/New_York"` give the same date at every moment a
+  lineup decision matters, **as long as the daemon always sends `?date=` explicitly**.
+  h2h-advisor uses `America/New_York`, but as its own assumption, not a verified fact.
+- Keep `America/Los_Angeles` for now. How to confirm it: fetch the page with no date
+  between 06:30 and 08:30 Warsaw. `Nov 27` there means ET rollover (or earlier); `Nov 26`
+  means PT.
+
+## Broken page loads (anti-adblock iframe)
+
+4 of the 33 roto discovery loads (0 of 21 H2H; 0 of 15 later roto re-loads) came back as a ~1 KB document whose body is only
+`<iframe src="https://report.error-report.com/modal?...&error=<base64 "Failed to fetch
+script...">`. That is Yahoo's ad-block recovery script, which fires because the guard
+blocks foreign script hosts. Fixture: `roto/live/error_report_iframe.html`.
+`parse_team_page` raises `ParseError: missing table#statTable0` on it. The session or
+watcher should treat that page as a transient failure and reload once.
+Detect it by the missing `table#statTable0`, or by `<iframe src="https://report.error-report.com`.
+Don't search for the bare string `error-report.com`: the anti-adblock script contains it
+inside every good page too.
+
+## Requests the guard blocked (fine)
+
+Same set as in h2h-advisor: `sp.yimg.com` React bundles, `jsapi.login.yahoo.com`,
+`apis.mail.yahoo.com` POST, `nexus-gateway-prod.media.yahoo.com`, `pbd.yahoo.com` benji
+logs, `pub-api.fantasysports.yahoo.com`, and ad hosts. The roster tables are
+server-rendered and complete without them.
+
+## No-op lineup save (Step 4, approved by the user)
+
+Run 2026-11-26 22:48 Europe/Warsaw on roto league 83009, team 5, for 2026-11-27, with
+the current lineup unchanged (13 player rows plus 1 IL row).
+
+- **POST:** `https://basketball.fantasysports.yahoo.com/nba/83009/5/editroster`,
+  `application/x-www-form-urlencoded`.
+  - **Hidden fields, in order:** `date`, `stat1`, `stat2`, `crumb`, `jsubmit` (`Save Changes`).
+  - **Player fields:** one `<yahoo player id>=<slot>` per non-IL, unlocked row. The IL
+    player's field was left out, and Yahoo accepted the save without it. So the guard's
+    "no IL ids in a POST" rule stays as it is.
+- **Response:** a normal navigation that lands back on `/nba/83009/5/editroster`, serving
+  the full team page for the same date. The form is present again, and the lineup is
+  identical to the one sent. Fixture: `roto/live/team_83009_save_response.html`.
+- **`#top-rostersave-msg` is empty after a plain form POST.** "All changes saved" and
+  "Roster changes unsaved" are written only by the page's JS (`rosterswapmanager:saved`
+  and `:saveerror`) for its own AJAX save. **That message can't confirm a save.** The
+  runner checks a save by parsing the response page and comparing its lineup with the
+  planned one, leaving out locked rows. Any difference counts as a failed save and raises
+  an alert.
+- The guard blocked only Yahoo's own tracking and telemetry POSTs (signal-service,
+  geo.yahoo.com, udc, mail batch, nexus-gateway) during the run.

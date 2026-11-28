@@ -1,0 +1,517 @@
+"""Pure parsers for saved Yahoo Fantasy NBA pages (adapted from h2h-advisor).
+
+A missing expected element raises ``ParseError``; nothing is guessed.
+"""
+
+import re
+from datetime import date, datetime, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from selectolax.lexbor import LexborHTMLParser, LexborNode
+
+from lineups_agent.models import (
+    Account,
+    FormSnapshot,
+    Game,
+    LeagueInfo,
+    Lineup,
+    RosterRow,
+    ScoringKind,
+    TeamPage,
+)
+
+_ROSTER_ILLEGAL = re.compile(
+    r"roster is (currently )?illegal|exceeds the maximum", re.IGNORECASE
+)
+_LEAGUE_HREF = re.compile(r"/nba/(\d+)")
+_TEAM_HREF = re.compile(r"/nba/(\d+)/(\d+)")
+_MONTHS = {
+    m: i
+    for i, m in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun")
+        + ("jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_GAME_TEXT = re.compile(r"(\d{1,2}):(\d{2}) (am|pm) (vs|@) ?([A-Za-z]+)", re.IGNORECASE)
+
+
+class ParseError(Exception):
+    def __init__(self, page: str, what: str) -> None:
+        super().__init__(f"{page}: {what}")
+        self.page = page
+        self.what = what
+
+
+def _norm(text: str | None) -> str:
+    return " ".join((text or "").replace("\xa0", " ").split())
+
+
+def _need(node: LexborNode | None, page: str, what: str) -> LexborNode:
+    if node is None:
+        raise ParseError(page, f"missing {what}")
+    return node
+
+
+# --- home -------------------------------------------------------------------
+
+
+def parse_league_list(html: str, account: Account) -> list[tuple[str, str, str]]:
+    """(league_id, team_id, league name) for each league on the /nba home page.
+
+    Two layouts: H2H leagues are an ``h3`` league link followed by a matchup item
+    whose ``data-target`` carries ``mid1=<my team>``; roto leagues are rows of the
+    ``Teams - Rotisserie`` table, each with my team link ``/nba/<L>/<T>`` and the
+    league link ``/nba/<L>``.
+    """
+    page = f"home[{account}]"
+    teams = _need(
+        LexborHTMLParser(html).css_first("#gamehome-teams"), page, "#gamehome-teams"
+    )
+    leagues: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for entry in [*_h2h_leagues(teams, page), *_roto_leagues(teams, page)]:
+        if entry[0] not in seen:
+            seen.add(entry[0])
+            leagues.append(entry)
+    if not leagues:
+        raise ParseError(page, "no leagues found")
+    return leagues
+
+
+def _h2h_leagues(teams: LexborNode, page: str) -> list[tuple[str, str, str]]:
+    leagues: list[tuple[str, str, str]] = []
+    for heading in teams.css("h3"):
+        link = heading.css_first("a")
+        match = _LEAGUE_HREF.fullmatch(
+            (link.attributes.get("href") or "") if link else ""
+        )
+        if link is None or match is None:
+            continue  # section heading, not a league
+        league_id = match.group(1)
+        item = _next_item(heading)
+        target = _need(item, page, f"team row of league {league_id}").attributes.get(
+            "data-target"
+        )
+        mine = re.search(r"[?&]mid1=(\d+)", target or "")
+        if mine is None:
+            raise ParseError(page, f"league {league_id}: no mid1 in the matchup link")
+        leagues.append((league_id, mine.group(1), _league_name(link, page, league_id)))
+    return leagues
+
+
+def _roto_leagues(teams: LexborNode, page: str) -> list[tuple[str, str, str]]:
+    leagues: list[tuple[str, str, str]] = []
+    for tr in teams.css("table tbody tr"):
+        league_links = [
+            (m.group(1), a)
+            for a in tr.css("a[href]")
+            if (m := _LEAGUE_HREF.fullmatch(a.attributes.get("href") or ""))
+        ]
+        if not league_links:
+            continue  # not a league row
+        league_id, link = league_links[0]
+        if any(lid != league_id for lid, _ in league_links):
+            raise ParseError(page, f"row of league {league_id} links another league")
+        team_ids = {
+            m.group(2)
+            for a in tr.css("a[href]")
+            if (m := _TEAM_HREF.fullmatch(a.attributes.get("href") or ""))
+            and m.group(1) == league_id
+        }
+        if len(team_ids) != 1:
+            raise ParseError(page, f"league {league_id}: expected one team link")
+        leagues.append((league_id, team_ids.pop(), _league_name(link, page, league_id)))
+    return leagues
+
+
+def _league_name(link: LexborNode, page: str, league_id: str) -> str:
+    name = _norm(link.text())
+    if not name:
+        raise ParseError(page, f"league {league_id}: missing name")
+    return name
+
+
+def _next_item(heading: LexborNode) -> LexborNode | None:
+    sibling = heading.next
+    while sibling is not None:
+        if sibling.tag == "h3":
+            return None
+        item = sibling.css_first("li.Listitem")
+        if item is not None:
+            return item
+        sibling = sibling.next
+    return None
+
+
+# --- settings ---------------------------------------------------------------
+
+
+def parse_settings(
+    html: str, league_id: str, team_id: str, account: Account
+) -> LeagueInfo:
+    """League settings from ``/nba/{L}/settings`` (``table#settings-table``)."""
+    page = f"settings {league_id}"
+    table = _need(
+        LexborHTMLParser(html).css_first("table#settings-table"),
+        page,
+        "table#settings-table",
+    )
+    rows = _settings_rows(table)
+
+    def need(label: str) -> str:
+        value = rows.get(label)
+        if value is None:
+            raise ParseError(page, f"missing {label!r} row")
+        return value
+
+    if need("League ID#") != league_id:
+        raise ParseError(page, f"page is for league {rows['League ID#']}")
+    name = need("League Name")
+    if not name:
+        raise ParseError(page, "empty league name")
+    # H2H says "Weekly Deadline:", roto "Roster Changes:"
+    deadline_text = rows.get("Weekly Deadline", rows.get("Roster Changes"))
+    if deadline_text is None:
+        raise ParseError(page, "missing 'Weekly Deadline' / 'Roster Changes' row")
+    year = _year_anchor(rows.get("Trade End Date"))
+    start_text = need("Start Scoring on")
+    season_start = (
+        None
+        if start_text.startswith("Week")  # H2H: "Week 1", no date shown
+        else _season_date(start_text, year, page, "Start Scoring on")
+    )
+    season_end = _season_end(rows, year, page)
+    if season_start and season_end and season_start > season_end:
+        raise ParseError(page, f"season starts {season_start} after {season_end}")
+    return LeagueInfo(
+        league_id=league_id,
+        team_id=team_id,
+        name=name,
+        account=account,
+        scoring=_scoring(need("Scoring Type"), page),
+        deadline=_deadline(deadline_text, page),
+        slot_counts=_roster_positions(need("Roster Positions"), page),
+        season_start=season_start,
+        season_end=season_end,
+        week=None,  # the settings page doesn't show the current week
+        max_games_played=_max_games(rows.get("Max Games Played"), page),
+    )
+
+
+def _settings_rows(table: LexborNode) -> dict[str, str]:
+    """Label (without colon) -> value, from 2-cell rows whose label ends in ':'.
+
+    Keeper leagues nest a ``Team Budget`` table inside a row, so only direct ``td``
+    children count and the first row with a label wins.
+    """
+    rows: dict[str, str] = {}
+    for tr in table.css("tr"):
+        cells = [c for c in tr.iter() if c.tag == "td"]
+        if len(cells) != 2:
+            continue
+        label = _norm(cells[0].text())
+        if label.endswith(":"):
+            rows.setdefault(label[:-1].strip(), _norm(cells[1].text()))
+    return rows
+
+
+def _scoring(text: str, page: str) -> ScoringKind:
+    if text.startswith("Head-to-Head"):
+        return "h2h"
+    if text == "Rotisserie":
+        return "roto"
+    raise ParseError(page, f"unknown scoring type {text!r}")
+
+
+def _deadline(text: str, page: str) -> Literal["today", "tomorrow", "weekly"]:
+    if text == "Daily - Today":
+        return "today"
+    if text == "Daily - Tomorrow":
+        return "tomorrow"
+    if re.search(r"\bweekly\b", text, re.IGNORECASE):
+        return "weekly"
+    raise ParseError(page, f"unknown roster deadline {text!r}")
+
+
+def _roster_positions(text: str, page: str) -> dict[str, int]:
+    """Slot counts from ``Roster Positions``, including IL/IL+ (an empty IL slot has
+    no row on the team page)."""
+    counts: dict[str, int] = {}
+    for slot in (s.strip() for s in text.split(",")):
+        if not slot:
+            raise ParseError(page, f"bad roster positions {text!r}")
+        counts[slot] = counts.get(slot, 0) + 1
+    return counts
+
+
+def _max_games(text: str | None, page: str) -> int | None:
+    if text is None:
+        return None  # H2H: no games limit
+    if text.isdigit():
+        return int(text)
+    if text.casefold() in {"no maximum", "none", "unlimited"}:
+        return None
+    raise ParseError(page, f"bad Max Games Played {text!r}")
+
+
+def _year_anchor(text: str | None) -> int | None:
+    """The only year on the page: ``Trade End Date: March 4, 2027``."""
+    match = re.search(r"\b(\d{4})\b", text or "")
+    return int(match.group(1)) if match else None
+
+
+def _season_end(rows: dict[str, str], year: int | None, page: str) -> date | None:
+    if (end := rows.get("End Scoring on")) is not None:  # roto
+        return _season_date(end, year, page, "End Scoring on")
+    playoffs = rows.get("Playoffs")  # H2H: "8 teams - Week 19, 20 and 21 (ends ...)"
+    match = re.search(r"\(ends ([^)]+)\)", playoffs or "")
+    return _season_date(match.group(1), year, page, "Playoffs") if match else None
+
+
+def _season_date(text: str, year: int | None, page: str, label: str) -> date | None:
+    """A yearless ``Tuesday, Oct 20``, placed in the year (of ``year - 1`` and
+    ``year``) whose weekday matches. None when the page shows no year anchor."""
+    match = re.fullmatch(r"([A-Za-z]+), ([A-Za-z]+) (\d{1,2})", text)
+    month = _MONTHS.get(match.group(2)[:3].casefold()) if match else None
+    if match is None or month is None:
+        raise ParseError(page, f"{label}: unparseable date {text!r}")
+    if year is None:
+        return None
+    weekday = match.group(1)[:3].casefold()
+    found: list[date] = []
+    for y in (year - 1, year):
+        try:
+            day = date(y, month, int(match.group(3)))
+        except ValueError:
+            continue
+        if _WEEKDAYS[day.weekday()] == weekday:
+            found.append(day)
+    if len(found) != 1:
+        raise ParseError(page, f"{label}: can't place {text!r} near {year}")
+    return found[0]
+
+
+# --- roto games played ------------------------------------------------------
+
+
+def parse_games_played(html: str) -> dict[str, tuple[int, int]]:
+    """Slot type -> (games played, max) from the team page's Maximum Games box.
+
+    Only roto team pages have ``section#position-caps-roto``; the caller calls this
+    for roto leagues only. BN and IL have no row.
+    """
+    page = "team page (Maximum Games)"
+    section = _need(
+        LexborHTMLParser(html).css_first("section#position-caps-roto"),
+        page,
+        "section#position-caps-roto",
+    )
+    table = _need(section.css_first("table"), page, "Maximum Games table")
+    headers = [_norm(th.text()) for th in table.css("thead th")]
+    columns = [_column(headers, h) for h in ("Pos", "Played", "Max")]
+    if None in columns:
+        raise ParseError(page, f"Maximum Games headers {headers!r}")
+    pos, played, limit = (c for c in columns if c is not None)
+    result: dict[str, tuple[int, int]] = {}
+    for tr in table.css("tbody tr"):
+        cells = [_norm(td.text()) for td in tr.css("td")]
+        if len(cells) <= max(pos, played, limit):
+            raise ParseError(page, f"short Maximum Games row {cells!r}")
+        if not (cells[pos] and cells[played].isdigit() and cells[limit].isdigit()):
+            raise ParseError(page, f"bad Maximum Games row {cells!r}")
+        result[cells[pos]] = (int(cells[played]), int(cells[limit]))
+    if not result:
+        raise ParseError(page, "no Maximum Games rows")
+    return result
+
+
+# --- team page --------------------------------------------------------------
+
+
+def is_broken_team_page(html: str) -> bool:
+    """True for a load that isn't a usable team page.
+
+    Covers Yahoo's anti-adblock page (a body holding only an
+    ``iframe src=https://report.error-report.com/...``, see docs/discovery.md) and any
+    page missing the roster table or the edit form. The caller reloads once.
+    """
+    tree = LexborHTMLParser(html)
+    return (
+        tree.css_first("table#statTable0") is None
+        or tree.css_first("form#roster-edit-form") is None
+    )
+
+
+def parse_team_page(
+    html: str, league_id: str, team_id: str, page_date: date, local_tz: ZoneInfo
+) -> TeamPage:
+    page = f"team {league_id}/{team_id}"
+    tree = LexborHTMLParser(html)
+    table = _need(tree.css_first("table#statTable0"), page, "table#statTable0")
+    headers = [_norm(th.text()) for th in table.css("thead tr:last-child th")]
+    rank_pre = _column(headers, "Pre-Season")
+    rank_cur = _average_season_column(table, headers, page)
+    if rank_cur is None:
+        rank_cur = _column(headers, "Current")  # the players page's name for it
+    body_rows = table.css("tbody tr")
+    if not body_rows:
+        raise ParseError(page, "no roster rows")
+    counts: dict[str, int] = {}
+    parsed: list[RosterRow] = []
+    for tr in body_rows:
+        slot = _norm(_need(tr.css_first("span.pos-label"), page, "slot label").text())
+        counts[slot] = counts.get(slot, 0) + 1
+        if tr.css_first(".emptyplayer") is not None:
+            continue  # unfilled slot: counted, but nobody to move
+        parsed.append(_parse_row(tr, page, page_date, local_tz, rank_cur, rank_pre))
+    rows = tuple(parsed)
+    return TeamPage(
+        league_id=league_id,
+        team_id=team_id,
+        date=page_date,
+        rows=rows,
+        slot_counts=counts,
+        form=_parse_form(tree),
+        roster_illegal=_is_roster_illegal(tree),
+    )
+
+
+def _column(headers: list[str], prefix: str) -> int | None:
+    for i, header in enumerate(headers):
+        if header.startswith(prefix):
+            return i
+    return None
+
+
+def _average_season_column(
+    table: LexborNode, headers: list[str], page: str
+) -> int | None:
+    """Index of the ``Season`` header under the ``Rankings (Average Stats)`` group.
+
+    Only the Ranks view (``stat1=K``) has that group. Its first ``Season`` (under
+    ``Actual Rankings``) is the season-total rank; the per-game one under
+    ``Rankings (Average Stats)`` matches the players page's ``Current``. The group
+    is located by walking the group row's colspans, never by a fixed index.
+    """
+    group_rows = table.css("thead tr")[:-1]
+    for tr in group_rows:
+        start = 0
+        for th in tr.css("th"):
+            span_text = th.attributes.get("colspan") or "1"
+            span = int(span_text) if span_text.isdigit() else 1
+            if _norm(th.text()).startswith("Rankings (Average Stats)"):
+                for i in range(start, min(start + span, len(headers))):
+                    if headers[i].startswith("Season"):
+                        return i
+                raise ParseError(page, "Rankings (Average Stats) without a Season")
+            start += span
+    return None
+
+
+def _rank(cells: list[LexborNode], index: int | None) -> int | None:
+    if index is None or index >= len(cells):
+        return None
+    text = _norm(cells[index].text())
+    return int(text) if text.isdigit() else None
+
+
+def _is_roster_illegal(tree: LexborHTMLParser) -> bool:
+    """Unconfirmed live (docs/discovery.md "Illegal roster warning"): no warning was
+    seen. Every page carries ``#Alerts`` with hidden ``div.Alert.Hidden`` templates;
+    a server-side warning most likely shows as one of them without ``Hidden``. So
+    only visible alerts are searched for the text patterns (the Maximum Games
+    legend says "exceed the maximum" in the body of every roto page)."""
+    alerts = tree.css_first("#Alerts")
+    if alerts is not None:
+        texts = [
+            _norm(alert.text())
+            for alert in alerts.css(".Alert")
+            if "Hidden" not in (alert.attributes.get("class") or "").split()
+        ]
+    else:
+        texts = [_norm(tree.body.text())] if tree.body else []
+    return any(_ROSTER_ILLEGAL.search(text) for text in texts)
+
+
+def _parse_form(tree: LexborHTMLParser) -> FormSnapshot | None:
+    form = tree.css_first("form#roster-edit-form")
+    if form is None:
+        return None
+    hidden = tuple(
+        (i.attributes.get("name") or "", i.attributes.get("value") or "")
+        for i in form.css("input[type=hidden]")
+        if i.attributes.get("name")
+    )
+    return FormSnapshot(action=form.attributes.get("action") or "", hidden=hidden)
+
+
+def _parse_row(
+    tr: LexborNode,
+    page: str,
+    page_date: date,
+    local_tz: ZoneInfo,
+    rank_cur: int | None,
+    rank_pre: int | None,
+) -> RosterRow:
+    label = _need(tr.css_first("span.pos-label"), page, "slot label")
+    slot = _norm(label.text())
+    link = _need(tr.css_first("a.name"), page, "player name link")
+    name = _norm(link.text())
+    yahoo_id = link.attributes.get("data-ys-playerid")
+    if not name or not yahoo_id:
+        raise ParseError(page, "player link without name or data-ys-playerid")
+    team_label = _need(tr.css_first("span.D-b > span.Fz-xxs"), page, "team - positions")
+    match = re.fullmatch(r"([A-Za-z]+) - ([A-Za-z,]+)", _norm(team_label.text()))
+    if match is None:
+        raise ParseError(page, f"{name}: bad 'TEAM - POS' {_norm(team_label.text())!r}")
+    # Locked = no <select> in the Edit cell (a started player). Unconfirmed live:
+    # no locked row has been captured yet (docs/discovery.md, open question 2).
+    select = tr.css_first("td.edit select")
+    allowed = (
+        tuple(o.attributes.get("value") or "" for o in select.css("option"))
+        if select
+        else ()
+    )
+    status_node = tr.css_first("span.ysf-player-status")
+    status = _norm(status_node.text()) if status_node else ""
+    cells = tr.css("td")
+    return RosterRow(
+        yahoo_id=yahoo_id,
+        name=name,
+        nba_team=match.group(1).upper(),
+        slot=slot,
+        allowed_slots=allowed,
+        status=status or None,
+        game=_parse_game(tr, name, page, page_date, local_tz),
+        locked=select is None,
+        rank_current=_rank(cells, rank_cur),
+        rank_preseason=_rank(cells, rank_pre),
+    )
+
+
+def _parse_game(
+    tr: LexborNode, name: str, page: str, page_date: date, local_tz: ZoneInfo
+) -> Game | None:
+    node = _need(
+        tr.css_first(".ysf-player-detail .ysf-game-status"),
+        page,
+        f"{name}: game status",
+    )
+    text = _norm(node.text())
+    if not text:
+        return None
+    match = _GAME_TEXT.fullmatch(text)
+    if match is None:
+        raise ParseError(page, f"{name}: unparseable game text {text!r}")
+    hour, minute, ampm, where, opp = match.groups()
+    h = int(hour) % 12 + (12 if ampm.lower() == "pm" else 0)
+    day = page_date + timedelta(days=1) if ampm.lower() == "am" else page_date
+    tip = datetime(day.year, day.month, day.day, h, int(minute), tzinfo=local_tz)
+    return Game(tip=tip, opponent=("@" if where == "@" else "") + opp.upper())
+
+
+def lineup_of(page: TeamPage) -> Lineup:
+    return {row.yahoo_id: row.slot for row in page.rows}

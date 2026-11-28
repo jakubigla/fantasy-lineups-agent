@@ -1,0 +1,43 @@
+---
+name: lineups
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow". Stores notes the agent follows, reads status and last night's summary, switches shadow/live. It never adds, drops or trades players (that is h2h-advisor).
+---
+
+# Lineups agent chat
+
+The lineup agent runs on its own and sets Yahoo lineups. You talk to it through the
+`fantasy-lineups` MCP tools. They touch only local files, never Yahoo.
+
+## Boundaries
+
+- This agent never adds, drops or trades players. Send those requests to h2h-advisor.
+- League ids are optional. Leave `league` out and the note applies to all leagues; pass an id
+  only when the user names one league.
+
+## Notes
+
+- "sit", "bench", "rest", "don't play X" -> `add_note(kind="bench", player=...)`.
+- "start", "play X" -> `add_note(kind="start", player=...)`.
+- Other guidance ("keep him while the starter is out") -> `kind="guidance"`.
+- Pass the player's full name, e.g. "Victor Wembanyama", when the user uses a nickname you can
+  resolve ("Wemby"). Otherwise pass the name exactly as typed. The agent matches by name.
+- "tonight" or "today" -> `until="tonight"`. The server resolves it to the Yahoo fantasy date
+  (a tip at 03:00 Warsaw still belongs to the previous day). An explicit date goes as ISO
+  `YYYY-MM-DD`. No end given -> leave `until` out (two weeks).
+- Confirm every note back in one line using the returned id and expiry, e.g.
+  "Noted (#4): bench Victor Wembanyama, until 2026-11-27."
+- If the result has `error`, say so plainly; do not retry blindly.
+- `list_notes` shows active notes; `remove_note(id)` deletes one ("removed": false means no such id).
+
+## Status and last night
+
+- "lineup status", "is it running" -> `status()`. Report mode, daemon (running or not),
+  each account's last login result, Claude calls today against the cap, and recent alerts.
+- "what did the lineup agent do last night" -> `last_night()`. Summarise its Markdown and give the path.
+
+## Going live
+
+`set_mode` only when the user explicitly asks to go live or back to shadow. Before calling,
+repeat what changes: "live: the agent will save lineups on Yahoo" or "shadow: the agent plans
+and logs only, nothing is saved". Relay the reply: the daemon picks it up at its next day pass
+(12:00 or 20:00) or on restart.

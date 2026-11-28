@@ -1,0 +1,12 @@
+{
+  "name": "fantasy-lineups",
+  "owner": { "name": "Jakub Igla" },
+  "plugins": [
+    {
+      "name": "fantasy-lineups",
+      "source": "./",
+      "description": "Chat with the Yahoo Fantasy NBA lineups agent: notes, status, last night, shadow/live"
+    }
+  ],
+  "metadata": { "description": "Local marketplace for the fantasy-lineups plugin" }
+}

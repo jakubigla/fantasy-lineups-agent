@@ -1,0 +1,93 @@
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+
+from lineups_agent.state import StateStore
+
+D1 = date(2026, 11, 26)
+D2 = date(2026, 11, 27)
+T0 = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = StateStore(tmp_path / "sub" / "state.sqlite3")
+    yield s
+    s.close()
+
+
+def test_saved_lineup_round_trip(store):
+    assert store.saved_lineup("51006", D1) is None
+    store.save_lineup("51006", D1, {"PG": "1", "C": "2"})
+    assert store.saved_lineup("51006", D1) == {"PG": "1", "C": "2"}
+    store.save_lineup("51006", D1, {"PG": "3"})
+    assert store.saved_lineup("51006", D1) == {"PG": "3"}
+    assert store.saved_lineup("51006", D2) is None
+
+
+def test_shadow_league_key(store):
+    store.save_lineup("shadow:51006", D1, {"PG": "1"})
+    assert store.saved_lineup("shadow:51006", D1) == {"PG": "1"}
+    assert store.saved_lineup("51006", D1) is None
+
+
+def test_cache_hit_only_on_same_hash(store):
+    store.cache_answer("1", D1, "h1", '{"a": 1}')
+    assert store.cached_answer("1", D1, "h1") == '{"a": 1}'
+    assert store.cached_answer("1", D1, "h2") is None
+    assert store.cached_answer("2", D1, "h1") is None
+    assert store.cached_answer("1", D2, "h1") is None
+
+
+def test_bump_counts_per_day(store):
+    assert store.count("claude", D1) == 0
+    assert [store.bump("claude", D1) for _ in range(3)] == [1, 2, 3]
+    assert store.count("claude", D1) == 3
+    assert store.bump("claude", D2) == 1
+    assert store.bump("pages:h2h", D1) == 1
+
+
+def test_alert_allowed_window(store):
+    assert store.alert_allowed("k", T0) is True
+    assert store.alert_allowed("k", T0 + timedelta(hours=5, minutes=59)) is False
+    assert store.alert_allowed("k", T0 + timedelta(hours=6)) is True
+    assert store.alert_allowed("other", T0) is True
+
+
+def test_events_ordered_and_filtered(store):
+    store.log("b", {"n": 2}, T0 + timedelta(hours=1))
+    store.log("a", {"n": 1}, T0)
+    store.log("a", {"n": 3}, T0 + timedelta(hours=1))
+    ev = store.events(T0)
+    assert [e["payload"]["n"] for e in ev] == [1, 2, 3]
+    assert ev[0]["at"] == T0 and ev[0]["at"].tzinfo is not None
+    assert [e["kind"] for e in store.events(T0, kinds=["a"])] == ["a", "a"]
+    assert len(store.events(T0 + timedelta(minutes=1))) == 2
+
+
+def test_log_rejects_naive(store):
+    with pytest.raises(ValueError):
+        store.log("a", {}, datetime(2026, 11, 26, 12, 0))
+    with pytest.raises(ValueError):
+        store.alert_allowed("k", datetime(2026, 11, 26, 12, 0))
+
+
+def test_persists_across_open(tmp_path):
+    p = tmp_path / "s.sqlite3"
+    a = StateStore(p)
+    a.bump("claude", D1)
+    a.close()
+    b = StateStore(p)
+    assert b.count("claude", D1) == 1
+    b.close()
+
+
+def test_page_counter_per_account_per_day(store):
+    today = [D1]
+    counter = store.page_counter(lambda: today[0])
+    assert counter("h2h") == 1
+    assert counter("h2h") == 2
+    assert counter("roto") == 1
+    assert store.count("pages:h2h", D1) == 2
+    today[0] = D2
+    assert counter("h2h") == 1

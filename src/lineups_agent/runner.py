@@ -1,0 +1,978 @@
+"""One pass for one account: fetch, plan, ask Claude once, validate, write, verify.
+
+This is the only code that calls ``submit_lineup``. Per-league problems never
+raise: they are logged, alerted and returned in ``LeagueOutcome.problems``; even
+an unexpected error in one league is logged as ``league_error``, alerted as
+``error:<league>``, and the pass goes on with the next league.
+"""
+
+import json
+import os
+from collections.abc import Callable, Collection, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from typing import Protocol, TypeVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from selectolax.lexbor import LexborHTMLParser
+
+from lineups_agent.adviser.claude import AdviceAnswer, Adviser
+from lineups_agent.adviser.packet import build_packet, packet_hash
+from lineups_agent.bbm import BbmTimeout, DayProjections, ProjectionSource
+from lineups_agent.browser.session import (
+    BrowserBusy,
+    FetchFailed,
+    NeedsLogin,
+    PageBudgetExceeded,
+    PageResult,
+)
+from lineups_agent.config import Config
+from lineups_agent.engine.eligibility import OUT_STATUSES
+from lineups_agent.engine.h2h import KEPT_OVERRIDE, plan_h2h
+from lineups_agent.engine.notes import NotesStore
+from lineups_agent.engine.roto import (
+    MissingRanks,
+    plan_roto,
+    season_fraction,
+    slot_pace,
+)
+from lineups_agent.engine.validate import diff, form_fields, validate
+from lineups_agent.models import (
+    BENCH,
+    IL_SLOTS,
+    Account,
+    KeptChoices,
+    LeagueInfo,
+    Lineup,
+    Move,
+    Plan,
+    TeamPage,
+)
+from lineups_agent.state import StateStore
+from lineups_agent.yahoo import urls
+from lineups_agent.yahoo.parsers import (
+    ParseError,
+    lineup_of,
+    parse_games_played,
+    parse_league_list,
+    parse_settings,
+    parse_team_page,
+)
+
+__all__ = ["LeagueOutcome", "load_leagues", "run_pass"]
+
+# Settings are cached in StateStore's answer cache under this input key (plus
+# the team id): one row per league and local day, no extra table.
+SETTINGS_KEY = "settings"
+CLAUDE_FAILS = 3  # fallbacks in a row before the "claude" alert
+CLAUDE_FAILING = "Claude keeps failing; using rules-only lineups"
+_EVENT_WINDOW = timedelta(days=7)
+BBM_PREGAME_MAX_AGE = timedelta(minutes=45)  # older BBM data is reloaded before a game
+
+GamesPlayed = dict[str, tuple[int, int]]
+T = TypeVar("T")
+
+
+class Session(Protocol):
+    def fetch(self, url: str) -> PageResult: ...
+    def submit_lineup(
+        self, page_url: str, fields: list[tuple[str, str]]
+    ) -> PageResult: ...
+    def set_own_teams(self, teams: frozenset[tuple[str, str]]) -> None: ...
+
+
+class AlertSink(Protocol):
+    def alert(self, key: str, title: str, body: str, now: datetime) -> bool: ...
+
+
+@dataclass
+class LeagueOutcome:
+    league_id: str
+    fdate: date
+    moves: list[Move]
+    kept: KeptChoices
+    used_claude: bool
+    fallback_reason: str | None
+    wrote: bool
+    shadow: bool
+    problems: list[str] = field(default_factory=list)
+    # Every distinct tip time on the page read for this league and date, sorted;
+    # the daemon plans pre-game checks from them. None: the page was not read
+    # (the league failed), so earlier tips still stand; () means no games.
+    tips: tuple[datetime, ...] | None = None
+
+
+def _tips(page: TeamPage) -> tuple[datetime, ...]:
+    return tuple(sorted({r.game.tip for r in page.rows if r.game is not None}))
+
+
+_NOTHING_KEPT = KeptChoices(benched=frozenset(), started=frozenset())
+
+
+# --- leagues ---------------------------------------------------------------
+
+
+def _info_json(info: LeagueInfo) -> str:
+    raw = asdict(info)
+    for key in ("season_start", "season_end"):
+        raw[key] = raw[key].isoformat() if raw[key] else None
+    return json.dumps(raw)
+
+
+def _info_from_json(text: str) -> LeagueInfo:
+    raw = json.loads(text)
+    for key in ("season_start", "season_end"):
+        raw[key] = date.fromisoformat(raw[key]) if raw[key] else None
+    return LeagueInfo(**raw)
+
+
+def load_leagues(
+    session: Session,
+    account: Account,
+    store: StateStore,
+    today: date,
+    *,
+    now: datetime,
+    skip: AbstractSet[str] = frozenset(),
+) -> list[LeagueInfo]:
+    """The account's leagues from the home page, with settings cached per local day.
+
+    Tells the session which ``(league, team)`` pairs are the user's own (the
+    write guard's allow-list). Leagues in ``skip`` (``cfg.skip_leagues``) are left
+    out. A league whose settings can't be read is logged (at the pass's ``now``)
+    and left out; a failing home page raises.
+    """
+    entries = parse_league_list(session.fetch(urls.home()).html, account)
+    session.set_own_teams(frozenset((lid, tid) for lid, tid, _ in entries))
+    leagues: list[LeagueInfo] = []
+    for league_id, team_id, _name in entries:
+        if league_id in skip:
+            continue
+        key = f"{SETTINGS_KEY}:{team_id}"
+        cached = store.cached_answer(league_id, today, key)
+        if cached is not None:
+            leagues.append(_info_from_json(cached))
+            continue
+        try:
+            html = session.fetch(urls.settings(league_id)).html
+            info = parse_settings(html, league_id, team_id, account)
+        except (FetchFailed, ParseError) as exc:
+            store.log(
+                "settings_failed",
+                {"account": account, "league": league_id, "error": str(exc)},
+                now,
+            )
+            continue
+        store.cache_answer(league_id, today, key, _info_json(info))
+        leagues.append(info)
+    return leagues
+
+
+# --- the pass --------------------------------------------------------------
+
+
+def _local_zone(now: datetime) -> tzinfo:
+    """Yahoo shows tip times in the system zone (Europe/Warsaw here). ``now``'s
+    zone if it is a named one, else the system zone."""
+    if isinstance(now.tzinfo, ZoneInfo):
+        return now.tzinfo
+    target = os.path.realpath("/etc/localtime")
+    if "zoneinfo/" in target:
+        try:
+            return ZoneInfo(target.split("zoneinfo/", 1)[1])
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return datetime.now().astimezone().tzinfo or UTC
+
+
+def _roster_missing(html: str) -> bool:
+    """A broken load: no roster table (Yahoo's anti-adblock page). A page with
+    the table but no lineup form (every row locked) is a real page."""
+    return LexborHTMLParser(html).css_first("table#statTable0") is None
+
+
+def _is_active(slot: str | None) -> bool:
+    return slot is not None and slot != BENCH and slot not in IL_SLOTS
+
+
+def _editable(page: TeamPage) -> list[str]:
+    return [r.yahoo_id for r in page.rows if not r.locked and r.slot not in IL_SLOTS]
+
+
+def _answer_json(answer: AdviceAnswer) -> str:
+    return json.dumps(
+        {
+            "start_priority": list(answer.start_priority),
+            "bench": list(answer.bench),
+            "reason": answer.reason,
+        }
+    )
+
+
+def _answer_from_json(league_id: str, text: str) -> AdviceAnswer:
+    raw = json.loads(text)
+    return AdviceAnswer(
+        league_id=league_id,
+        start_priority=tuple(raw["start_priority"]),
+        bench=tuple(raw["bench"]),
+        reason=raw["reason"],
+    )
+
+
+def _moves_json(moves: Sequence[Move]) -> list[dict]:
+    return [
+        {"id": m.yahoo_id, "name": m.name, "from": m.from_slot, "to": m.to_slot}
+        for m in moves
+    ]
+
+
+class _Skip(Exception):
+    """Stop work on one league for one date; ``problem`` goes in the outcome."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem)
+        self.problem = problem
+
+
+@dataclass(frozen=True)
+class _Target:
+    """One league on one fantasy date."""
+
+    league: LeagueInfo
+    fdate: date
+    url: str
+    gp: GamesPlayed
+    pregame: bool
+
+
+@dataclass
+class _Work:
+    target: _Target
+    page: TeamPage
+    saved: Lineup | None  # None in shadow mode
+    plan: Plan
+    answer: AdviceAnswer | None = None
+    fallback_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class _Written:
+    wrote: bool
+    problems: list[str]
+    page: TeamPage  # the page and plan submitted last
+    plan: Plan
+
+
+def _baseline(
+    lineup: Lineup, page: TeamPage, saved: Lineup | None, kept: KeptChoices
+) -> Lineup:
+    """The lineup to remember as the agent's for this date.
+
+    - Kept manual choices (``kept.benched | kept.started``) keep their saved
+      slot, wherever the plan puts them, so the next pass still sees them.
+    - So does a player whose Yahoo slot differs from the saved one when the
+      plan leaves him there (a hand-benched player whose status flickers to O
+      and back).
+    - A row in IL / IL+ on Yahoo takes that slot: the user moved him there,
+      and a later move back to BN is no manual bench.
+    """
+    out = dict(lineup)
+    if saved is not None:
+        current = lineup_of(page)
+        hand = kept.benched | kept.started
+        for pid, slot in saved.items():
+            if pid in out and (pid in hand or out[pid] == current.get(pid) != slot):
+                out[pid] = slot
+    for r in page.rows:
+        if r.slot in IL_SLOTS:
+            out[r.yahoo_id] = r.slot
+    return out
+
+
+def _agent_made(
+    saved: Lineup | None, before: TeamPage, attempted: Lineup, after: TeamPage
+) -> Lineup | None:
+    """``saved`` plus the rows a (partial) save changed to the attempted slot:
+    those are the agent's moves, not the user's."""
+    if saved is None:
+        return None
+    was, now = lineup_of(before), lineup_of(after)
+    out = dict(saved)
+    for pid in _editable(before):
+        if now.get(pid) == attempted[pid] != was[pid]:
+            out[pid] = attempted[pid]
+    return out
+
+
+def _holds(before: TeamPage, lineup: Lineup, after: TeamPage) -> bool:
+    """``after`` shows ``lineup`` on every row editable on ``before``; rows
+    locked since are skipped."""
+    rows = {r.yahoo_id: r for r in after.rows}
+    for pid in _editable(before):
+        row = rows.get(pid)
+        if row is None:
+            return False
+        if not row.locked and row.slot != lineup[pid]:
+            return False
+    return True
+
+
+def _shown_date(page: TeamPage) -> str | None:
+    return dict(page.form.hidden).get("date") if page.form else None
+
+
+class _Pass:
+    def __init__(
+        self,
+        session: Session,
+        account: Account,
+        now: datetime,
+        *,
+        store: StateStore,
+        notes: NotesStore,
+        adviser: Adviser | None,
+        alerts: AlertSink,
+        cfg: Config,
+        pregame: bool,
+        projections: ProjectionSource | None = None,
+    ) -> None:
+        self.session = session
+        self.account = account
+        self.now = now
+        self.store = store
+        self.notes = notes
+        self.adviser = adviser
+        self.alerts = alerts
+        self.cfg = cfg
+        self.pregame = pregame
+        self.shadow = cfg.mode != "live"
+        self.tz = _local_zone(now)
+        self.outcomes: list[LeagueOutcome] = []
+        self.failed: set[str] = set()  # leagues skipped for the rest of the pass
+        self.gp: dict[str, GamesPlayed] = {}
+        self.projections = projections
+        self.bbm: dict[date, DayProjections | None] = {}  # per fdate, this pass
+        self.bbm_alerted = False
+        self.bbm_dead = False  # a timeout: no more BBM calls this pass
+
+    # -- driver ----------------------------------------------------------------
+
+    def run(self, leagues: Sequence[LeagueInfo], fdates: Sequence[date]) -> None:
+        if not fdates:
+            return
+        first, presets = fdates[0], fdates[1:]
+        todo: list[_Work] = []
+        for league in leagues:
+            work = self._guarded(
+                league, first, lambda lg=league: self._prepare(lg, first, self.pregame)
+            )
+            if work is not None:
+                todo.append(work)
+        self._advise_or_fall_back(todo, first)
+        for work in todo:
+            self._guarded(work.target.league, first, lambda w=work: self._finish(w))
+        for league in leagues:
+            for fdate in presets:
+                if league.league_id in self.failed:
+                    break
+                work = self._guarded(
+                    league,
+                    fdate,
+                    lambda lg=league, d=fdate: self._prepare(lg, d, False),
+                )
+                if work is not None:
+                    work.fallback_reason = "preset" if work.plan.choice else "no_choice"
+                    self._guarded(league, fdate, lambda w=work: self._finish(w))
+
+    def _fetch_failed(self, league: LeagueInfo, fdate: date, exc: FetchFailed) -> str:
+        """Log and alert a failed Yahoo page; the league is skipped for the pass."""
+        lid = league.league_id
+        self.failed.add(lid)
+        self._log(
+            "fetch_failed",
+            {"league": lid, "fdate": fdate.isoformat(), "error": str(exc)},
+        )
+        self._alert(f"fetch:{lid}", "Yahoo page failed", f"{league.name}: {exc}")
+        return f"fetch failed: {exc}"
+
+    def _guarded(
+        self, league: LeagueInfo, fdate: date, step: Callable[[], T]
+    ) -> T | None:
+        """Run one league step; per-league failures become an outcome.
+
+        Login, page budget and a busy browser stop the whole pass.
+        """
+        lid = league.league_id
+        where = {"league": lid, "fdate": fdate.isoformat()}
+        try:
+            return step()
+        except (NeedsLogin, PageBudgetExceeded, BrowserBusy):
+            raise
+        except _Skip as skip:
+            problem = skip.problem
+        except FetchFailed as exc:
+            problem = self._fetch_failed(league, fdate, exc)
+        except ParseError as exc:
+            self.failed.add(lid)
+            problem = f"parse error: {exc}"
+            self._log("parse_error", {**where, "error": str(exc)})
+            self._alert(f"parse:{lid}", "Yahoo page changed", f"{league.name}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - one league must not end the pass
+            self.failed.add(lid)
+            problem = f"error: {exc!r}"
+            self._log("league_error", {**where, "error": repr(exc)})
+            self._alert(f"error:{lid}", "Lineup error", f"{league.name}: {exc!r}")
+        self._record(
+            LeagueOutcome(
+                league_id=lid,
+                fdate=fdate,
+                moves=[],
+                kept=_NOTHING_KEPT,
+                used_claude=False,
+                fallback_reason=None,
+                wrote=False,
+                shadow=self.shadow,
+                problems=[problem],
+            )
+        )
+        return None
+
+    # -- pages and plans ---------------------------------------------------------
+
+    def _fetch_team(self, url: str) -> str:
+        """The team page. A load without the roster table (Yahoo's anti-adblock
+        page) is reloaded once, then fails."""
+        for _ in range(2):
+            html = self.session.fetch(url).html
+            if not _roster_missing(html):
+                return html
+            self._log("broken_page", {"url": url})
+        raise FetchFailed(self.account, "broken team page (loaded twice)")
+
+    def _parse(self, t: _Target, html: str) -> TeamPage:
+        league = t.league
+        page = parse_team_page(html, league.league_id, league.team_id, t.fdate, self.tz)
+        shown = _shown_date(page)
+        if shown is not None and shown != t.fdate.isoformat():
+            raise ParseError(
+                f"team {league.league_id}", f"page is for {shown}, not {t.fdate}"
+            )
+        return page
+
+    def _read(self, t: _Target) -> TeamPage:
+        return self._parse(t, self._fetch_team(t.url))
+
+    def _illegal(self, league: LeagueInfo) -> _Skip:
+        self._alert(
+            f"illegal:{league.league_id}",
+            "Roster is illegal",
+            f"{league.name}: Yahoo shows an illegal roster; only an add/drop fixes it.",
+        )
+        return _Skip("roster is illegal on Yahoo; nothing written")
+
+    def _prepare(self, league: LeagueInfo, fdate: date, pregame: bool) -> _Work | None:
+        lid = league.league_id
+        url = urls.team(lid, league.team_id, fdate)
+        html = self._fetch_team(url)
+        if league.scoring == "roto" and lid not in self.gp:
+            # Maximum Games box of the first date's page; unknown pace if missing.
+            try:
+                self.gp[lid] = parse_games_played(html)
+            except ParseError:
+                self.gp[lid] = {}
+        t = _Target(league, fdate, url, self.gp.get(lid, {}), pregame)
+        page = self._parse(t, html)
+        if not _editable(page):  # e.g. today in a "Daily - Tomorrow" league
+            self._log(
+                "league_pass",
+                {
+                    "league": lid,
+                    "fdate": fdate.isoformat(),
+                    "skipped": "no editable rows",
+                },
+            )
+            return None
+        if page.roster_illegal:
+            raise self._illegal(league)
+        # Shadow reads the real saved lineup (so a preview keeps the user's
+        # choices) but never writes that key; see ``shadow:<league>`` below.
+        saved = self.store.saved_lineup(lid, fdate)
+        return _Work(t, page, saved, self._plan(t, page, saved, None))
+
+    def _plan(
+        self,
+        t: _Target,
+        page: TeamPage,
+        saved: Lineup | None,
+        answer: AdviceAnswer | None,
+    ) -> Plan:
+        """Plan ``page``; ``kept`` comes from ``kept_choices(saved, lineup_of(page),
+        playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too)."""
+        priority = list(answer.start_priority) if answer else None
+        bench = list(answer.bench) if answer else []
+        league = t.league
+        try:
+            if league.scoring == "h2h":
+                return plan_h2h(
+                    page,
+                    self.now,
+                    self.notes,
+                    t.fdate,
+                    saved,
+                    priority=priority,
+                    claude_bench=bench,
+                    pregame=t.pregame,
+                )
+            return plan_roto(
+                page,
+                league,
+                t.gp,
+                self.now,
+                t.fdate,
+                self.notes,
+                saved,
+                self.cfg.roto,
+                priority=priority,
+                claude_bench=bench,
+                pregame=t.pregame,
+                projected=self._projected(t, page),
+            )
+        except MissingRanks as exc:
+            self._alert(
+                f"ranks:{league.league_id}",
+                "Yahoo ranks missing",
+                f"{league.name}: no current ranks on the page; lineup left as it is.",
+            )
+            raise _Skip(f"ranks missing, lineup kept: {exc}") from None
+
+    def _pace(self, t: _Target) -> dict | None:
+        league = t.league
+        if (
+            league.scoring != "roto"
+            or not t.gp
+            or league.season_start is None
+            or league.season_end is None
+        ):
+            return None
+        fraction = season_fraction(t.fdate, league.season_start, league.season_end)
+        ahead = slot_pace(t.gp, fraction, self.cfg.roto.pace_tolerance)
+        return {
+            "fraction": round(fraction, 4),
+            "slots": {s: [p, n, ahead[s]] for s, (p, n) in t.gp.items()},
+        }
+
+    def _projected(self, t: _Target, page: TeamPage) -> dict[str, float] | None:
+        """BBM daily values of ``page``'s players (roto), or None to plan by rank."""
+        if t.league.scoring != "roto" or self.projections is None:
+            return None
+        if t.fdate not in self.bbm and self.bbm_dead:
+            self.bbm[t.fdate] = None
+        if t.fdate not in self.bbm:
+            max_age = BBM_PREGAME_MAX_AGE if t.pregame else None
+            try:
+                self.bbm[t.fdate] = self.projections.day(t.fdate, max_age)
+            except Exception as exc:  # noqa: BLE001 - BBM must never cost a lineup
+                self.bbm[t.fdate] = None
+                self.bbm_dead = self.bbm_dead or isinstance(exc, BbmTimeout)
+                self._log(
+                    "bbm_unavailable", {"fdate": t.fdate.isoformat(), "error": str(exc)}
+                )
+                if not self.bbm_alerted:
+                    self.bbm_alerted = True
+                    self._alert(
+                        f"bbm:{self.account}",
+                        "Basketball Monster unavailable",
+                        f"Roto lineups go by Yahoo rank for now: {exc}",
+                    )
+        day = self.bbm[t.fdate]
+        if day is None:
+            return None
+        try:
+            values = {r.yahoo_id: day.value_for(r) for r in page.rows}
+        except Exception as exc:  # noqa: BLE001 - odd BBM data: plan by rank
+            self._log("bbm_unavailable", {"fdate": t.fdate.isoformat(), "error": repr(exc)})
+            return None
+        return {pid: v for pid, v in values.items() if v is not None}
+
+    # -- Claude ------------------------------------------------------------------
+
+    def _advise(self, todo: Sequence[_Work], fdate: date) -> None:
+        """One batched call for the first date's uncached choice points."""
+        asking = [w for w in todo if w.plan.choice is not None]
+        for w in todo:
+            if w.plan.choice is None:
+                w.fallback_reason = "no_choice"
+        if not asking:
+            return
+        packet = build_packet(
+            [
+                (
+                    w.target.league,
+                    w.page,
+                    w.plan,
+                    self.notes.active(fdate, w.target.league.league_id),
+                    self._pace(w.target),
+                    self._projected(w.target, w.page),
+                )
+                for w in asking
+            ],
+            self.now,
+        )
+        uncached: list[tuple[_Work, dict, str]] = []
+        for w, part in zip(asking, packet["leagues"], strict=True):
+            digest = packet_hash(part)
+            lid = w.target.league.league_id
+            cached = self.store.cached_answer(lid, fdate, digest)
+            if cached is not None:
+                w.answer = _answer_from_json(lid, cached)
+            else:
+                uncached.append((w, part, digest))
+
+        if uncached and self.adviser is None:
+            for w, _, _ in uncached:
+                w.fallback_reason = "no_adviser"
+        elif uncached:
+            timeout = (
+                self.cfg.claude.pregame_timeout_s
+                if self.pregame
+                else self.cfg.claude.day_timeout_s
+            )
+            ask = {**packet, "leagues": [part for _, part, _ in uncached]}
+            answers = self.adviser.advise(ask, timeout, self.now.date())
+            if answers is None:
+                reason = self._last_fallback_reason()
+                for w, _, _ in uncached:
+                    w.fallback_reason = reason
+                self._check_claude_failing()
+            else:
+                for w, _, digest in uncached:
+                    lid = w.target.league.league_id
+                    answer = answers.get(lid)
+                    if answer is None:
+                        w.fallback_reason = "no_answer"
+                        continue
+                    w.answer = answer
+                    self.store.cache_answer(lid, fdate, digest, _answer_json(answer))
+
+        for w in asking:
+            if w.answer is None:
+                continue
+            try:
+                w.plan = self._plan(w.target, w.page, w.saved, w.answer)
+                w.fallback_reason = None
+            except Exception as exc:  # noqa: BLE001 - keep the rules plan
+                self._log(
+                    "league_error",
+                    {
+                        "league": w.target.league.league_id,
+                        "fdate": fdate.isoformat(),
+                        "error": repr(exc),
+                    },
+                )
+                w.answer = None
+                w.fallback_reason = "answer_failed"
+
+    def _advise_or_fall_back(self, todo: Sequence[_Work], fdate: date) -> None:
+        """``_advise``; any error in it is a Claude fallback: every league keeps
+        its rules plan and the pass goes on."""
+        rules = [(w, w.plan) for w in todo]
+        try:
+            self._advise(todo, fdate)
+        except Exception as exc:  # noqa: BLE001 - Claude is optional
+            self._log("claude_fallback", {"reason": "exit", "detail": repr(exc)[:500]})
+            for w, plan in rules:
+                w.plan, w.answer = plan, None
+                w.fallback_reason = "exit" if plan.choice is not None else "no_choice"
+            self._check_claude_failing()
+
+    def _recent(self, kinds: Collection[str]) -> list[dict]:
+        return self.store.events(self.now - _EVENT_WINDOW, kinds=kinds)
+
+    def _last_fallback_reason(self) -> str:
+        fallbacks = self._recent(["claude_fallback"])
+        if fallbacks:
+            return str(fallbacks[-1]["payload"].get("reason") or "claude_failed")
+        return "claude_failed"
+
+    def _check_claude_failing(self) -> None:
+        last = self._recent(["claude_ok", "claude_fallback"])[-CLAUDE_FAILS:]
+        if len(last) == CLAUDE_FAILS and all(
+            e["kind"] == "claude_fallback" for e in last
+        ):
+            self._alert("claude", "Claude keeps failing", CLAUDE_FAILING)
+
+    # -- validate, write, verify -------------------------------------------------------
+
+    def _warn(self, t: _Target, page: TeamPage, plan: Plan) -> list[str]:
+        """Alert the plan's warnings; problems for starters left out with nobody
+        to replace them."""
+        league, lid = t.league, t.league.league_id
+        names = {r.yahoo_id: r.name for r in page.rows}
+        for warning in plan.warnings:
+            if warning.startswith(f"{KEPT_OVERRIDE}:"):
+                pid = warning.split(":", 1)[1]
+                self._alert(
+                    f"{KEPT_OVERRIDE}:{lid}",
+                    "Manual bench overridden",
+                    f"{league.name}: started {names.get(pid, pid)}, whom you benched, "
+                    f"on {t.fdate}: nobody else could fill the slot.",
+                )
+            else:
+                self._alert(
+                    f"pace:{lid}",
+                    "Roto pace",
+                    f"{league.name}: {warning.replace('_', ' ')} on {t.fdate}.",
+                )
+        problems = [
+            f"no replacement for {r.name}"
+            for r in page.rows
+            if not r.locked
+            and r.status in OUT_STATUSES
+            and _is_active(plan.lineup.get(r.yahoo_id))
+        ]
+        if problems:
+            self._alert(
+                f"unfilled:{lid}",
+                "Lineup slot unfilled",
+                f"{league.name} on {t.fdate}: {'; '.join(problems)}.",
+            )
+        return problems
+
+    def _finish(self, work: _Work) -> None:
+        t, plan, page = work.target, work.plan, work.page
+        lid, fdate = t.league.league_id, t.fdate
+        problems = validate(page, plan.lineup)
+        moves, wrote = diff(page, plan.lineup), False
+        if problems:
+            self._invalid(t, problems)
+        elif self.shadow:
+            self.store.save_lineup(f"shadow:{lid}", fdate, plan.lineup)
+            if moves:
+                self._log(
+                    "shadow_moves",
+                    {
+                        "league": lid,
+                        "fdate": fdate.isoformat(),
+                        "moves": _moves_json(moves),
+                    },
+                )
+        elif not moves:
+            self._save(t, _baseline(plan.lineup, page, work.saved, plan.kept))
+        else:
+            written = self._write(work)
+            wrote, problems = written.wrote, written.problems
+            page, plan = written.page, written.plan  # submitted last
+            moves = diff(page, plan.lineup)
+        warnings = self._warn(t, page, plan)
+        self._record(
+            LeagueOutcome(
+                league_id=lid,
+                fdate=fdate,
+                moves=moves,
+                kept=plan.kept,
+                used_claude=work.answer is not None,
+                fallback_reason=work.fallback_reason,
+                wrote=wrote,
+                shadow=self.shadow,
+                problems=[*warnings, *problems],
+                tips=_tips(work.page),
+            )
+        )
+
+    def _invalid(self, t: _Target, problems: Sequence[str]) -> None:
+        lid = t.league.league_id
+        self._log(
+            "lineup_invalid",
+            {"league": lid, "fdate": t.fdate.isoformat(), "problems": list(problems)},
+        )
+        self._alert(
+            f"invalid:{lid}", "Lineup not saved", f"{t.league.name}: {problems[0]}"
+        )
+
+    def _save(self, t: _Target, lineup: Lineup) -> None:
+        self.store.save_lineup(t.league.league_id, t.fdate, lineup)
+
+    def _response(self, t: _Target, html: str) -> TeamPage | None:
+        """The page Yahoo returned after the POST, if it is a usable team page
+        for the same date."""
+        if _roster_missing(html):
+            return None
+        try:
+            return self._parse(t, html)
+        except ParseError:
+            return None
+
+    def _write(self, work: _Work) -> _Written:
+        """Submit and verify on the response page. If that doesn't show the
+        lineup, re-read the page: a save that landed is confirmed there;
+        otherwise re-plan (moves that did land count as the agent's) and submit
+        once more. Every submit counts against the write cap."""
+        t = work.target
+        league, lid, fdate = t.league, t.league.league_id, t.fdate
+        counter = f"writes:{lid}"
+        cap = self.cfg.limits.writes_per_league_day
+        page, plan, saved = work.page, work.plan, work.saved
+        sent = (page, plan)  # the page and plan submitted last
+
+        def done(wrote: bool, problems: list[str]) -> _Written:
+            return _Written(wrote, problems, *sent)
+
+        for attempt in (1, 2):
+            used = self.store.count(counter, fdate)
+            if used >= cap:
+                self._alert(
+                    f"write_cap:{lid}",
+                    "Lineup write cap reached",
+                    f"{league.name}: {used} writes for {fdate}; not writing again.",
+                )
+                return done(False, [f"write cap reached ({used}/{cap}) for {fdate}"])
+            self.store.bump(counter, fdate)
+            sent = (page, plan)
+            failure: FetchFailed | None = None
+            try:
+                result = self.session.submit_lineup(
+                    t.url, form_fields(page, plan.lineup)
+                )
+                response = self._response(t, result.html)
+            except FetchFailed as exc:  # the POST may still have gone out
+                failure, response = exc, None
+            verified = response is not None and _holds(page, plan.lineup, response)
+            self._log(
+                "lineup_write",
+                {
+                    "league": lid,
+                    "fdate": fdate.isoformat(),
+                    "attempt": attempt,
+                    "verified": verified,
+                    "error": str(failure) if failure else None,
+                    "moves": _moves_json(diff(page, plan.lineup)),
+                },
+            )
+            if verified:
+                self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
+                return done(True, [])
+            fresh = self._read(t)
+            if _holds(page, plan.lineup, fresh):  # it landed after all
+                self._log(
+                    "lineup_write_confirmed",
+                    {"league": lid, "fdate": fdate.isoformat(), "attempt": attempt},
+                )
+                self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
+                return done(True, [])
+            saved = _agent_made(saved, page, plan.lineup, fresh)
+            if saved is not None:
+                self._save(t, saved)
+            if failure is not None:
+                return done(False, [self._fetch_failed(league, fdate, failure)])
+            if attempt == 2:
+                break
+            if fresh.roster_illegal:
+                raise self._illegal(league)
+            fresh_plan = self._plan(t, fresh, saved, work.answer)
+            problems = validate(fresh, fresh_plan.lineup)
+            if problems:
+                self._invalid(t, problems)
+                return done(False, problems)
+            if not diff(fresh, fresh_plan.lineup):  # what landed is enough
+                self._save(
+                    t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept)
+                )
+                return done(True, [])
+            page, plan = fresh, fresh_plan
+        self._alert(
+            f"save_failed:{lid}",
+            "Lineup save failed",
+            f"{league.name}: Yahoo did not keep the lineup for {fdate} after 2 tries.",
+        )
+        return done(False, [f"save not confirmed for {fdate} after 2 tries"])
+
+    # -- logging -----------------------------------------------------------------
+
+    def _record(self, outcome: LeagueOutcome) -> None:
+        self.outcomes.append(outcome)
+        self._log(
+            "league_pass",
+            {
+                "league": outcome.league_id,
+                "fdate": outcome.fdate.isoformat(),
+                "moves": _moves_json(outcome.moves),
+                "wrote": outcome.wrote,
+                "shadow": outcome.shadow,
+                "problems": outcome.problems,
+                "used_claude": outcome.used_claude,
+                "fallback_reason": outcome.fallback_reason,
+            },
+        )
+
+    def _log(self, kind: str, payload: dict) -> None:
+        self.store.log(kind, {"account": self.account, **payload}, self.now)
+
+    def _alert(self, key: str, title: str, body: str) -> None:
+        self.alerts.alert(key, title, body, self.now)
+
+
+def run_pass(
+    session: Session,
+    account: Account,
+    leagues: list[LeagueInfo],
+    fdates: list[date],
+    now: datetime,
+    *,
+    store: StateStore,
+    notes: NotesStore,
+    adviser: Adviser | None,
+    alerts: AlertSink,
+    cfg: Config,
+    pregame: bool = False,
+    only_leagues: set[str] | None = None,
+    projections: ProjectionSource | None = None,
+) -> list[LeagueOutcome]:
+    """One pass over ``leagues`` for ``fdates`` (first = today, the rest pre-set,
+    rules-only). In shadow mode nothing is submitted.
+
+    ``NeedsLogin`` alerts ``login:<account>`` and returns what was done so far;
+    ``PageBudgetExceeded`` and ``BrowserBusy`` stop the pass too.
+    """
+    chosen = [
+        lg
+        for lg in leagues
+        if lg.league_id not in cfg.skip_leagues
+        and (only_leagues is None or lg.league_id in only_leagues)
+    ]
+    work = _Pass(
+        session,
+        account,
+        now,
+        store=store,
+        notes=notes,
+        adviser=adviser,
+        alerts=alerts,
+        cfg=cfg,
+        pregame=pregame,
+        projections=projections,
+    )
+    result = "error"
+    try:
+        work.run(chosen, fdates)
+        result = "ok"
+    except NeedsLogin as exc:
+        result = "needs_login"
+        work._alert(
+            f"login:{account}",
+            "Yahoo login needed",
+            f"The {account} account needs a login: run `lineups login {account}`. ({exc.reason})",
+        )
+    except PageBudgetExceeded:
+        result = "page_budget"
+        work._alert(
+            f"budget:{account}",
+            "Yahoo page budget spent",
+            f"The {account} account used its daily page budget; lineups wait until tomorrow.",
+        )
+    except BrowserBusy:
+        result = "browser_busy"
+        store.log("browser_busy", {"account": account}, now)
+    finally:
+        store.log("pass", {"account": account, "result": result}, now)
+    return work.outcomes

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(uv sync)",
+      "Bash(uv lock)",
+      "Bash(uv run pytest tests/:*)",
+      "Bash(uv run ruff check:*)",
+      "Bash(uv run ruff format --check:*)",
+      "Bash(uv run python scripts/sanitize_fixture.py:*)",
+      "Bash(uv run lineups status)",
+      "Bash(uv run lineups notes list)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh release list:*)",
+      "Bash(gh release view:*)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(git tag:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh release create:*)",
+      "Bash(uv run lineups run-once:*)",
+      "Bash(uv run lineups mode:*)",
+      "Bash(uv run lineups install:*)",
+      "Bash(uv run lineups uninstall:*)",
+      "Edit(src/lineups_agent/browser/guard_rules.toml)"
+    ],
+    "deny": [
+      "Bash(uv run lineups login:*)",
+      "Bash(lineups login:*)",
+      "Bash(uv run pytest -m live:*)",
+      "Read(~/.local/share/fantasy-lineups-agent/profiles/**)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/ruff-check.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

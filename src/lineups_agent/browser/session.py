@@ -1,0 +1,636 @@
+"""Guarded browser session over one account's dedicated Chrome profile.
+
+Every request any page of the context makes goes through ``guard.decide``;
+anything denied is aborted before it leaves the machine and reported to
+``on_block(method, url, reason, alarming)``; ``alarming`` (``guard.is_alarming``)
+marks the agent itself trying something forbidden, while routine blocks
+(foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Traffic the route hook cannot see is shut off: service workers are
+blocked at launch, SharedWorker is removed from every frame by an init script
+(its requests skip context routes; dedicated workers' requests do not), WebSockets
+are closed, popups are closed, and Chrome is told not to restore old tabs at
+startup (they would load before the route hook exists).
+
+The Playwright page and context stay private. Nothing may use their
+APIRequestContext (``page.request`` / ``context.request``: it sends requests with
+the logged-in cookies and bypasses every route), add its own routes (they would
+run before the guard), or navigate directly (that skips pacing, the page budget
+and the redirect checks). All traffic goes through ``fetch`` and ``submit_lineup``.
+
+Logging in happens outside Playwright, in a plain Chrome on the same profile
+(``lineups login <account>``); this session only reuses the saved cookies.
+
+Redirect hops are a known gap: the route hook only sees the first URL of a
+redirect chain, so later hops are *detected after the fact* (by walking the
+chain once the navigation finishes) and the call fails; they are not prevented.
+A page ``request`` listener does see every hop (it can only observe), so a
+redirect to a login page raises NeedsLogin even when that hop itself fails.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import random
+import re
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any, Protocol, Self
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import sync_playwright
+from selectolax.lexbor import LexborHTMLParser
+
+from lineups_agent import paths
+from lineups_agent.browser.guard import (
+    READ_METHODS,
+    GuardRules,
+    RequestInfo,
+    decide,
+    is_alarming,
+    normalize_host,
+)
+from lineups_agent.config import Limits
+from lineups_agent.paths import Account
+
+log = logging.getLogger(__name__)
+
+LOCK_FILE = ".lineups.lock"
+CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+CHROME_ENV = "LINEUPS_AGENT_CHROME"
+RETRY_DELAY_S = 30.0
+RETRY_STATUSES = frozenset({403, 429})
+CAPTCHA_MARKERS = ("captcha", "verify you are human")
+LOGIN_REASON = "redirected to login"
+CAPTCHA_REASON = "captcha"
+IL_SLOTS = frozenset({"IL", "IL+"})
+LINEUP_FORM = "form#roster-edit-form"
+# Playwright passes this by default; it makes Chrome encrypt cookies with a fake
+# key, so cookies the plain-Chrome login saved (real macOS keychain) would not decrypt.
+MOCK_KEYCHAIN_ARG = "--use-mock-keychain"
+# Chrome's "open the New Tab page" startup setting: never restore previous tabs.
+RESTORE_NEW_TAB_PAGE = 5
+# Removes SharedWorker before any page script runs: a SharedWorker's requests
+# never reach context.route, so it could send anything past the guard.
+NO_SHARED_WORKER_JS = (
+    "Object.defineProperty(globalThis, 'SharedWorker',"
+    " {value: undefined, configurable: false, writable: false});"
+)
+# Sets one <select> of the lineup form by name without dispatching any events, so
+# no change handler can start a page load or rewrite the form of its own. The
+# lookup is scoped to the form: a same-named element elsewhere is never touched.
+SET_FIELD_JS = """([selector, name, value]) => {
+  const form = document.querySelector(selector);
+  if (!form) throw new Error("no form " + selector);
+  const el = form.elements.namedItem(name);
+  if (!(el instanceof HTMLSelectElement)) throw new Error("no single select named " + name);
+  el.value = value;
+  if (el.value !== value) throw new Error("value " + value + " not accepted by " + name);
+}"""
+# Exactly what form.submit() would send: [name, value] in order (disabled left out).
+FORM_DATA_JS = """(selector) => {
+  const form = document.querySelector(selector);
+  if (!form) return null;
+  return Array.from(new FormData(form).entries()).map(([k, v]) => [k, String(v)]);
+}"""
+# The lineup form's submittable controls: [name, tagName, type, value].
+FORM_CONTROLS_JS = """(selector) => {
+  const form = document.querySelector(selector);
+  if (!form) return null;
+  return Array.from(form.elements)
+    .filter((el) => el.name && !el.disabled)
+    .map((el) => [el.name, el.tagName.toLowerCase(), (el.type || "").toLowerCase(), el.value]);
+}"""
+# Disabled controls are left out of a form submission.
+DISABLE_FIELDS_JS = """([selector, names]) => {
+  const form = document.querySelector(selector);
+  for (const el of Array.from(form.elements)) {
+    if (names.includes(el.name)) el.disabled = true;
+  }
+}"""
+SUBMIT_JS = "(selector) => document.querySelector(selector).submit()"
+DIGITS = re.compile(r"[0-9]+", re.ASCII)
+
+
+class BrowserBusy(Exception):
+    def __init__(self) -> None:
+        super().__init__("browser busy in another session")
+
+
+class NeedsLogin(Exception):
+    def __init__(self, account: Account, reason: str) -> None:
+        super().__init__(f"{account} needs login: {reason}")
+        self.account = account
+        self.reason = reason
+
+
+class FetchFailed(Exception):
+    def __init__(self, account: Account, status_or_reason: int | str) -> None:
+        super().__init__(f"{account} fetch failed: {status_or_reason}")
+        self.account = account
+        self.status_or_reason = status_or_reason
+
+
+class PageBudgetExceeded(Exception):
+    def __init__(self, account: Account) -> None:
+        super().__init__(f"{account}: daily Yahoo page budget spent")
+        self.account = account
+
+
+@dataclass(frozen=True)
+class PageResult:
+    url: str
+    final_url: str
+    html: str
+    fetched_at: datetime
+
+
+class PageCounter(Protocol):
+    """Count one more page load for ``account`` today; return today's total."""
+
+    def __call__(self, account: Account) -> int: ...
+
+
+class InMemoryPageCounter:
+    """Per account and local day; forgotten on restart (the StateStore replaces it)."""
+
+    def __init__(self, today: Callable[[], object] = date.today) -> None:
+        self._today = today
+        self._counts: dict[tuple[str, object], int] = {}
+
+    def __call__(self, account: Account) -> int:
+        key = (account, self._today())
+        self._counts[key] = self._counts.get(key, 0) + 1
+        return self._counts[key]
+
+
+class ProfileLock:
+    """Exclusive, non-blocking advisory lock on the profile directory.
+
+    Release closes the descriptor without ``flock(LOCK_UN)``: the lock belongs to
+    the open file description, so unlocking would also drop it for a child that
+    inherited the fd (``fileno``). It is freed once no process holds the file open.
+    The lock file is left in place.
+    """
+
+    def __init__(self, profile_dir: Path) -> None:
+        self._path = Path(profile_dir) / LOCK_FILE
+        self._fd: int | None = None
+
+    def __enter__(self) -> Self:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise BrowserBusy() from None
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
+        return self
+
+    def fileno(self) -> int:
+        """The locked descriptor. A child given it (``pass_fds``) shares the lock,
+        which then lasts until both this holder and the child are gone."""
+        if self._fd is None:
+            raise RuntimeError("profile lock is not held")
+        return self._fd
+
+    def __exit__(self, *exc: object) -> None:
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            os.close(fd)
+
+
+def chrome_binary() -> Path:
+    return Path(os.environ.get(CHROME_ENV) or CHROME_BIN)
+
+
+class MissingRoster(ValueError):
+    """The page has no ``table#statTable0`` or no ``form#roster-edit-form``."""
+
+
+def il_player_ids(html: str, *, strict: bool = False) -> frozenset[str]:
+    """Yahoo ids of the players in IL / IL+ slots of the roster table.
+
+    The id is the name of the row's editable control (``<select name="<id>">``).
+    With ``strict`` (a page about to be saved) a missing roster table or lineup
+    form raises MissingRoster instead of reading as "no IL players".
+    """
+    tree = LexborHTMLParser(html)
+    if strict:
+        for selector in ("table#statTable0", LINEUP_FORM):
+            if tree.css_first(selector) is None:
+                raise MissingRoster(f"page has no {selector}")
+    ids: set[str] = set()
+    for tr in tree.css("table#statTable0 tr"):
+        label = tr.css_first("td.pos span.pos-label[data-pos]")
+        if label is None or label.attributes.get("data-pos") not in IL_SLOTS:
+            continue
+        for control in tr.css("[name]"):
+            name = control.attributes.get("name") or ""
+            if DIGITS.fullmatch(name):
+                ids.add(name)
+    return frozenset(ids)
+
+
+def is_login_url(url: str, rules: GuardRules) -> bool:
+    try:
+        host = normalize_host(urlsplit(url).hostname)
+    except ValueError:
+        return False
+    return host in rules.hosts.login
+
+
+def detect_auth_problem(
+    final_url: str, html: str, rules: GuardRules | None = None
+) -> str | None:
+    """Why this page shows we are not (usably) logged in, or None if it looks fine."""
+    rules = rules or GuardRules.load()
+    if is_login_url(final_url, rules):
+        return LOGIN_REASON
+    text = html.lower()
+    if any(marker in text for marker in CAPTCHA_MARKERS):
+        return CAPTCHA_REASON
+    return None
+
+
+def disable_session_restore(profile_dir: Path) -> None:
+    """Make Chrome open a New Tab page at startup instead of restoring old tabs.
+
+    Merges into ``Default/Preferences`` (created if missing), keeping every other key.
+    """
+    prefs_path = Path(profile_dir) / "Default" / "Preferences"
+    prefs: dict[str, Any] = {}
+    if prefs_path.exists():
+        try:
+            loaded = json.loads(prefs_path.read_text(encoding="utf-8"))
+        except ValueError:
+            loaded = {}  # Chrome would discard an unreadable file too
+        if isinstance(loaded, dict):
+            prefs = loaded
+    session = prefs.get("session")
+    if not isinstance(session, dict):
+        session = {}
+    session["restore_on_startup"] = RESTORE_NEW_TAB_PAGE
+    session["startup_urls"] = []
+    prefs["session"] = session
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = prefs_path.with_name(prefs_path.name + ".lineups-tmp")
+    tmp.write_text(json.dumps(prefs), encoding="utf-8")
+    tmp.replace(prefs_path)
+
+
+def _strip_fragment(url: str) -> str:
+    return url.split("#", 1)[0]
+
+
+def _first_line(exc: BaseException) -> str:
+    return (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+
+
+def _retryable(status: int) -> bool:
+    return status in RETRY_STATUSES or status >= 500
+
+
+class BrowserSession:
+    """Headless Chrome on ``paths.profile_dir(account)``, every request guarded.
+
+    ``before_guard`` and ``proxy`` are test seams: ``before_guard(context)`` runs
+    before the guard's route is registered, so routes it adds only ever see
+    requests the guard allowed (Playwright runs the newest route first and the
+    guard hands allowed requests on with ``route.fallback()``).
+    """
+
+    def __init__(
+        self,
+        account: Account,
+        own_teams: frozenset[tuple[str, str]],
+        limits: Limits,
+        on_block: Callable[[str, str, str, bool], None] | None = None,
+        *,
+        rules: GuardRules | None = None,
+        page_counter: PageCounter | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        rng: random.Random | None = None,
+        proxy: dict[str, str] | None = None,
+        before_guard: Callable[[Any], None] | None = None,
+    ) -> None:
+        self._account: Account = account
+        self._own_teams = own_teams
+        self._limits = limits
+        self._on_block = on_block
+        self._rules = rules or GuardRules.load()
+        self._page_counter: PageCounter = page_counter or InMemoryPageCounter()
+        self._sleep = sleep
+        self._rng = rng or random.Random()
+        self._proxy = proxy
+        self._before_guard = before_guard
+        self._stack: ExitStack | None = None
+        self._context: Any = None
+        self._page: Any = None
+        self._last_load: float | None = None
+        # A main-frame navigation of the current load went to a login page.
+        self._saw_login_navigation = False
+        # IL / IL+ ids of the page currently loaded: any POST carrying one is denied.
+        self._il_players: frozenset[str] = frozenset()
+
+    # -- lifecycle -------------------------------------------------------------
+
+    def __enter__(self) -> Self:
+        stack = ExitStack()
+        profile = paths.profile_dir(self._account)
+        try:
+            # The lock comes first so a second instance never starts Chrome.
+            stack.enter_context(ProfileLock(profile))
+            disable_session_restore(profile)
+            playwright = sync_playwright().start()
+            stack.callback(playwright.stop)
+            options: dict[str, Any] = {
+                "executable_path": str(chrome_binary()),
+                "headless": True,
+                "service_workers": "block",  # route() cannot see SW traffic
+                "ignore_default_args": [MOCK_KEYCHAIN_ARG],
+            }
+            if self._proxy is not None:
+                options["proxy"] = self._proxy
+            context = playwright.chromium.launch_persistent_context(
+                str(profile), **options
+            )
+            stack.callback(context.close)
+            # Before any navigation, so it applies to every document from here on.
+            context.add_init_script(NO_SHARED_WORKER_JS)
+            if self._before_guard is not None:
+                self._before_guard(context)
+            context.route("**/*", self._on_route)
+            context.route_web_socket("**/*", self._on_web_socket)
+            pages = list(context.pages)
+            page = pages[0] if pages else context.new_page()
+            for extra in pages[1:]:
+                extra.close()
+            # Anything the first page loaded before the hook existed is dropped.
+            page.goto("about:blank")
+            self._page = page
+            page.on("request", self._on_page_request)
+            context.on("page", self._on_new_page)
+        except BaseException:
+            self._page = None
+            stack.close()
+            raise
+        self._stack, self._context, self._page = stack, context, page
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        stack, self._stack = self._stack, None
+        self._context = self._page = None
+        if stack is not None:
+            stack.close()
+
+    # -- narrow test seams (the raw page and context are never handed out) ------
+
+    def _run_script(self, script: str) -> Any:
+        return self._page.evaluate(script)
+
+    def _wait(self, ms: float) -> None:
+        self._page.wait_for_timeout(ms)
+
+    def _page_count(self) -> int:
+        return len(self._context.pages)
+
+    def set_own_teams(self, teams: frozenset[tuple[str, str]]) -> None:
+        self._own_teams = teams
+
+    # -- guard hooks -----------------------------------------------------------
+
+    def _on_route(self, route: Any, request: Any) -> None:
+        """Never raises: any failure here denies the request."""
+        method, url = "?", "?"
+        alarming = False
+        try:
+            method, url = request.method, request.url
+            is_navigation = request.is_navigation_request()
+            top_frame = is_navigation and request.frame.parent_frame is None
+            info = RequestInfo(
+                method=method,
+                url=url,
+                resource_type=request.resource_type,
+                is_navigation=is_navigation,
+                post_data=request.post_data,
+                headers=request.headers,
+            )
+            verdict = decide(info, self._rules, self._own_teams, self._il_players)
+            allowed, reason = verdict.allowed, verdict.reason
+            if not allowed:
+                alarming = is_alarming(info, self._rules, top_frame=top_frame)
+            if not allowed and top_frame and is_login_url(url, self._rules):
+                self._saw_login_navigation = True
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            allowed = False
+            reason = f"route handler error ({type(exc).__name__})"
+        if allowed:
+            try:
+                route.fallback()  # no other route in production: goes to the network
+            except Exception:  # noqa: BLE001 - the page is gone; nothing was sent
+                log.debug("route.fallback failed for %s %s", method, url)
+            return
+        with suppress(Exception):  # already handled, or the page is gone
+            route.abort("blockedbyclient")
+        self._report_block(method, url, reason, alarming)
+
+    def _on_page_request(self, request: Any) -> None:
+        """Sees every request of the page, redirect hops included (the route hook
+        does not), so a redirect to a login page is recognised even if that hop fails.
+        It cannot stop a request; it only observes."""
+        try:
+            if (
+                request.is_navigation_request()
+                and request.frame.parent_frame is None
+                and is_login_url(request.url, self._rules)
+            ):
+                self._saw_login_navigation = True
+        except Exception:
+            log.debug("request observer failed", exc_info=True)
+
+    def _on_web_socket(self, ws: Any) -> None:
+        url = "?"
+        try:
+            url = ws.url
+            ws.close()
+        except Exception:
+            log.debug("websocket close failed", exc_info=True)
+        finally:
+            self._report_block("WEBSOCKET", url, "websockets are never allowed")
+
+    def _on_new_page(self, page: Any) -> None:
+        if page is self._page:
+            return
+        url = "?"
+        try:
+            url = page.url
+            page.close()
+        except Exception:
+            log.debug("popup close failed", exc_info=True)
+        finally:
+            self._report_block("GET", url, "popup closed")
+
+    def _report_block(
+        self, method: str, url: str, reason: str, alarming: bool = False
+    ) -> None:
+        """Runs inside Playwright callbacks: no I/O beyond the log line here."""
+        level = logging.WARNING if alarming else logging.DEBUG
+        log.log(level, "blocked %s %s (%s): %s", method, url, self._account, reason)
+        if self._on_block is None:
+            return
+        try:
+            self._on_block(method, url, reason, alarming)
+        except Exception:
+            log.exception("on_block callback failed")
+
+    # -- navigation ------------------------------------------------------------
+
+    def _pace(self) -> None:
+        """Spend one page of today's budget, then wait out the random gap."""
+        if self._page_counter(self._account) > self._limits.yahoo_daily_pages:
+            raise PageBudgetExceeded(self._account)
+        if self._last_load is None:
+            return
+        gap = self._rng.uniform(self._limits.delay_min_s, self._limits.delay_max_s)
+        remaining = gap - (time.monotonic() - self._last_load)
+        if remaining > 0:
+            self._sleep(remaining)
+
+    @contextmanager
+    def _navigation(self) -> Iterator[None]:
+        """Turn Playwright navigation errors into NeedsLogin / FetchFailed."""
+        self._saw_login_navigation = False
+        try:
+            yield
+        except PlaywrightError as exc:
+            if self._saw_login_navigation:
+                raise NeedsLogin(self._account, LOGIN_REASON) from exc
+            if "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                raise FetchFailed(self._account, "navigation blocked by guard") from exc
+            raise FetchFailed(
+                self._account, f"navigation error: {_first_line(exc)}"
+            ) from exc
+
+    def _check_redirects(self, response: Any) -> None:
+        hops = []
+        request = response.request
+        while request is not None:
+            hops.append(request)
+            request = request.redirected_from
+        hops.reverse()  # original request first
+        if any(is_login_url(hop.url, self._rules) for hop in hops):
+            raise NeedsLogin(self._account, LOGIN_REASON)
+        # The original request went through the route hook; later hops did not.
+        for hop in hops[1:]:
+            if hop.method.upper() not in READ_METHODS:
+                raise FetchFailed(self._account, "unsafe redirect")
+            as_get = RequestInfo("GET", hop.url, "document", True)
+            if not decide(as_get, self._rules, self._own_teams).allowed:
+                raise FetchFailed(self._account, "unsafe redirect")
+
+    def _load(self, url: str, navigate: Callable[[], Any]) -> tuple[int, PageResult]:
+        """One paced page load: navigate, then run every safety check."""
+        self._pace()
+        try:
+            with self._navigation():
+                response = navigate()
+        finally:
+            # The gap counts from the attempt: Yahoo may have seen it even if it failed.
+            self._last_load = time.monotonic()
+        if response is None:
+            raise FetchFailed(self._account, "no response")
+        self._check_redirects(response)
+        self._page.wait_for_load_state("domcontentloaded")
+        final_url = self._page.url
+        if _strip_fragment(final_url) != _strip_fragment(response.url):
+            # Meta refresh / script navigation: not paced, not checked.
+            raise FetchFailed(self._account, "unexpected navigation")
+        html = self._page.content()
+        self._il_players = il_player_ids(html)
+        reason = detect_auth_problem(final_url, html, self._rules)
+        if reason is not None:
+            raise NeedsLogin(self._account, reason)
+        return response.status, PageResult(url, final_url, html, datetime.now(UTC))
+
+    def fetch(self, url: str) -> PageResult:
+        def navigate() -> Any:
+            return self._page.goto(url, wait_until="domcontentloaded")
+
+        status, result = self._load(url, navigate)
+        if _retryable(status):
+            self._sleep(RETRY_DELAY_S)
+            status, result = self._load(url, navigate)
+        if status >= 400:
+            raise FetchFailed(self._account, status)
+        return result
+
+    def submit_lineup(self, page_url: str, fields: list[tuple[str, str]]) -> PageResult:
+        """Load ``page_url``, set the slot selects, and POST ``form#roster-edit-form``.
+
+        Selects are set without firing events. Every non-select pair in ``fields``
+        must equal the form's hidden fields exactly (a stale date or crumb means the
+        page changed under us). IL / IL+ players are never part of the save: a field
+        naming one raises ValueError, and their own controls are disabled so the
+        browser leaves them out of the POST; the guard also denies any POST carrying
+        their ids. A page without the roster table or the lineup form fails closed.
+        Selects are looked up inside the form only, and just before ``form.submit()``
+        the form's serialized data must equal ``fields`` exactly (every select
+        requested, nothing more), or nothing is sent. The POST is an ordinary
+        navigation, so it passes the route hook.
+        """
+        loaded = self.fetch(page_url)
+        try:
+            il_players = il_player_ids(loaded.html, strict=True)
+        except MissingRoster as exc:
+            raise FetchFailed(self._account, str(exc)) from exc
+        il_fields = sorted({name for name, _ in fields} & il_players)
+        if il_fields:
+            raise ValueError(f"lineup fields name IL / IL+ players: {il_fields}")
+        controls = self._page.evaluate(FORM_CONTROLS_JS, LINEUP_FORM)
+        if controls is None:
+            raise FetchFailed(self._account, "no lineup form on the page")
+        selects = {name for name, tag, _, _ in controls if tag == "select"}
+        page_hidden = sorted(
+            (name, value)
+            for name, tag, kind, value in controls
+            if tag == "input" and kind == "hidden" and name not in il_players
+        )
+        given_hidden = sorted((n, v) for n, v in fields if n not in selects)
+        if page_hidden != given_hidden:
+            raise FetchFailed(self._account, "lineup form hidden fields differ")
+        try:
+            self._page.evaluate(DISABLE_FIELDS_JS, [LINEUP_FORM, sorted(il_players)])
+            for name, value in fields:
+                if name in selects:
+                    self._page.evaluate(SET_FIELD_JS, [LINEUP_FORM, name, value])
+            outgoing = self._page.evaluate(FORM_DATA_JS, LINEUP_FORM)
+        except PlaywrightError as exc:
+            raise FetchFailed(
+                self._account, f"lineup field: {_first_line(exc)}"
+            ) from exc
+        # What the browser would send must be exactly what was asked for: every
+        # select requested, nothing else, no duplicates.
+        if outgoing is None or sorted(map(tuple, outgoing)) != sorted(fields):
+            raise FetchFailed(self._account, "lineup form does not match the request")
+
+        def navigate() -> Any:
+            with self._page.expect_navigation(wait_until="domcontentloaded") as nav:
+                self._page.evaluate(SUBMIT_JS, LINEUP_FORM)
+            return nav.value
+
+        # The guard checks the POST against self._il_players: the ids just read.
+        status, result = self._load(page_url, navigate)
+        if status >= 400:
+            raise FetchFailed(self._account, status)
+        return result

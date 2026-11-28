@@ -1,0 +1,23 @@
+[project]
+name = "lineups-agent"
+version = "0.1.0"
+description = "Daemon that sets Yahoo Fantasy NBA lineups"
+requires-python = ">=3.12"
+dependencies = ["playwright", "selectolax", "mcp"]
+
+[project.scripts]
+lineups = "lineups_agent.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+addopts = "-m 'not browser and not live'"
+markers = [
+  "browser: needs a real browser session",
+  "live: hits live services",
+]

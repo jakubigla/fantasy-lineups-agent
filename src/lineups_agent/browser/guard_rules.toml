@@ -1,0 +1,47 @@
+# Request guard rules. Anything not explicitly allowed here is denied.
+# Host matching is exact and case-insensitive (one trailing dot is ignored).
+
+[hosts]
+# s.yimg.com serves static assets: GET/HEAD only.
+yahoo = ["basketball.fantasysports.yahoo.com", "s.yimg.com"]
+# Recognised for redirect detection (session expired), never fetched.
+login = ["login.yahoo.com", "api.login.yahoo.com"]
+
+[yahoo]
+# Case-insensitive substrings of the decoded path+query; a GET/HEAD containing
+# one is denied.
+action_patterns = [
+    "/addplayer",
+    "addplayer",  # also catches ?addplayer=1 (no leading slash)
+    "/dropplayer",
+    "dropplayer",
+    "trade",
+    "/claim",
+    "/waiver",
+    "/editsettings",
+    "/message",
+    "/transactions",
+    "startactive",
+    "autofill",
+    "editroster",
+    "crumb=",
+    "claim",
+    "waiver",
+    "transaction",
+    "cancel",
+    "propose",
+]
+
+[lineup_post]
+# The only POST ever allowed: /nba/{league}/{team}/editroster for own teams.
+# Exact (case-sensitive) field names; all-digit names (player ids) are also
+# allowed and their value must be one of SLOT_VALUES.
+host = "basketball.fantasysports.yahoo.com"
+# Non-slot field name -> strict fullmatch regex for its value (date is checked in code).
+[lineup_post.fields]
+date = '[0-9]{4}-[0-9]{2}-[0-9]{2}'
+stat1 = '[A-Za-z0-9_]{1,16}'
+stat2 = '[A-Za-z0-9_]{1,16}'
+crumb = '[A-Za-z0-9._/~-]+'
+jsubmit = '[A-Za-z ]{1,32}'
+ret = '/nba/[0-9]+/[0-9]+'

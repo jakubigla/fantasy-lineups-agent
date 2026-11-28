@@ -1,0 +1,1051 @@
+"""Scheduler (pure planning) and the daemon loop with a fake clock, sleep,
+sessions and run_pass. Nothing here starts a browser, caffeinate, pmset or osascript."""
+
+import contextlib
+import itertools
+import os
+import signal
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from lineups_agent.browser.session import (
+    BrowserBusy,
+    FetchFailed,
+    NeedsLogin,
+    PageBudgetExceeded,
+)
+from lineups_agent.config import Config, load_config
+from lineups_agent.daemon import Daemon
+from lineups_agent.engine.notes import NotesStore
+from lineups_agent.models import KeptChoices, LeagueInfo, Move
+from lineups_agent.notify import Alerts
+from lineups_agent.runner import LeagueOutcome
+from lineups_agent.scheduler import Event, fantasy_date, plan_events
+from lineups_agent.state import StateStore
+
+WARSAW = ZoneInfo("Europe/Warsaw")
+CFG = Config()
+SINCE = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def dt(y, m, d, h, mi, tz=WARSAW) -> datetime:
+    return datetime(y, m, d, h, mi, tzinfo=tz)
+
+
+# --- the brief's scheduler tests ----------------------------------------------
+
+
+def test_fantasy_date_uses_pacific():
+    assert fantasy_date(dt(2026, 11, 26, 1, 0, WARSAW), "America/Los_Angeles") == date(
+        2026, 11, 25
+    )
+
+
+def test_pregame_offsets():
+    ev = plan_events(
+        dt(2026, 11, 25, 21, 0, WARSAW),
+        {("h2h", "51006"): [(date(2026, 11, 25), dt(2026, 11, 26, 4, 0, WARSAW))]},
+        CFG,
+    )
+    pre = [e.at for e in ev if e.kind == "pregame"]
+    assert pre == [
+        dt(2026, 11, 26, 3, 0, WARSAW),
+        dt(2026, 11, 26, 3, 35, WARSAW),
+        dt(2026, 11, 26, 3, 55, WARSAW),
+    ]
+    p = next(e for e in ev if e.kind == "pregame")
+    assert p.account == "h2h" and p.leagues == {"51006"}
+    assert p.fdate == date(2026, 11, 25)
+
+
+def test_same_tip_two_leagues_one_event():
+    tip = dt(2026, 11, 26, 4, 0)
+    fd = date(2026, 11, 25)
+    ev = plan_events(
+        dt(2026, 11, 25, 21, 0),
+        {("h2h", "51006"): [(fd, tip)], ("h2h", "57007"): [(fd, tip)]},
+        CFG,
+    )
+    pre = [e for e in ev if e.kind == "pregame"]
+    assert len(pre) == 3
+    assert all(e.leagues == {"51006", "57007"} for e in pre)
+
+
+def test_same_tip_other_account_is_its_own_event():
+    tip = dt(2026, 11, 26, 4, 0)
+    fd = date(2026, 11, 25)
+    ev = plan_events(
+        dt(2026, 11, 25, 21, 0),
+        {("h2h", "51006"): [(fd, tip)], ("roto", "83009"): [(fd, tip)]},
+        CFG,
+    )
+    pre = [e for e in ev if e.kind == "pregame"]
+    assert sorted((e.account, tuple(e.leagues)) for e in pre if e.at == pre[0].at) == [
+        ("h2h", ("51006",)),
+        ("roto", ("83009",)),
+    ]
+
+
+def test_summary_after_last_tip():
+    fd = date(2026, 11, 25)
+    ev = plan_events(
+        dt(2026, 11, 25, 21, 0),
+        {
+            ("h2h", "51006"): [
+                (fd, dt(2026, 11, 26, 1, 0)),
+                (fd, dt(2026, 11, 26, 4, 0)),
+            ],
+            ("roto", "83009"): [(fd, dt(2026, 11, 26, 2, 30))],
+        },
+        CFG,
+    )
+    (summary,) = [e for e in ev if e.kind == "summary"]
+    assert summary.at == dt(2026, 11, 26, 4, 15)
+    assert summary.fdate == fd
+    assert ev == sorted(ev, key=lambda e: e.at)
+
+
+def test_no_tips_summary_at_eight_next_morning():
+    (summary,) = [
+        e for e in plan_events(dt(2026, 11, 25, 21, 0), {}, CFG) if e.kind == "summary"
+    ]
+    assert summary.at == dt(2026, 11, 26, 8, 0)
+    (summary,) = [
+        e for e in plan_events(dt(2026, 11, 26, 2, 0), {}, CFG) if e.kind == "summary"
+    ]
+    assert summary.at == dt(2026, 11, 26, 8, 0)
+
+
+def test_day_passes_tomorrow_when_past():
+    ev = plan_events(dt(2026, 11, 25, 21, 0), {}, CFG)
+    passes = [e for e in ev if e.kind == "day_pass"]
+    assert [e.at for e in passes] == [dt(2026, 11, 26, 12, 0), dt(2026, 11, 26, 20, 0)]
+    assert all(e.account is None and e.leagues == frozenset() for e in passes)
+
+
+def test_day_passes_later_today_and_past_events_dropped():
+    fd = date(2026, 11, 25)
+    ev = plan_events(
+        dt(2026, 11, 25, 19, 40),
+        {("h2h", "1"): [(fd, dt(2026, 11, 25, 20, 0))]},  # T-60 and T-25 already past
+        CFG,
+    )
+    assert next(e.at for e in ev if e.kind == "day_pass") == dt(2026, 11, 25, 20, 0)
+    assert [e.at for e in ev if e.kind == "pregame"] == [dt(2026, 11, 25, 19, 55)]
+    assert all(e.at > dt(2026, 11, 25, 19, 40) for e in ev)
+
+
+def test_dst_safe():
+    # EU clocks go 02:00 CET -> 03:00 CEST on 2026-03-29.
+    tip = dt(2026, 3, 29, 3, 30)  # 01:30 UTC
+    fd = date(2026, 3, 28)
+    ev = plan_events(dt(2026, 3, 28, 21, 0), {("h2h", "1"): [(fd, tip)]}, CFG)
+    pre = [e.at for e in ev if e.kind == "pregame"]
+    gaps = [(tip.astimezone(UTC) - at.astimezone(UTC)) for at in pre]
+    assert gaps == [timedelta(minutes=60), timedelta(minutes=25), timedelta(minutes=5)]
+    # 60 real minutes before 03:30 CEST is 01:30 CET on the local clock.
+    first = pre[0].astimezone(WARSAW)
+    assert (first.hour, first.minute, first.utcoffset()) == (1, 30, timedelta(hours=1))
+    passes = [e.at for e in ev if e.kind == "day_pass"]
+    assert passes[0] == dt(2026, 3, 29, 12, 0)
+    assert passes[0].utcoffset() == timedelta(hours=2)
+
+
+def test_dst_fall_back_safe():
+    # EU clocks go 03:00 CEST -> 02:00 CET on 2026-10-25; 02:30 happens twice.
+    tip = datetime(2026, 10, 25, 2, 30, tzinfo=WARSAW, fold=1)  # the CET one
+    assert tip.utcoffset() == timedelta(hours=1)  # 01:30 UTC
+    ev = plan_events(
+        dt(2026, 10, 24, 21, 0), {("h2h", "1"): [(date(2026, 10, 24), tip)]}, CFG
+    )
+    pre = [e for e in ev if e.kind == "pregame"]
+    gaps = [tip.astimezone(UTC) - e.at.astimezone(UTC) for e in pre]
+    assert gaps == [timedelta(minutes=60), timedelta(minutes=25), timedelta(minutes=5)]
+    # T-60 is the first 02:30 (CEST), T-25 and T-5 are 02:05 and 02:25 CET.
+    shown = [(e.at.hour, e.at.minute, e.at.utcoffset()) for e in pre]
+    assert shown == [
+        (2, 30, timedelta(hours=2)),
+        (2, 5, timedelta(hours=1)),
+        (2, 25, timedelta(hours=1)),
+    ]
+    assert all(e.tip == tip for e in pre)
+    (summary,) = [e for e in ev if e.kind == "summary"]
+    assert summary.at.astimezone(UTC) == tip.astimezone(UTC) + timedelta(minutes=15)
+
+
+def test_local_tz_read_from_toml(tmp_path):
+    path = tmp_path / "config.toml"
+    assert load_config(path).local_tz == "Europe/Warsaw"
+    path.write_text('local_tz = "America/New_York"\n')
+    assert load_config(path).local_tz == "America/New_York"
+    path.write_text('local_tz = "Mars/Olympus"\n')
+    with pytest.raises(ValueError, match="local_tz"):
+        load_config(path)
+
+
+def test_plan_uses_local_tz_from_config():
+    cfg = replace(CFG, local_tz="UTC")
+    passes = [
+        e.at
+        for e in plan_events(dt(2026, 11, 25, 21, 0, UTC), {}, cfg)
+        if e.kind == "day_pass"
+    ]
+    assert passes[0] == dt(2026, 11, 26, 12, 0, UTC)
+
+
+# --- daemon harness ---------------------------------------------------------------
+
+
+def league(lid: str, account: str) -> LeagueInfo:
+    return LeagueInfo(
+        league_id=lid,
+        team_id="1",
+        name=f"League {lid}",
+        account=account,  # type: ignore[arg-type]
+        scoring="h2h" if account == "h2h" else "roto",
+        deadline="today",
+        slot_counts={"PG": 1, "BN": 1},
+        season_start=None,
+        season_end=None,
+        week=None,
+    )
+
+
+LEAGUES = {
+    "h2h": [league("51006", "h2h"), league("57007", "h2h")],
+    "roto": [league("83009", "roto")],
+}
+FD = date(2026, 11, 25)
+TIP_H2H = dt(2026, 11, 26, 4, 0)
+TIP_ROTO = dt(2026, 11, 26, 2, 0)
+TIPS = {
+    ("h2h", "51006"): [TIP_H2H],
+    ("h2h", "57007"): [TIP_H2H],
+    ("roto", "83009"): [TIP_ROTO],
+}
+NOTHING = KeptChoices(benched=frozenset(), started=frozenset())
+
+
+@dataclass
+class Call:
+    account: str
+    leagues: list[str]
+    fdates: list[date]
+    now: datetime
+    pregame: bool
+    only_leagues: set[str] | None
+    cfg: Config
+
+
+class FakeSession:
+    def __init__(self, account, on_block=None):
+        self.account = account
+        self.own_teams = None
+        self.on_block = on_block
+
+    def set_own_teams(self, teams):
+        self.own_teams = teams
+
+
+class FakeCaffeinate:
+    def __init__(self, clock):
+        self.clock = clock
+        self.held = False
+        self.log: list[tuple[str, datetime]] = []
+
+    def hold(self):
+        if not self.held:
+            self.log.append(("hold", self.clock.now()))
+        self.held = True
+
+    def release(self):
+        if self.held:
+            self.log.append(("release", self.clock.now()))
+        self.held = False
+
+
+class FakeClock:
+    """Wall clock ``t`` and a monotonic clock ``m``: time passing moves both;
+    a sleeping Mac (``jump``) moves only the wall clock."""
+
+    def __init__(self, start: datetime):
+        self.t = start.timestamp()
+        self.m = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+    def mono(self) -> float:
+        return self.m
+
+    def advance(self, s: float) -> None:
+        self.t += s
+        self.m += s
+
+    def jump(self, s: float) -> None:
+        self.t += s
+
+    def now(self) -> datetime:
+        return datetime.fromtimestamp(self.t, WARSAW)
+
+
+class H:
+    """Builds a Daemon over fakes; ``run(until)`` drives it on the fake clock."""
+
+    def __init__(self, tmp_path, start: datetime, *, tips=TIPS, cfg=CFG, ac=True):
+        self.tmp = tmp_path
+        self.clock = FakeClock(start)
+        self.tips = dict(tips)
+        self.cfg = cfg
+        self.ac = ac
+        self.calls: list[Call] = []
+        self.loads: list[tuple[str, datetime]] = []
+        self.sessions: list[tuple[str, str]] = []  # (account, "open"/"close")
+        self.busy: dict[str, int] = {}
+        self.enter_exc: dict[str, BaseException] = {}
+        self.pass_exc: list[BaseException] = []  # raised by the next run_pass calls
+        self.moves: dict[str, list[Move]] = {}
+        self.power_checks: list[datetime] = []
+        self.alerted: list[tuple[str, str]] = []
+        self.projections = object()  # the BBM source the daemon must forward
+        self.reloads = 0
+        self.jumps: dict[datetime, float] = {}  # at this time, the next sleep loses N s
+        self.sleeps: list[float] = []
+        self.stop_at: datetime | None = None
+        self.busy_when = None  # (account, now) -> bool
+        self.load_exc: dict[str, BaseException] = {}
+        self.blocks_per_pass: dict[str, list[tuple]] = {}
+        self.caf_dies_at: datetime | None = None
+        self.pass_s = lambda account, pregame, now: 120  # a pass takes two minutes
+        self.store = StateStore(tmp_path / "state.sqlite3")
+        self.notes = NotesStore(tmp_path / "notes.json")
+        self.alerts = Alerts(
+            self.store, notifier=lambda t, b: self.alerted.append((t, b))
+        )
+        self.caf = FakeCaffeinate(self.clock)
+        self.summaries = tmp_path / "summaries"
+        self.daemon = Daemon(
+            cfg,
+            self.store,
+            self.notes,
+            self.factory,
+            None,
+            self.alerts,
+            clock=self.clock,
+            sleep=self.sleep,
+            monotonic=self.clock.mono,
+            run_pass=self.run_pass,
+            load_leagues=self.load_leagues,
+            reload_config=self.reload,
+            caffeinate=self.caf,
+            ac_power=self.ac_power,
+            summaries_dir=self.summaries,
+            projections=self.projections,
+        )
+
+    # fakes
+    def reload(self) -> Config:
+        self.reloads += 1
+        return self.cfg
+
+    def ac_power(self) -> bool:
+        self.power_checks.append(self.clock.now())
+        return self.ac
+
+    @contextlib.contextmanager
+    def factory(self, account):
+        if self.busy.get(account, 0) > 0:
+            self.busy[account] -= 1
+            raise BrowserBusy()
+        if self.busy_when is not None and self.busy_when(account, self.clock.now()):
+            raise BrowserBusy()
+        if account in self.enter_exc:
+            raise self.enter_exc.pop(account)
+        self.sessions.append((account, "open"))
+        try:
+            yield FakeSession(account, self.daemon.blocks.recorder(account))
+        finally:
+            self.sessions.append((account, "close"))
+
+    def load_leagues(self, session, account, store, today, *, now, skip):
+        self.loads.append((account, now))
+        if account in self.load_exc:
+            raise self.load_exc.pop(account)
+        return list(LEAGUES[account])
+
+    def run_pass(
+        self,
+        session,
+        account,
+        leagues,
+        fdates,
+        now,
+        *,
+        store,
+        notes,
+        adviser,
+        alerts,
+        cfg,
+        pregame=False,
+        only_leagues=None,
+        projections=None,
+    ):
+        assert session.account == account
+        assert projections is self.projections
+        assert session.own_teams is None or session.own_teams == {
+            (lg.league_id, lg.team_id) for lg in leagues
+        }
+        self.calls.append(
+            Call(
+                account,
+                [lg.league_id for lg in leagues],
+                list(fdates),
+                now,
+                pregame,
+                only_leagues,
+                cfg,
+            )
+        )
+        if self.pass_exc:
+            raise self.pass_exc.pop(0)
+        sent = len(self.alerted)
+        for block in self.blocks_per_pass.get(account, []):
+            session.on_block(*block)  # what Playwright's route callback would report
+        assert len(self.alerted) == sent  # no notification from inside the callback
+        self.clock.advance(self.pass_s(account, pregame, now))
+        out = []
+        for lg in leagues:
+            if only_leagues is not None and lg.league_id not in only_leagues:
+                continue
+            for fdate in fdates:
+                out.append(
+                    LeagueOutcome(
+                        league_id=lg.league_id,
+                        fdate=fdate,
+                        moves=list(self.moves.get(lg.league_id, []))
+                        if fdate == fdates[0]
+                        else [],
+                        kept=NOTHING,
+                        used_claude=False,
+                        fallback_reason="no_choice",
+                        wrote=False,
+                        shadow=True,
+                        problems=[],
+                        # presets carry tips too; the daemon must use the first date only
+                        tips=tuple(
+                            t + timedelta(days=(fdate - fdates[0]).days)
+                            for t in self.tips.get((account, lg.league_id), [])
+                        ),
+                    )
+                )
+        return out
+
+    def sleep(self, s: float) -> None:
+        self.sleeps.append(s)
+        self.clock.advance(s)
+        now = self.clock.now()
+        for at in list(self.jumps):
+            if now >= at:
+                self.clock.jump(self.jumps.pop(at))
+        if self.caf_dies_at is not None and now >= self.caf_dies_at:
+            self.caf_dies_at = None
+            self.caf.held = False  # caffeinate exited on its own
+        if self.stop_at is not None and self.clock.now() >= self.stop_at:
+            self.daemon.request_stop()
+
+    def run(self, until: datetime) -> None:
+        self.stop_at = until
+        self.daemon.run_forever()
+
+    # views
+    def day_passes(self) -> list[Call]:
+        return [c for c in self.calls if not c.pregame]
+
+    def pregames(self) -> list[Call]:
+        return [c for c in self.calls if c.pregame]
+
+    def events(self, kind: str) -> list[dict]:
+        return self.store.events(SINCE, [kind])
+
+    def alert_keys(self) -> list[str]:
+        return [
+            e["payload"]["key"] for e in self.events("alert") if e["payload"]["sent"]
+        ]
+
+
+@pytest.fixture
+def make(tmp_path):
+    made: list[H] = []
+
+    def build(start: datetime, **kw) -> H:
+        h = H(tmp_path, start, **kw)
+        made.append(h)
+        return h
+
+    yield build
+    for h in made:
+        h.store.close()
+
+
+# --- daemon tests -----------------------------------------------------------------
+
+
+def test_immediate_day_pass_on_start(make):
+    h = make(dt(2026, 11, 25, 13, 0))
+    h.run(dt(2026, 11, 25, 13, 10))
+    first, second = h.day_passes()[:2]
+    assert (first.account, second.account) == ("h2h", "roto")  # one after the other
+    assert first.fdates == [FD, FD + timedelta(days=1), FD + timedelta(days=2)]
+    assert first.now == dt(2026, 11, 25, 13, 0) and first.now.tzinfo == WARSAW
+    assert len(h.day_passes()) == 2
+    # Each pass opens its own session and closes it right after.
+    assert h.sessions == [
+        ("h2h", "open"),
+        ("h2h", "close"),
+        ("roto", "open"),
+        ("roto", "close"),
+    ]
+    assert first.leagues == ["51006", "57007"] and second.leagues == ["83009"]
+
+
+def test_loop_ticks_every_30_seconds(make):
+    h = make(dt(2026, 11, 25, 13, 0))
+    h.run(dt(2026, 11, 25, 13, 10))
+    assert set(h.sleeps) <= {1.0} and len(h.sleeps) >= 30  # 30 s ticks in 1 s naps
+
+
+def test_pregame_events_planned_from_the_outcomes_tips(make):
+    h = make(dt(2026, 11, 25, 21, 0))
+    h.run(dt(2026, 11, 26, 4, 10))
+    pre = [
+        (c.account, c.now.strftime("%H:%M"), c.only_leagues, c.fdates)
+        for c in h.pregames()
+    ]
+    assert pre == [
+        ("roto", "01:00", {"83009"}, [FD]),
+        ("roto", "01:35", {"83009"}, [FD]),
+        ("roto", "01:55", {"83009"}, [FD]),
+        ("h2h", "03:00", {"51006", "57007"}, [FD]),
+        ("h2h", "03:35", {"51006", "57007"}, [FD]),
+        ("h2h", "03:55", {"51006", "57007"}, [FD]),
+    ]
+    # Presets' tips (FD+1, FD+2) were not planned; leagues come from the day's cache.
+    assert all(
+        c.leagues == [lg.league_id for lg in LEAGUES[c.account]] for c in h.pregames()
+    )
+
+
+def test_leagues_loaded_once_per_local_day(make):
+    h = make(dt(2026, 11, 25, 11, 50), tips={})
+    h.run(dt(2026, 11, 26, 12, 5))
+    # start 11:50, 12:00 and 20:00 on the 25th: one load per account; 12:00 on the 26th: a new day.
+    assert [(a, n.date()) for a, n in h.loads] == [
+        ("h2h", date(2026, 11, 25)),
+        ("roto", date(2026, 11, 25)),
+        ("h2h", date(2026, 11, 26)),
+        ("roto", date(2026, 11, 26)),
+    ]
+    assert len(h.day_passes()) == 2 * 4
+    assert h.reloads == 4  # config re-read at every day pass
+
+
+def test_config_reload_takes_effect_at_the_next_day_pass(make):
+    h = make(dt(2026, 11, 25, 11, 59), tips={})
+    h.cfg = replace(CFG, mode="live")
+    h.run(dt(2026, 11, 25, 12, 5))
+    assert {c.cfg.mode for c in h.day_passes()} == {"live"}
+
+
+def test_browser_busy_retries_that_account_in_60_seconds(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.busy["roto"] = 1
+    h.run(dt(2026, 11, 25, 13, 10))
+    passes = [(c.account, c.now) for c in h.day_passes()]
+    assert passes[0] == ("h2h", dt(2026, 11, 25, 13, 0))
+    (roto,) = [n for a, n in passes if a == "roto"]
+    assert (
+        timedelta(seconds=60) <= roto - dt(2026, 11, 25, 13, 2) <= timedelta(seconds=90)
+    )
+    assert [a for a, _ in passes].count("h2h") == 1  # the retry is for roto only
+    assert [e["payload"]["account"] for e in h.events("browser_busy")] == ["roto"]
+
+
+def test_needs_login_from_session_start_alerts_and_loop_goes_on(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.enter_exc["h2h"] = NeedsLogin("h2h", "redirected to login")
+    h.run(dt(2026, 11, 25, 13, 5))
+    assert "login:h2h" in h.alert_keys()
+    assert [c.account for c in h.day_passes()] == ["roto"]
+
+
+def test_crash_is_logged_alerted_and_the_loop_continues(make):
+    h = make(dt(2026, 11, 25, 11, 50), tips={})
+    h.pass_exc = [RuntimeError("boom")]
+    h.run(dt(2026, 11, 25, 12, 10))
+    (crash,) = h.events("crash")
+    assert "RuntimeError('boom')" in crash["payload"]["error"]
+    assert "boom" in crash["payload"]["traceback"]
+    assert "crash" in h.alert_keys()
+    # roto still ran at start, and the 12:00 pass ran for both accounts.
+    assert [c.account for c in h.day_passes()] == ["h2h", "roto", "h2h", "roto"]
+
+
+def test_crash_in_a_tick_is_survived(make, monkeypatch):
+    h = make(dt(2026, 11, 25, 11, 50), tips={})
+    boom = iter([RuntimeError("tick")])
+
+    real = h.daemon._run_due
+
+    def flaky(kinds=None):
+        exc = next(boom, None) if kinds is None else None  # the tick's call only
+        if exc is not None:
+            raise exc
+        real(kinds)
+
+    monkeypatch.setattr(h.daemon, "_run_due", flaky)
+    h.run(dt(2026, 11, 25, 12, 5))
+    assert len(h.events("crash")) == 1
+    assert len(h.day_passes()) == 4  # the 12:00 pass still ran
+
+
+def test_keyboard_interrupt_is_not_swallowed(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.pass_exc = [KeyboardInterrupt()]
+    with pytest.raises(KeyboardInterrupt):
+        h.run(dt(2026, 11, 25, 13, 5))
+    assert not h.caf.held  # released on the way out
+
+
+def test_wake_jump_triggers_catch_up(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.jumps[dt(2026, 11, 25, 13, 10)] = 600  # laptop asleep for 10 minutes
+    h.run(dt(2026, 11, 25, 13, 40))
+    starts = [c.now for c in h.day_passes() if c.account == "h2h"]
+    assert len(starts) == 2
+    assert dt(2026, 11, 25, 13, 20) <= starts[1] <= dt(2026, 11, 25, 13, 21)
+    assert len(h.events("wake")) == 1
+
+
+def test_long_pass_is_not_a_wake(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.pass_s = lambda account, pregame, now: 600  # ten awake minutes per pass
+    h.run(dt(2026, 11, 25, 13, 30))
+    assert len([c for c in h.day_passes() if c.account == "h2h"]) == 1
+    assert h.events("wake") == []
+
+
+def test_caffeinate_held_from_the_evening_pass_until_the_summary(make):
+    h = make(dt(2026, 11, 25, 19, 50), ac=False)
+    h.run(dt(2026, 11, 26, 5, 0))
+    # The 19:50 start pass did not hold; the 20:00 pass did; released after the summary.
+    (hold, release) = h.caf.log
+    assert hold[0] == "hold" and dt(2026, 11, 25, 20, 0) <= hold[1] < dt(
+        2026, 11, 25, 20, 1
+    )
+    assert release[0] == "release"
+    assert dt(2026, 11, 26, 4, 15) <= release[1] < dt(2026, 11, 26, 4, 16)
+    # Power checked once at the evening pass and at each pre-game check while held.
+    assert len(h.power_checks) == 1 + 6
+    # On battery: alerted at 20:00, then rate-limited (alert_allowed: 6 h) until 03:00.
+    battery = [
+        e["payload"] for e in h.events("alert") if e["payload"]["key"] == "battery"
+    ]
+    assert battery[0]["body"] == "Laptop on battery: plug it in so tonight's checks run"
+    assert [b["sent"] for b in battery] == [
+        True,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+    ]
+
+
+def test_start_during_the_night_holds_too(make):
+    h = make(dt(2026, 11, 26, 1, 30))
+    h.run(dt(2026, 11, 26, 4, 30))
+    assert h.caf.log[0][0] == "hold" and h.caf.log[0][1] <= dt(2026, 11, 26, 1, 34)
+    assert h.caf.log[-1][0] == "release" and not h.caf.held
+    assert (h.summaries / "2026-11-25.md").exists()  # the night is the 20:00 date
+
+
+def test_no_hold_on_the_noon_pass(make):
+    h = make(dt(2026, 11, 25, 11, 59))
+    h.run(dt(2026, 11, 25, 12, 30))
+    assert h.caf.log == [] and h.power_checks == []
+
+
+def test_summary_written_not_notified(make):
+    h = make(dt(2026, 11, 25, 19, 50))
+    h.moves["51006"] = [Move("6562", "Johnson", "BN", "Util")]
+    h.run(dt(2026, 11, 26, 5, 0))
+    path = h.summaries / "2026-11-25.md"
+    text = path.read_text()
+    assert "## League 51006 (h2h)" in text and "## League 83009 (roto)" in text
+    assert "- Johnson: BN → Util" in text  # day-pass move
+    assert "### Late swaps" in text  # the same move seen again at the pre-game checks
+    (logged,) = h.events("summary")
+    assert logged["payload"]["night"] == "2026-11-25"
+    assert logged["payload"]["line"] == "3 leagues, 2 moves, 0 problems"
+    assert h.alerted == []  # the summary pops nothing
+
+
+def test_summary_at_eight_when_no_tips(make):
+    h = make(dt(2026, 11, 25, 19, 50), tips={})
+    h.run(dt(2026, 11, 26, 8, 5))
+    assert (h.summaries / "2026-11-25.md").exists()
+    (summary,) = h.events("summary")
+    assert dt(2026, 11, 26, 8, 0) <= summary["at"] < dt(2026, 11, 26, 8, 1)
+    # No games: held only while the 20:00 pass ran, not through the night.
+    assert [k for k, _ in h.caf.log] == ["hold", "release"]
+    assert h.caf.log[1][1] <= dt(2026, 11, 25, 20, 5)
+    assert h.power_checks == []
+
+
+def test_missed_summary_written_at_the_next_day_pass(make):
+    h = make(dt(2026, 11, 25, 19, 50))
+    h.jumps[dt(2026, 11, 25, 21, 0)] = (
+        12 * 3600
+    )  # asleep 21:00 -> 09:00, summary missed
+    h.run(dt(2026, 11, 26, 9, 10))
+    assert (h.summaries / "2026-11-25.md").exists()
+    assert not h.caf.held and len(h.events("summary")) == 1
+
+
+def test_heartbeat_at_most_once_per_minute(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.run(dt(2026, 11, 25, 13, 30))
+    beats = [e["at"] for e in h.events("heartbeat")]
+    assert len(beats) >= 20
+    assert all(b - a >= timedelta(seconds=60) for a, b in itertools.pairwise(beats))
+
+
+def test_stop_flag_ends_the_loop(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.run(dt(2026, 11, 25, 13, 0) + timedelta(seconds=5))
+    # The start passes took 4 fake minutes; the first nap saw the flag.
+    assert h.clock.now() <= dt(2026, 11, 25, 13, 4) + timedelta(seconds=1)
+    assert len(h.day_passes()) == 2
+
+
+def test_stop_skips_the_remaining_accounts(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    real = h.run_pass
+
+    def stopping(*a, **kw):
+        h.daemon.request_stop()
+        return real(*a, **kw)
+
+    h.daemon._run_pass = stopping
+    h.daemon.run_forever()
+    assert [c.account for c in h.calls] == ["h2h"]
+
+
+class RecordingAdviser:
+    def __init__(self):
+        self.terminated = 0
+
+    def terminate_running(self):
+        self.terminated += 1
+
+
+def test_sigterm_sets_the_stop_flag_and_stops_claude(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    adviser = RecordingAdviser()
+    h.daemon._adviser = adviser
+    old = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        h.daemon.install_signal_handlers()
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert h.daemon.stopping and adviser.terminated == 1
+    finally:
+        for s, handler in old.items():
+            signal.signal(s, handler)
+    h.daemon.run_forever()  # flag already set: returns without a pass
+    assert h.calls == []
+
+
+def test_event_is_frozen_and_hashable():
+    e = Event(dt(2026, 11, 25, 12, 0), "day_pass", None, frozenset(), FD)
+    assert hash(e) == hash(replace(e))
+
+
+def test_scheduled_pass_overrun_by_the_start_pass_is_not_repeated(make):
+    h = make(dt(2026, 11, 25, 11, 59), tips={})  # start passes run until 12:03
+    h.run(dt(2026, 11, 25, 12, 30))
+    assert len(h.day_passes()) == 2
+
+
+def test_restart_after_the_summary_does_not_reopen_the_night(make):
+    # The previous process summarised the night at 04:15 and was restarted at 05:00.
+    # With no games known now, the plan's summary is 08:00, which belongs to that night.
+    h = make(dt(2026, 11, 26, 5, 0), tips={})
+    h.store.log("summary", {"night": "2026-11-25"}, dt(2026, 11, 26, 4, 15))
+    h.run(dt(2026, 11, 26, 8, 30))
+    assert h.caf.log == [] and len(h.events("summary")) == 1
+
+
+# --- fix round 1 ------------------------------------------------------------------
+
+BASE = "https://basketball.fantasysports.yahoo.com"
+
+
+def hhmm(calls) -> list[tuple[str, str]]:
+    return [(c.account, c.now.strftime("%H:%M")) for c in calls]
+
+
+def test_routine_guard_blocks_are_one_row_per_pass_alarming_ones_alert(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    routine = [("GET", "https://sp.yimg.com/a.js", "foreign host sp.yimg.com", False)]
+    routine += [
+        ("POST", "https://geo.yahoo.com/p", "foreign host geo.yahoo.com", False)
+    ]
+    alarming = (
+        "POST",
+        BASE + "/nba/51006/9/dropplayer",
+        "POST path is not a lineup save",
+        True,
+    )
+    h.blocks_per_pass["h2h"] = routine * 50 + [alarming]
+    h.run(dt(2026, 11, 25, 13, 5))
+    (summary,) = h.events("guard_blocks")  # one row for the one h2h pass
+    assert summary["payload"]["count"] == 100
+    assert summary["payload"]["hosts"] == {"sp.yimg.com": 50, "geo.yahoo.com": 50}
+    (row,) = h.events("guard_block")
+    assert row["payload"]["url"] == BASE + "/nba/51006/9/dropplayer"
+    assert (
+        h.alert_keys().count("guard:h2h") == 1
+    )  # sent after the pass, not in the callback
+
+
+def test_routine_blocks_alone_never_alert(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.blocks_per_pass["roto"] = [
+        ("GET", "https://ads.example.com/x", "foreign host", False)
+    ] * 30
+    h.run(dt(2026, 11, 25, 13, 5))
+    assert not [k for k in h.alert_keys() if k.startswith("guard")]
+    assert len(h.events("guard_blocks")) == 1
+
+
+def test_wake_close_to_tip_runs_the_overdue_check_once_before_tip(make):
+    # Reviewer probe 1: roto tip 01:00; asleep 23:00 -> 00:45; a wake pass takes 8 min.
+    h = make(
+        dt(2026, 11, 25, 20, 0), tips={("roto", "83009"): [dt(2026, 11, 26, 1, 0)]}
+    )
+    h.pass_s = lambda account, pregame, now: 120 if pregame else 480
+    h.jumps[dt(2026, 11, 25, 23, 0)] = 105 * 60
+    h.run(dt(2026, 11, 26, 1, 30))
+    # T-60 and T-25 (00:00, 00:35) were overdue: collapsed into one run between the
+    # wake pass's accounts, before the tip; then T-5 at its own time.
+    assert hhmm(h.pregames()) == [("roto", "00:53"), ("roto", "00:55")]
+    assert all(c.only_leagues == {"83009"} for c in h.pregames())
+    assert h.events("event_skipped") == []
+    roto_day = [c for c in h.day_passes() if c.account == "roto"]
+    assert hhmm(roto_day)[-1] == ("roto", "00:57")  # after the checks, not instead
+
+
+def test_t60_due_with_the_evening_pass_runs_late(make):
+    tip = dt(2026, 11, 25, 21, 0)
+    h = make(
+        dt(2026, 11, 25, 19, 50),
+        tips={("h2h", "51006"): [tip], ("roto", "83009"): [tip]},
+    )
+    h.run(dt(2026, 11, 25, 21, 5))
+    assert hhmm(h.pregames()) == [
+        ("h2h", "20:02"),  # T-60 (20:00), run between the 20:00 pass's accounts
+        ("roto", "20:04"),
+        ("h2h", "20:35"),
+        ("roto", "20:37"),
+        ("h2h", "20:55"),
+        ("roto", "20:57"),
+    ]
+
+
+def test_busy_retry_does_not_swallow_the_evening_pass(make):
+    h = make(dt(2026, 11, 25, 19, 50), tips={})
+    h.busy["roto"] = 7  # busy 19:52..19:58; the 19:59 retry runs until 20:01
+    h.run(dt(2026, 11, 25, 20, 10))
+    assert hhmm(c for c in h.day_passes() if c.account == "h2h") == [
+        ("h2h", "19:50"),
+        ("h2h", "20:01"),  # the 20:00 pass still ran for both accounts
+    ]
+    assert hhmm(c for c in h.day_passes() if c.account == "roto") == [
+        ("roto", "19:59"),
+        ("roto", "20:03"),
+    ]
+
+
+def _replace_outcome(h, league_id: str, tips, nth: int):
+    """Make the nth h2h day pass return ``league_id`` with ``tips``."""
+    real, seen = h.run_pass, {"n": 0}
+
+    def patched(*a, **kw):
+        out = real(*a, **kw)
+        if a[1] == "h2h" and not kw.get("pregame"):
+            seen["n"] += 1
+            if seen["n"] == nth:
+                out = [
+                    replace(
+                        o, tips=tips, problems=["fetch failed"] if tips is None else []
+                    )
+                    if o.league_id == league_id
+                    else o
+                    for o in out
+                ]
+        return out
+
+    h.daemon._run_pass = patched
+
+
+def test_failed_league_at_the_evening_pass_keeps_its_tips(make):
+    # Reviewer probe 2: 51006's page fails at 20:00 (tips unknown).
+    h = make(dt(2026, 11, 25, 19, 50))
+    _replace_outcome(h, "51006", None, nth=2)
+    h.run(dt(2026, 11, 26, 4, 30))
+    h2h = [c for c in h.pregames() if c.account == "h2h"]
+    assert len(h2h) == 3 and all(c.only_leagues == {"51006", "57007"} for c in h2h)
+
+
+def test_page_read_with_no_games_clears_that_leagues_tips(make):
+    h = make(dt(2026, 11, 25, 19, 50))
+    _replace_outcome(h, "51006", (), nth=2)
+    h.run(dt(2026, 11, 26, 4, 30))
+    h2h = [c for c in h.pregames() if c.account == "h2h"]
+    assert len(h2h) == 3 and all(c.only_leagues == {"57007"} for c in h2h)
+
+
+def test_sleep_during_a_pass_triggers_catch_up(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    slept = {"done": False}
+
+    def pass_s(account, pregame, now):
+        if not slept["done"]:
+            slept["done"] = True
+            h.clock.jump(600)  # the lid closed mid-pass
+        return 120
+
+    h.pass_s = pass_s
+    h.run(dt(2026, 11, 25, 13, 30))
+    assert len(h.events("wake")) == 1
+    assert hhmm(c for c in h.day_passes() if c.account == "h2h") == [
+        ("h2h", "13:00"),
+        ("h2h", "13:14"),
+    ]
+
+
+def test_busy_give_up_alerts(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.busy_when = lambda account, now: account == "roto"
+    h.run(dt(2026, 11, 25, 13, 30))
+    assert len(h.events("browser_busy")) == 1 + 15
+    assert len(h.events("retry_gave_up")) == 1
+    assert "busy:roto" in h.alert_keys()
+
+
+def test_pregame_retry_keeps_its_time_and_goes_stale_at_tip(make):
+    h = make(
+        dt(2026, 11, 26, 1, 0), tips={("roto", "83009"): [dt(2026, 11, 26, 1, 15)]}
+    )
+    h.busy_when = lambda account, now: (
+        account == "roto" and now >= dt(2026, 11, 26, 1, 10)
+    )
+    h.run(dt(2026, 11, 26, 1, 40))
+    busy = [
+        e["at"].astimezone(WARSAW).strftime("%H:%M") for e in h.events("browser_busy")
+    ]
+    assert busy == ["01:10", "01:11", "01:12", "01:13", "01:14"]
+    (skipped,) = h.events("event_skipped")
+    assert skipped["payload"]["tip"] == dt(2026, 11, 26, 1, 15).isoformat()
+    assert "busy:roto" not in h.alert_keys()
+
+
+def test_league_list_errors_get_their_own_alerts(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.load_exc["h2h"] = PageBudgetExceeded("h2h")
+    h.load_exc["roto"] = FetchFailed("roto", 503)
+    h.run(dt(2026, 11, 25, 13, 5))
+    keys = h.alert_keys()
+    assert "budget:h2h" in keys and "fetch:roto:home" in keys
+    assert "crash" not in keys and h.events("crash") == []
+    assert h.calls == []
+
+
+def test_caffeinate_reheld_at_a_pregame_check(make):
+    h = make(dt(2026, 11, 25, 19, 50))
+    h.caf_dies_at = dt(2026, 11, 26, 1, 20)
+    h.run(dt(2026, 11, 26, 5, 0))
+    holds = [t.strftime("%H:%M") for k, t in h.caf.log if k == "hold"]
+    assert holds == ["20:00", "01:35"]  # the roto T-25 check re-held it
+
+
+def test_start_inside_the_window_holds_before_the_pass(make):
+    h = make(dt(2026, 11, 25, 20, 30))
+    h.run(dt(2026, 11, 25, 20, 40))
+    assert h.caf.log[0] == ("hold", dt(2026, 11, 25, 20, 30))
+
+
+def test_daemon_needs_its_side_effects_passed_explicitly(tmp_path):
+    store = StateStore(tmp_path / "s.sqlite3")
+    try:
+        with pytest.raises(TypeError, match="caffeinate"):
+            Daemon(
+                CFG, store, NotesStore(tmp_path / "n.json"), None, None, Alerts(store)
+            )
+    finally:
+        store.close()
+
+
+def test_main_smoke_builds_the_real_wiring_without_a_browser(tmp_path, monkeypatch):
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    from lineups_agent import daemon as daemon_mod
+    from lineups_agent.power import Caffeinate
+
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    built: list[dict] = []
+
+    class NoBrowser:
+        def __init__(self, account, own_teams, limits, on_block, **kw):
+            built.append(
+                {"account": account, "limits": limits, "on_block": on_block, **kw}
+            )
+
+    seen: dict = {}
+
+    def fake_run_forever(self):
+        seen["daemon"] = self
+        seen["session"] = self._sessions("roto")
+        built[0]["on_block"]("GET", "https://ads.example.com/x", "foreign host", False)
+
+    monkeypatch.setattr(daemon_mod, "BrowserSession", NoBrowser)
+    monkeypatch.setattr(daemon_mod.Daemon, "run_forever", fake_run_forever)
+    monkeypatch.setattr(
+        daemon_mod.Daemon,
+        "install_signal_handlers",
+        lambda self: seen.setdefault("signals", True),
+    )
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        assert daemon_mod.main() == 0
+    finally:
+        added = [h for h in root.handlers if h not in before]
+        for handler in added:
+            root.removeHandler(handler)
+            handler.close()
+    d = seen["daemon"]
+    assert seen["signals"] is True
+    assert isinstance(d._caffeinate, Caffeinate) and not d._caffeinate.held
+    assert d._ac_power is daemon_mod.on_ac_power
+    assert d._reload is daemon_mod.load_config
+    assert built[0]["account"] == "roto" and callable(built[0]["page_counter"])
+    assert built[0]["limits"] == d.cfg.limits
+    assert d.blocks.drain("roto")[0] == {"ads.example.com": 1}
+    assert (tmp_path / ".local/share/fantasy-lineups-agent/state.sqlite3").exists()
+    assert added and all(isinstance(h, RotatingFileHandler) for h in added)

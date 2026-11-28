@@ -1,0 +1,831 @@
+"""The always-on loop: day passes, pre-game checks, the night's caffeinate hold
+and the summary. Thin wiring over ``run_pass``, ``plan_events``, ``Alerts``,
+``Caffeinate`` and ``write_summary``.
+
+Time: ``clock()`` is epoch seconds; every datetime is aware, shown in
+``cfg.local_tz`` and compared as an instant. The loop naps in 1 s steps so a
+stop request is seen within a second; a tick runs every 30 s. Sleep is seen as
+drift between the wall clock and ``monotonic()`` (which stops while macOS
+sleeps): drift growing by more than 120 s runs a catch-up day pass, even when
+the Mac slept in the middle of a pass.
+
+Planning: after a day pass the events are re-planned from the pass's start, and
+overdue pre-game checks of the old plan are kept, so a check that fell due while
+a pass ran still runs late. Overdue offsets of one ``(account, tip)`` collapse
+into one run; a check is stale only once its tip has passed. Due pre-game checks
+also run between the accounts of a day pass. A full day pass absorbs scheduled
+day passes that fell due while it ran; a single-account retry does not.
+
+A night starts at the evening day pass (or a start/wake after it) when the plan
+holds a summary for that night, and ends at that summary. While it lasts the
+daemon collects every outcome for the summary, and on a night with games it
+holds ``caffeinate`` and checks the power source.
+"""
+
+import contextlib
+import logging
+import signal
+import sys
+import time
+import traceback
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from lineups_agent import paths, runner
+from lineups_agent.adviser.claude import Adviser
+from lineups_agent.bbm import ProjectionSource, make_source
+from lineups_agent.browser.session import (
+    BrowserBusy,
+    BrowserSession,
+    FetchFailed,
+    NeedsLogin,
+    PageBudgetExceeded,
+)
+from lineups_agent.config import Config, load_config
+from lineups_agent.engine.notes import NotesStore
+from lineups_agent.models import LeagueInfo
+from lineups_agent.notify import Alerts, write_summary
+from lineups_agent.paths import Account
+from lineups_agent.power import Caffeinate, on_ac_power
+from lineups_agent.runner import LeagueOutcome
+from lineups_agent.scheduler import Event, Tips, fantasy_date, night_of, plan_events
+from lineups_agent.state import StateStore
+from lineups_agent.yahoo.parsers import ParseError
+
+__all__ = [
+    "ACCOUNTS",
+    "Daemon",
+    "GuardBlocks",
+    "configure_logging",
+    "flush_blocks",
+    "main",
+    "make_session_factory",
+]
+
+log = logging.getLogger(__name__)
+
+ACCOUNTS: tuple[Account, ...] = ("h2h", "roto")
+TICK_S = 30
+NAP_S = 1.0
+WAKE_JUMP_S = 120
+BUSY_RETRY_S = 60
+MAX_BUSY_RETRIES = 15
+HEARTBEAT_S = 60
+MAX_ALARMS_KEPT = 50
+BATTERY_BODY = "Laptop on battery: plug it in so tonight's checks run"
+_TB_TAIL = 2000
+_ORDER = {"day_pass": 0, "pregame": 1, "summary": 2}
+_RAN_KEEP = timedelta(days=1)
+
+SessionFactory = Callable[[Account], AbstractContextManager[Any]]
+BlockSink = Callable[[str, str, str, bool], None]
+
+
+@dataclass(frozen=True)
+class _Retry:
+    """A BrowserBusy retry: ``event`` keeps its original time (a pre-game retry
+    goes stale once its tip passes); ``due`` is when to try again."""
+
+    event: Event
+    attempt: int
+    due: datetime
+
+
+class GuardBlocks:
+    """``on_block`` reports per account during a pass.
+
+    Called from Playwright route callbacks, so it only counts and queues: no
+    rows, no notifications. The daemon flushes it after each pass: one
+    ``guard_blocks`` event for the routine ones, an alert for alarming ones.
+    """
+
+    def __init__(self) -> None:
+        self._routine: dict[str, Counter[str]] = {}
+        self._alarming: dict[str, list[dict]] = {}
+
+    def recorder(self, account: Account) -> BlockSink:
+        def record(method: str, url: str, reason: str, alarming: bool) -> None:
+            if alarming:
+                queue = self._alarming.setdefault(account, [])
+                if len(queue) < MAX_ALARMS_KEPT:
+                    queue.append({"method": method, "url": url[:500], "reason": reason})
+                return
+            try:
+                host = urlsplit(url).hostname or "?"
+            except ValueError:
+                host = "?"
+            self._routine.setdefault(account, Counter())[host] += 1
+
+        return record
+
+    def drain(self, account: Account) -> tuple[Counter[str], list[dict]]:
+        return self._routine.pop(account, Counter()), self._alarming.pop(account, [])
+
+
+def flush_blocks(
+    blocks: GuardBlocks,
+    account: Account,
+    log: Callable[[str, dict], None],
+    alert: Callable[[str, str, str], None],
+) -> None:
+    """After a pass: one summary row for routine blocks, an alert for alarming ones."""
+    routine, alarming = blocks.drain(account)
+    if routine:
+        log(
+            "guard_blocks",
+            {
+                "account": account,
+                "count": sum(routine.values()),
+                "hosts": dict(routine.most_common(20)),
+            },
+        )
+    for block in alarming:
+        log("guard_block", {"account": account, **block})
+    if alarming:
+        first = alarming[0]
+        more = f" (+{len(alarming) - 1} more)" if len(alarming) > 1 else ""
+        alert(
+            f"guard:{account}",
+            "Request blocked",
+            f"{first['method']} {first['url']}: {first['reason']}{more}",
+        )
+
+
+def make_session_factory(
+    limits: Callable[[], Any], store: StateStore, blocks: Callable[[], GuardBlocks]
+) -> SessionFactory:
+    """The one way a BrowserSession is built: persistent page counter and guard
+    recorder. ``limits`` is called per session so a reloaded config applies."""
+    tz = ZoneInfo(load_config().local_tz)
+    page_counter = store.page_counter(lambda: datetime.now(tz).date())
+
+    def sessions(account: Account) -> BrowserSession:
+        return BrowserSession(
+            account,
+            frozenset(),  # load_leagues / the daemon set the user's teams
+            limits(),
+            blocks().recorder(account),
+            page_counter=page_counter,
+        )
+
+    return sessions
+
+
+class Daemon:
+    def __init__(
+        self,
+        cfg: Config,
+        store: StateStore,
+        notes: NotesStore,
+        sessions_factory: SessionFactory,
+        adviser: Adviser | None,
+        alerts: Alerts,
+        clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
+        *,
+        # Side effects on the real Mac: required, so a test can't reach them by default.
+        caffeinate: Any,
+        ac_power: Callable[[], bool],
+        reload_config: Callable[[], Config] | None,
+        monotonic: Callable[[], float] = time.monotonic,
+        run_pass: Callable[..., list[LeagueOutcome]] = runner.run_pass,
+        load_leagues: Callable[..., list[LeagueInfo]] = runner.load_leagues,
+        summaries_dir: Path | None = None,
+        accounts: Sequence[Account] = ACCOUNTS,
+        projections: ProjectionSource | None = None,
+    ) -> None:
+        self._cfg = cfg
+        self._store = store
+        self._notes = notes
+        self._sessions = sessions_factory
+        self._adviser = adviser
+        self._alerts = alerts
+        self._clock = clock
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._run_pass = run_pass
+        self._load_leagues = load_leagues
+        self._reload = reload_config
+        self._caffeinate = caffeinate
+        self._ac_power = ac_power
+        self._summaries_dir = summaries_dir
+        self._accounts = tuple(accounts)
+        self._projections = projections
+        self.blocks = GuardBlocks()
+
+        self._stop = False
+        self._events: list[Event] = []
+        self._retries: list[_Retry] = []
+        self._ran: dict[tuple[Account | None, datetime], datetime] = {}
+        self._tips: Tips = {}
+        self._leagues: dict[Account, tuple[date, list[LeagueInfo]]] = {}
+        self._night: date | None = None
+        self._night_fdate: date | None = None
+        self._night_games = False
+        self._power_checked: date | None = None
+        self._night_outcomes: list[tuple[Account, LeagueOutcome, bool]] = []
+        self._collecting: list[tuple[Account, LeagueOutcome, bool]] | None = None
+        self._summarised: date | None = None
+        self._last_beat: float | None = None
+        self._drift: float | None = None
+
+    # -- control -----------------------------------------------------------------
+
+    @property
+    def cfg(self) -> Config:
+        return self._cfg
+
+    @property
+    def stopping(self) -> bool:
+        return self._stop
+
+    def request_stop(self) -> None:
+        """Set the stop flag and stop a running Claude child. Signal-safe."""
+        self._stop = True
+        if self._adviser is not None:
+            with contextlib.suppress(Exception):
+                self._adviser.terminate_running()
+
+    def install_signal_handlers(self) -> None:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: self.request_stop())
+
+    def run_forever(self) -> None:
+        """Day pass now, then a tick every 30 s until the stop flag is set."""
+        try:
+            self._guard("restore", self._restore)
+            self._slept()  # baseline drift
+            if not self._stop:
+                self._guard("start", lambda: self._day_pass("start"))
+            while not self._stop:
+                self._nap(TICK_S)
+                if self._stop:
+                    break
+                self._guard("tick", self._tick)
+        finally:
+            self._caffeinate.release()
+            log.info("daemon stopped")
+
+    def _restore(self) -> None:
+        """The last summarised night, so a restart never reopens it."""
+        since = self._now() - timedelta(days=3)
+        for e in self._store.events(since, ["summary"]):
+            night = e["payload"].get("night")
+            if night:
+                self._summarised = date.fromisoformat(night)
+
+    def _nap(self, seconds: float) -> None:
+        slept = 0.0
+        while slept < seconds and not self._stop:
+            step = min(NAP_S, seconds - slept)
+            self._sleep(step)
+            slept += step
+
+    def _slept(self) -> float:
+        """Seconds the Mac slept since the last call: growth of wall - monotonic."""
+        drift = self._clock() - self._monotonic()
+        previous, self._drift = self._drift, drift
+        return 0.0 if previous is None else drift - previous
+
+    # -- the loop ----------------------------------------------------------------
+
+    def _tick(self) -> None:
+        self._heartbeat()
+        slept = self._slept()
+        if slept > WAKE_JUMP_S:
+            self._log("wake", {"slept_s": round(slept)})
+            log.info("slept %.0f s: catch-up day pass", slept)
+            self._day_pass("wake")
+        if self._cfg.schedule.day_passes and not any(
+            e.kind == "day_pass" for e in self._events
+        ):
+            self._replan(self._now(), full=True)  # e.g. a crash before the re-plan
+        self._run_due()
+
+    def _heartbeat(self) -> None:
+        ts = self._clock()
+        if self._last_beat is not None and ts - self._last_beat < HEARTBEAT_S:
+            return
+        self._last_beat = ts
+        upcoming = sorted(e.at for e in self._events)
+        self._log(
+            "heartbeat",
+            {
+                "events": len(self._events),
+                "retries": len(self._retries),
+                "next": upcoming[0].isoformat() if upcoming else None,
+                "night": self._night.isoformat() if self._night else None,
+            },
+        )
+
+    def _pop_due(self, kinds: Iterable[str] | None = None) -> tuple[Event, int] | None:
+        """The earliest due event (or retry), removed. Due pre-game checks of the
+        same ``(account, tip)`` are removed with it and run as one."""
+        now = self._now()
+        wanted = set(kinds) if kinds is not None else None
+        due: list[tuple[datetime, Event, _Retry | None]] = [
+            (e.at, e, None) for e in self._events if e.at <= now
+        ]
+        due += [(r.due, r.event, r) for r in self._retries if r.due <= now]
+        if wanted is not None:
+            due = [d for d in due if d[1].kind in wanted]
+        if not due:
+            return None
+        first = min(due, key=lambda d: (d[0], _ORDER[d[1].kind]))
+        group = [first]
+        if first[1].kind == "pregame":
+            key = (first[1].account, first[1].tip)
+            group = [
+                d
+                for d in due
+                if d[1].kind == "pregame" and (d[1].account, d[1].tip) == key
+            ]
+        for _, event, retry in group:
+            if retry is None:
+                self._events.remove(event)
+            else:
+                self._retries.remove(retry)
+        event = first[1]
+        if len(group) > 1:
+            leagues = frozenset().union(*(d[1].leagues for d in group))
+            event = replace(event, leagues=leagues, at=max(d[1].at for d in group))
+        attempt = max((d[2].attempt for d in group if d[2] is not None), default=0)
+        return event, attempt
+
+    def _run_due(self, kinds: Iterable[str] | None = None) -> None:
+        while not self._stop:
+            popped = self._pop_due(kinds)
+            if popped is None:
+                return
+            event, attempt = popped
+            self._guard(
+                f"{event.kind} {event.account or ''}".strip(),
+                lambda e=event, n=attempt: self._run_event(e, n),
+            )
+
+    def _run_event(self, event: Event, attempt: int) -> None:
+        if event.kind == "day_pass":
+            accounts = (event.account,) if event.account else None
+            self._day_pass("retry" if attempt else "scheduled", accounts, attempt)
+        elif event.kind == "pregame":
+            self._pregame(event, attempt)
+        else:
+            self._summary()
+
+    # -- passes ------------------------------------------------------------------
+
+    def _reload_config(self) -> None:
+        if self._reload is None:
+            return
+        try:
+            self._cfg = self._reload()
+        except Exception as exc:  # noqa: BLE001 - keep the last good config
+            self._log("config_error", {"error": repr(exc)})
+            self._alert("config", "Config error", f"Config not reloaded: {exc}")
+
+    def _fdates(self, now: datetime) -> list[date]:
+        fd = fantasy_date(now, self._cfg.fantasy_day_tz)
+        return [
+            fd + timedelta(days=i) for i in range(self._cfg.schedule.presets_days + 1)
+        ]
+
+    def _day_pass(
+        self,
+        reason: str,
+        accounts: Sequence[Account] | None = None,
+        attempt: int = 0,
+    ) -> None:
+        self._reload_config()
+        start = self._now()
+        full = accounts is None
+        accounts = tuple(accounts or self._accounts)
+        fdates = self._fdates(start)
+        self._log("day_pass", {"reason": reason, "accounts": list(accounts)})
+        log.info("day pass (%s) for %s, fdates %s", reason, accounts, fdates)
+        if (self._night is not None and self._night_games) or self._in_window(start):
+            self._caffeinate.hold()  # the pass itself must not be slept through
+        self._collecting = []  # outcomes until we know whether the night starts
+        try:
+            for i, account in enumerate(accounts):
+                if i:
+                    self._run_due(kinds={"pregame"})  # between accounts
+                if self._stop:
+                    break
+                self._retries = [
+                    r
+                    for r in self._retries
+                    if not (r.event.kind == "day_pass" and r.event.account == account)
+                ]
+                event = Event(start, "day_pass", account, frozenset(), fdates[0])
+                outcomes = self._guard(
+                    f"day_pass {account}",
+                    lambda a=account, e=event: self._account_pass(
+                        a, fdates, pregame=False, only=None, event=e, attempt=attempt
+                    ),
+                )
+                if outcomes is None:
+                    continue
+                self._set_tips(account, outcomes, fdates[0])
+                self._collect([(account, o, False) for o in outcomes])
+            self._replan(start, full=full)
+            self._update_night(fdates[0])
+        finally:
+            self._collecting = None
+
+    def _pregame(self, event: Event, attempt: int) -> None:
+        now = self._now()
+        assert event.account is not None
+        if event.tip is not None and now >= event.tip:
+            self._log(
+                "event_skipped",
+                {
+                    "kind": "pregame",
+                    "account": event.account,
+                    "at": event.at.isoformat(),
+                    "tip": event.tip.isoformat(),
+                    "reason": "tip passed",
+                },
+            )
+            return
+        if event.tip is not None:
+            key = (event.account, event.tip)
+            self._ran[key] = max(self._ran.get(key, event.at), event.at)
+        if self._night is not None and self._night_games:
+            self._caffeinate.hold()  # re-held if caffeinate died
+            self._check_power()
+        outcomes = self._account_pass(
+            event.account,
+            [event.fdate],
+            pregame=True,
+            only=set(event.leagues),
+            event=event,
+            attempt=attempt,
+        )
+        if outcomes is not None:
+            self._collect([(event.account, o, True) for o in outcomes])
+
+    def _collect(self, items: list[tuple[Account, LeagueOutcome, bool]]) -> None:
+        if self._night is not None:
+            self._night_outcomes += items
+        elif self._collecting is not None:  # inside a day pass that may start the night
+            self._collecting += items
+
+    def _account_pass(
+        self,
+        account: Account,
+        fdates: list[date],
+        *,
+        pregame: bool,
+        only: set[str] | None,
+        event: Event,
+        attempt: int,
+    ) -> list[LeagueOutcome] | None:
+        """One session, one ``run_pass``. None when the pass did not run."""
+        now = self._now()
+        try:
+            with self._sessions(account) as session:
+                leagues = self._leagues_or_alert(session, account, now, pregame)
+                if leagues is None:
+                    return None
+                return self._run_pass(
+                    session,
+                    account,
+                    leagues,
+                    fdates,
+                    now,
+                    store=self._store,
+                    notes=self._notes,
+                    adviser=self._adviser,
+                    alerts=self._alerts,
+                    cfg=self._cfg,
+                    pregame=pregame,
+                    only_leagues=only,
+                    projections=self._projections,
+                )
+        except BrowserBusy:
+            self._busy(account, event, attempt, now)
+        except NeedsLogin as exc:
+            self._log("needs_login", {"account": account, "reason": exc.reason})
+            self._alert(
+                f"login:{account}",
+                "Yahoo login needed",
+                f"The {account} account needs a login: run `lineups login {account}`. "
+                f"({exc.reason})",
+            )
+        finally:
+            self._flush_blocks(account)
+        return None
+
+    def _leagues_or_alert(
+        self, session: Any, account: Account, now: datetime, pregame: bool
+    ) -> list[LeagueInfo] | None:
+        """The account's leagues; known Yahoo failures get their own alert."""
+        try:
+            return self._leagues_for(session, account, now, refresh=not pregame)
+        except PageBudgetExceeded:
+            self._log("leagues_failed", {"account": account, "error": "page budget"})
+            self._alert(
+                f"budget:{account}",
+                "Yahoo page budget spent",
+                f"The {account} account used its daily page budget; "
+                "lineups wait until tomorrow.",
+            )
+        except FetchFailed as exc:
+            self._log("leagues_failed", {"account": account, "error": str(exc)})
+            self._alert(
+                f"fetch:{account}:home", "Yahoo page failed", f"{account} home: {exc}"
+            )
+        except ParseError as exc:
+            self._log("leagues_failed", {"account": account, "error": str(exc)})
+            self._alert(
+                f"parse:{account}:home", "Yahoo page changed", f"{account} home: {exc}"
+            )
+        return None
+
+    def _flush_blocks(self, account: Account) -> None:
+        flush_blocks(self.blocks, account, self._log, self._alert)
+
+    def _busy(
+        self, account: Account, event: Event, attempt: int, now: datetime
+    ) -> None:
+        self._log("browser_busy", {"account": account, "attempt": attempt + 1})
+        if attempt + 1 > MAX_BUSY_RETRIES:
+            self._log("retry_gave_up", {"account": account, "kind": event.kind})
+            self._alert(
+                f"busy:{account}",
+                "Lineups: browser busy",
+                f"The {account} browser profile stayed busy; a {event.kind} was "
+                "skipped. Close any `lineups login` or other lineups window.",
+            )
+            return
+        due = now + timedelta(seconds=BUSY_RETRY_S)
+        self._retries.append(_Retry(event, attempt + 1, due))
+
+    def _leagues_for(
+        self, session: Any, account: Account, now: datetime, *, refresh: bool
+    ) -> list[LeagueInfo]:
+        """Leagues once per account and local day (the day's first day pass)."""
+        today = now.date()
+        cached = self._leagues.get(account)
+        if cached is None or (refresh and cached[0] != today):
+            leagues = self._load_leagues(
+                session,
+                account,
+                self._store,
+                today,
+                now=now,
+                skip=self._cfg.skip_leagues,
+            )
+            self._leagues[account] = (today, leagues)
+        else:
+            leagues = cached[1]
+        # Each pass opens a fresh session: hand it the write guard's allow-list.
+        session.set_own_teams(frozenset((lg.league_id, lg.team_id) for lg in leagues))
+        return leagues
+
+    def _set_tips(
+        self, account: Account, outcomes: list[LeagueOutcome], fdate: date
+    ) -> None:
+        """Tips of ``fdate`` from pages read now. A league whose page was not read
+        (``tips is None``) or that has no outcome keeps its earlier tips; only a
+        page read with no games clears them. Tips of earlier dates are dropped."""
+        tips: Tips = {}
+        for key, entries in self._tips.items():
+            kept = [(d, t) for d, t in entries if d >= fdate]
+            if kept:
+                tips[key] = kept
+        for o in outcomes:
+            if o.fdate != fdate or o.tips is None:
+                continue
+            if o.tips:
+                tips[(account, o.league_id)] = [(fdate, tip) for tip in o.tips]
+            else:
+                tips.pop((account, o.league_id), None)
+        self._tips = tips
+
+    def _replan(self, since: datetime, *, full: bool) -> None:
+        """Plan from ``since`` (the pass's start) and keep the old plan's overdue
+        events, so nothing that fell due during the pass is lost. A full day pass
+        absorbs day passes due by now; a single-account retry keeps them."""
+        now = self._now()
+        new = plan_events(since, self._tips, self._cfg)
+        if full:
+            new = [e for e in new if not (e.kind == "day_pass" and e.at <= now)]
+        carry = {"pregame", "summary"} if full else {"pregame", "summary", "day_pass"}
+        merged = new + [
+            e for e in self._events if e.at <= now and e.kind in carry and e not in new
+        ]
+        self._ran = {k: v for k, v in self._ran.items() if k[1] > now - _RAN_KEEP}
+        self._events = sorted(
+            (e for e in merged if not self._already_ran(e)),
+            key=lambda e: (e.at, _ORDER[e.kind], e.account or ""),
+        )
+
+    def _already_ran(self, e: Event) -> bool:
+        if e.kind != "pregame" or e.tip is None:
+            return False
+        ran = self._ran.get((e.account, e.tip))
+        return ran is not None and e.at <= ran
+
+    # -- the night ----------------------------------------------------------------
+
+    def _in_window(self, now: datetime) -> bool:
+        """Between the evening pass time on day D and night D's summary."""
+        tonight = night_of(now, self._cfg)
+        if tonight == self._summarised:
+            return False
+        if tonight == now.date():
+            return True  # at or after the evening pass time today
+        return any(
+            e.kind == "summary" and night_of(e.at, self._cfg) == tonight and now < e.at
+            for e in self._events
+        )
+
+    def _update_night(self, fdate: date) -> None:
+        """Start the night when the plan holds its summary; end it when it was missed.
+        Hold caffeinate only on a night with games."""
+        now = self._now()
+        nights = {
+            night_of(e.at, self._cfg) for e in self._events if e.kind == "summary"
+        }
+        tonight = night_of(now, self._cfg)
+        if self._night is None and tonight in nights and tonight != self._summarised:
+            self._night, self._night_fdate = tonight, fdate
+            self._night_outcomes = list(self._collecting or [])
+            self._collecting = None  # from here on _collect adds to the night
+            self._log("night_start", {"night": tonight.isoformat()})
+        if self._night is None:
+            self._caffeinate.release()
+            return
+        self._night_games = any(
+            d == self._night_fdate
+            for entries in self._tips.values()
+            for d, _ in entries
+        )
+        if self._night_games:
+            self._caffeinate.hold()
+            if self._power_checked != self._night:
+                self._power_checked = self._night
+                self._check_power()
+        else:
+            self._caffeinate.release()  # no games: the summary still comes at 08:00
+        if self._night not in nights:
+            # Its summary time passed (asleep, all games over): write it now.
+            self._events.insert(0, Event(now, "summary", None, frozenset(), fdate))
+
+    def _check_power(self) -> None:
+        if not self._ac_power():
+            self._alert("battery", "Laptop on battery", BATTERY_BODY)
+
+    def _summary(self) -> None:
+        now = self._now()
+        if self._night is None:
+            self._log("summary_skipped", {"reason": "no night"})
+            return
+        night = self._night
+        try:
+            items = self._summary_items()
+            out_dir = self._summaries_dir or paths.summaries_dir()
+            path = write_summary(items, night, out_dir)
+            moves = sum(len(i["moves"]) + len(i["late_swaps"]) for i in items)
+            problems = sum(len(i["problems"]) for i in items)
+            line = f"{len(items)} leagues, {moves} moves, {problems} problems"
+            self._log(
+                "summary", {"night": night.isoformat(), "path": str(path), "line": line}
+            )
+        finally:
+            # A failed write must not keep the Mac awake or the night open.
+            self._summarised, self._night = night, None
+            self._night_games = False
+            self._night_outcomes = []
+            self._caffeinate.release()
+            log.info("night %s summarised at %s", night, now)
+
+    def _summary_items(self) -> list[dict]:
+        names = {
+            (account, lg.league_id): lg.name
+            for account, (_, leagues) in self._leagues.items()
+            for lg in leagues
+        }
+        items: dict[tuple[Account, str], dict] = {}
+        for account, o, pregame in self._night_outcomes:
+            if o.fdate != self._night_fdate:
+                continue  # pre-sets for later dates
+            item = items.setdefault(
+                (account, o.league_id),
+                {
+                    "league_id": o.league_id,
+                    "league_name": names.get((account, o.league_id), o.league_id),
+                    "account": account,
+                    "moves": [],
+                    "late_swaps": [],
+                    "kept_manual": [],
+                    "used_claude": False,
+                    "fallback_reason": None,
+                    "problems": [],
+                    "shadow": False,
+                },
+            )
+            bucket = item["late_swaps"] if pregame else item["moves"]
+            for m in o.moves:
+                move = {"name": m.name, "from": m.from_slot, "to": m.to_slot}
+                if move not in bucket:
+                    bucket.append(move)
+            kept = [f"player {pid} (benched by you)" for pid in sorted(o.kept.benched)]
+            kept += [f"player {pid} (started by you)" for pid in sorted(o.kept.started)]
+            item["kept_manual"] += [k for k in kept if k not in item["kept_manual"]]
+            item["used_claude"] |= o.used_claude
+            item["fallback_reason"] = o.fallback_reason or item["fallback_reason"]
+            item["problems"] += [p for p in o.problems if p not in item["problems"]]
+            item["shadow"] |= o.shadow
+        return list(items.values())
+
+    # -- plumbing -----------------------------------------------------------------
+
+    def _now(self) -> datetime:
+        return datetime.fromtimestamp(self._clock(), ZoneInfo(self._cfg.local_tz))
+
+    def _log(self, kind: str, payload: dict) -> None:
+        with contextlib.suppress(Exception):
+            self._store.log(kind, payload, self._now())
+
+    def _alert(self, key: str, title: str, body: str) -> None:
+        with contextlib.suppress(Exception):
+            self._alerts.alert(key, title, body, self._now())
+
+    def _guard(self, where: str, step: Callable[[], Any]) -> Any:
+        """Run ``step``; any Exception is logged, alerted as ``crash`` and swallowed.
+
+        KeyboardInterrupt and SystemExit are BaseExceptions and pass through.
+        """
+        try:
+            return step()
+        except Exception as exc:  # the loop must survive
+            tail = traceback.format_exc()[-_TB_TAIL:]
+            log.exception("crash in %s", where)
+            self._log("crash", {"where": where, "error": repr(exc), "traceback": tail})
+            self._alert("crash", "Lineups agent error", f"{where}: {exc!r}"[:300])
+            return None
+
+
+# --- entry point ---------------------------------------------------------------
+
+
+def configure_logging() -> logging.Handler:
+    path = paths.log_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    return handler
+
+
+def main() -> int:
+    """Build the real objects and run until SIGTERM/SIGINT."""
+    configure_logging()
+    cfg = load_config()
+    store = StateStore(paths.state_db())
+    notes = NotesStore(paths.notes_file())
+    alerts = Alerts(store)
+    adviser = Adviser(cfg.claude, store)
+    sessions = make_session_factory(
+        lambda: daemon.cfg.limits, store, lambda: daemon.blocks
+    )
+
+    daemon = Daemon(
+        cfg,
+        store,
+        notes,
+        sessions,
+        adviser,
+        alerts,
+        caffeinate=Caffeinate(),
+        ac_power=on_ac_power,
+        reload_config=load_config,
+        projections=make_source(cfg.claude),
+    )
+    daemon.install_signal_handlers()
+    log.info("daemon starting (mode %s)", cfg.mode)
+    try:
+        daemon.run_forever()
+    finally:
+        store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

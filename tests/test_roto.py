@@ -1,0 +1,556 @@
+from datetime import date, timedelta
+
+import pytest
+from helpers import at, make_page, make_row
+
+from lineups_agent.config import RotoConfig
+from lineups_agent.engine.notes import NotesStore
+from lineups_agent.engine.roto import (
+    MissingRanks,
+    is_top,
+    plan_roto,
+    season_fraction,
+    slot_pace,
+)
+from lineups_agent.models import BENCH, IL_SLOTS, LeagueInfo
+
+NOW = at("00:00")
+TODAY = date(2026, 11, 26)
+CFG = RotoConfig()  # top_n 100, preseason_weeks 3, pace_tolerance 0.03
+UTIL = ("Util", "BN")
+AHEAD = {"Util": (60, 82)}  # 0.73 > 0.5 + 0.03
+ON_PACE = {"Util": (40, 82)}  # 0.49
+
+
+def league(start_days_ago=60, end_days_ahead=60, week=None, start=..., end=...):
+    """Fraction 0.5 and week 9 by default."""
+    return LeagueInfo(
+        league_id="L1",
+        team_id="1",
+        name="Roto",
+        account="roto",
+        scoring="roto",
+        deadline="today",
+        slot_counts={},
+        season_start=TODAY - timedelta(days=start_days_ago) if start is ... else start,
+        season_end=TODAY + timedelta(days=end_days_ahead) if end is ... else end,
+        week=week,
+        max_games_played=82,
+    )
+
+
+def store(tmp_path):
+    return NotesStore(tmp_path / "notes.json")
+
+
+def plan(tmp_path, rows, slots, gp, lg=None, notes=None, saved=None, **kw):
+    return plan_roto(
+        make_page(rows, slots),
+        lg or league(),
+        gp,
+        NOW,
+        TODAY,
+        notes or store(tmp_path),
+        saved,
+        CFG,
+        **kw,
+    )
+
+
+def starters(lineup):
+    return {pid for pid, s in lineup.items() if s != BENCH and s not in IL_SLOTS}
+
+
+# --- pure helpers -----------------------------------------------------------
+
+
+def test_season_fraction_clamped():
+    start, end = date(2026, 10, 1), date(2026, 10, 31)
+    assert season_fraction(date(2026, 9, 1), start, end) == 0.0
+    assert season_fraction(date(2026, 12, 1), start, end) == 1.0
+    assert season_fraction(date(2026, 10, 16), start, end) == 0.5
+    assert season_fraction(start, start, start) == 1.0  # degenerate season
+
+
+def test_slot_pace_uses_tolerance():
+    gp = {"Util": (60, 82), "C": (43, 82), "PG": (44, 82), "F": (0, 0)}
+    # C 0.524 <= 0.53; PG 0.537 > 0.53; a zero limit leaves no games: ahead
+    assert slot_pace(gp, 0.5, 0.03) == {"Util": True, "C": False, "PG": True, "F": True}
+
+
+def test_is_top_rank_choice_and_missing_rank():
+    row = make_row("a", UTIL, rank=150, rank_preseason=80)
+    assert is_top(row, 100, use_preseason=True)
+    assert not is_top(row, 100, use_preseason=False)
+    assert not is_top(make_row("b", UTIL, rank=None, rank_preseason=5), 100, False)
+    assert is_top(make_row("c", UTIL, rank=100), 100, False)
+    assert not is_top(make_row("d", UTIL, rank=101), 100, False)
+
+
+# --- brief tests --------------------------------------------------------------
+
+
+def test_top100_always_starts_even_when_ahead(tmp_path):
+    rows = [make_row("star", UTIL, tip="02:00", rank=50)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD)
+    assert p.lineup == {"star": "Util"}
+    assert p.warnings == ()
+
+
+def test_non_top_benched_when_slot_ahead(tmp_path):
+    rows = [make_row("depth", UTIL, slot="Util", tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD)
+    assert p.lineup == {"depth": "BN"}
+    assert p.choice is None
+
+
+def test_on_pace_non_top_starts(tmp_path):
+    rows = [make_row("depth", UTIL, tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
+    assert p.lineup == {"depth": "Util"}
+
+
+def test_preseason_rank_first_weeks(tmp_path):
+    rows = [make_row("riser", UTIL, tip="02:00", rank=150, rank_preseason=80)]
+    # week 2 from the dates
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, lg=league(start_days_ago=8))
+    assert p.lineup == {"riser": "Util"}
+    # week 4 from the dates: current rank, non-top
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, lg=league(start_days_ago=21))
+    assert p.lineup == {"riser": "BN"}
+    # an explicit league week wins over the dates
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, lg=league(week=2))
+    assert p.lineup == {"riser": "Util"}
+
+
+def test_roto_margin_choice_point(tmp_path):
+    rows = [
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("b", UTIL, tip="02:00", rank=130),
+        make_row("c", UTIL, tip="02:00", rank=140),
+        make_row("pg", ("PG", "BN"), tip="02:00", rank=110),
+    ]
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 3}, AHEAD)
+    assert starters(p.lineup) == {"pg"}
+    assert p.choice is not None
+    assert p.choice.kind == "roto_margin" and p.choice.league_id == "L1"
+    assert p.choice.candidates == ("a", "b", "c")
+    assert p.choice.slot_types == ("Util",)
+    assert p.choice.open_slots == 1
+
+
+def test_one_pace_blocked_candidate_is_no_choice(tmp_path):
+    rows = [
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("pg", ("PG", "BN"), tip="02:00", rank=110),
+    ]
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, AHEAD)
+    assert starters(p.lineup) == {"pg"}
+    assert p.choice is None
+
+
+def test_candidates_blocked_by_top_players_not_by_pace_is_no_margin(tmp_path):
+    # Util is full of top players: the bench players sit for want of room,
+    # not because of pace. The H2H overflow rule has no real choice either.
+    rows = [
+        make_row("t1", UTIL, tip="02:00", rank=10),
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("b", UTIL, tip="02:00", rank=130),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, AHEAD)
+    assert p.lineup == {"t1": "Util", "a": "BN", "b": "BN"}
+    assert p.choice is None
+
+
+def test_overflow_rule_when_on_pace(tmp_path):
+    rows = [make_row(f"p{i}", UTIL, tip="02:00", rank=100 + i) for i in range(1, 4)]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE)
+    assert starters(p.lineup) == {"p1", "p2"}
+    assert p.choice is not None and p.choice.kind == "overflow"
+    assert p.choice.candidates == ("p1", "p2", "p3") and p.choice.open_slots == 2
+
+
+def test_multi_position_non_top_plays_in_on_pace_slot(tmp_path):
+    rows = [make_row("f", ("PF", "Util", "BN"), slot="Util", tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"PF": 1, "Util": 1, "BN": 1}, AHEAD)
+    assert p.lineup == {"f": "PF"}
+
+
+def test_top_players_first_in_preseason(tmp_path):
+    # Week 2: "riser" is top by preseason rank though "vet" has the better
+    # current rank; the one Util place goes to the top player.
+    rows = [
+        make_row("vet", UTIL, tip="02:00", rank=120, rank_preseason=200),
+        make_row("riser", UTIL, tip="02:00", rank=150, rank_preseason=80),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, lg=league(week=2))
+    assert p.lineup == {"riser": "Util", "vet": "BN"}
+
+
+# --- rulings ----------------------------------------------------------------
+
+
+def test_missing_current_ranks_raise(tmp_path):
+    rows = [
+        make_row("a", UTIL, tip="02:00", rank=None, rank_preseason=10),
+        make_row("b", UTIL, tip="02:00", rank=None),
+        make_row("hurt", ("IL", "BN"), slot="IL", rank=5),
+    ]
+    with pytest.raises(MissingRanks):
+        plan(tmp_path, rows, {"Util": 1, "BN": 1, "IL": 1}, ON_PACE)
+    assert issubclass(MissingRanks, ValueError)
+
+
+def test_missing_current_ranks_fine_in_preseason(tmp_path):
+    rows = [make_row("a", UTIL, tip="02:00", rank=None, rank_preseason=10)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, lg=league(week=1))
+    assert p.lineup == {"a": "Util"}
+
+
+def test_pace_unknown_without_season_dates(tmp_path):
+    rows = [make_row("depth", UTIL, tip="02:00", rank=150)]
+    for lg in (league(start=None), league(end=None)):
+        p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, lg=lg)
+        assert p.lineup == {"depth": "Util"}
+        assert p.warnings == ("pace_unknown",)
+        assert p.choice is None
+
+
+def test_pace_unknown_without_games_played(tmp_path):
+    rows = [make_row("depth", UTIL, tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, {})
+    assert p.lineup == {"depth": "Util"}
+    assert p.warnings == ("pace_unknown",)
+
+
+def test_unknown_season_start_uses_current_rank(tmp_path):
+    # Preseason top, current non-top: with no season start the current rank
+    # applies, so Claude's bench list is honoured for him.
+    rows = [
+        make_row("riser", UTIL, slot="Util", tip="02:00", rank=150, rank_preseason=80),
+        make_row("other", UTIL, tip="02:00", rank=160),
+    ]
+    p = plan(
+        tmp_path,
+        rows,
+        {"Util": 1, "BN": 1},
+        AHEAD,
+        lg=league(start=None),
+        claude_bench=["riser"],
+    )
+    assert p.lineup == {"riser": "BN", "other": "Util"}
+
+
+def test_pace_key_not_in_page_ignored_and_slot_without_gp_on_pace(tmp_path):
+    rows = [
+        make_row("pg", ("PG", "BN"), tip="02:00", rank=150),
+        make_row("u", UTIL, tip="02:00", rank=160),
+    ]
+    gp = {"Util": (60, 82), "C": (82, 82)}  # no PG entry; C not in the page
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, gp)
+    assert p.lineup == {"pg": "PG", "u": "BN"}
+    assert p.warnings == ()
+
+
+def test_forced_start_beats_pace(tmp_path):
+    notes = store(tmp_path)
+    n = notes.add("start", "depth", "L1", "start depth", TODAY)
+    rows = [make_row("depth", UTIL, tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, notes=notes)
+    assert p.lineup == {"depth": "Util"}
+    assert p.notes_applied == (str(n.id),)
+
+
+def test_bench_note_beats_top(tmp_path):
+    notes = store(tmp_path)
+    n = notes.add("bench", "star", None, "rest star", TODAY)
+    rows = [
+        make_row("star", UTIL, slot="Util", tip="02:00", rank=5),
+        make_row("other", UTIL, tip="02:00", rank=50),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, notes=notes)
+    assert p.lineup == {"star": "BN", "other": "Util"}
+    assert p.notes_applied == (str(n.id),)
+
+
+def test_claude_bench_only_for_non_top(tmp_path):
+    rows = [
+        make_row("star", UTIL, slot="Util", tip="02:00", rank=5),
+        make_row("depth", UTIL, slot="Util", tip="02:00", rank=150),
+        make_row("spare", UTIL, tip="02:00", rank=160),
+    ]
+    p = plan(
+        tmp_path,
+        rows,
+        {"Util": 2, "BN": 1},
+        ON_PACE,
+        claude_bench=["star", "depth", "nobody"],
+    )
+    assert p.lineup == {"star": "Util", "depth": "BN", "spare": "Util"}
+
+
+def test_kept_manual_start_beats_pace(tmp_path):
+    rows = [make_row("depth", UTIL, slot="Util", tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, saved={"depth": "BN"})
+    assert p.lineup == {"depth": "Util"}
+    assert p.kept.started == frozenset({"depth"})
+
+
+def test_pace_relaxed_when_bench_cannot_hold_everyone(tmp_path):
+    # Three non-top Util-only players, BN holds one: someone must stay in Util.
+    rows = [
+        make_row(
+            f"p{i}", UTIL, slot="Util" if i < 3 else "BN", tip="02:00", rank=100 + i
+        )
+        for i in range(1, 4)
+    ]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, AHEAD)
+    assert sum(1 for s in p.lineup.values() if s == BENCH) == 1
+    assert "pace_relaxed" in p.warnings
+
+
+def test_pregame_top_comes_in_for_scratch(tmp_path):
+    rows = [
+        make_row("out", UTIL, slot="Util", status="O", tip="02:00", rank=20),
+        make_row("depth", UTIL, tip="03:00", rank=120),
+        make_row("star", UTIL, tip="03:00", rank=60),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, AHEAD, pregame=True)
+    assert p.lineup == {"out": "BN", "depth": "BN", "star": "Util"}
+    assert p.choice is None
+
+
+def test_pregame_pace_applies_to_whoever_comes_in(tmp_path):
+    rows = [
+        make_row("out", UTIL, slot="Util", status="O", tip="02:00", rank=20),
+        make_row("d1", UTIL, tip="03:00", rank=120),
+        make_row("d2", UTIL, tip="03:00", rank=130),
+        make_row("kept", ("PF", "Util", "BN"), slot="Util", tip="03:00", rank=140),
+        make_row("pf", ("PF", "BN"), tip="03:00", rank=150),
+    ]
+    p = plan(tmp_path, rows, {"PF": 1, "Util": 2, "BN": 3}, AHEAD, pregame=True)
+    # The healthy non-top starter keeps his Util place; no non-top player
+    # replaces "out" in Util (he keeps his place, as nobody may take it);
+    # "pf" takes the empty PF place.
+    assert p.lineup == {
+        "out": "Util",
+        "d1": "BN",
+        "d2": "BN",
+        "kept": "Util",
+        "pf": "PF",
+    }
+    assert p.choice is None
+
+
+def test_claude_bench_for_top_player_with_guidance_note(tmp_path):
+    notes = store(tmp_path)
+    n = notes.add("guidance", "star", "L1", "star on a minutes limit", TODAY)
+    rows = [
+        make_row("star", UTIL, slot="Util", tip="02:00", rank=5),
+        make_row("spare", UTIL, tip="02:00", rank=160),
+    ]
+    p = plan(
+        tmp_path,
+        rows,
+        {"Util": 1, "BN": 1},
+        ON_PACE,
+        notes=notes,
+        claude_bench=["star"],
+    )
+    assert p.lineup == {"star": "BN", "spare": "Util"}
+    assert p.notes_applied == (str(n.id),)
+
+
+# --- review fixes (fix-9-1) -------------------------------------------------
+
+
+def test_bench_note_kept_by_relaxing_pace_when_bn_full(tmp_path):
+    notes = store(tmp_path)
+    n = notes.add("bench", "star", None, "rest star", TODAY)
+    rows = [make_row("star", UTIL, slot="Util", tip="02:00", rank=5)] + [
+        make_row(x, UTIL, slot="Util" if x == "a" else "BN", tip="02:00", rank=r)
+        for x, r in (("a", 120), ("b", 130), ("c", 140))
+    ]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 2}, AHEAD, notes=notes)
+    assert p.lineup == {"star": "BN", "a": "Util", "b": "Util", "c": "BN"}
+    assert p.notes_applied == (str(n.id),)
+    assert "pace_relaxed" in p.warnings
+
+
+def margin_rows():
+    return [
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("b", UTIL, tip="02:00", rank=130),
+        make_row("c", UTIL, tip="02:00", rank=140),
+        make_row("pg", ("PG", "BN"), tip="02:00", rank=110),
+    ]
+
+
+def test_claude_answer_to_roto_margin_starts_its_pick(tmp_path):
+    slots = {"PG": 1, "Util": 1, "BN": 3}
+    p = plan(tmp_path, margin_rows(), slots, AHEAD, priority=["b"])
+    assert p.lineup == {"a": "BN", "b": "Util", "c": "BN", "pg": "PG"}
+    # a benched pick is skipped; only open_slots (1) picks are lifted
+    p = plan(
+        tmp_path,
+        margin_rows(),
+        slots,
+        AHEAD,
+        priority=["a", "c", "b"],
+        claude_bench=["a"],
+    )
+    assert p.lineup == {"a": "BN", "b": "BN", "c": "Util", "pg": "PG"}
+    # no answer: the pace fallback
+    p = plan(tmp_path, margin_rows(), slots, AHEAD)
+    assert starters(p.lineup) == {"pg"}
+
+
+def test_priority_without_roto_margin_keeps_pace(tmp_path):
+    rows = [
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("pg", ("PG", "BN"), tip="02:00", rank=110),
+    ]
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, AHEAD, priority=["a"])
+    assert p.lineup == {"a": "BN", "pg": "PG"}
+
+
+def test_roto_margin_open_slots_excludes_taken_places(tmp_path):
+    rows = [make_row("t1", UTIL, slot="Util", tip="02:00", rank=10)] + [
+        make_row(x, UTIL, tip="02:00", rank=r)
+        for x, r in (("a", 120), ("b", 130), ("c", 140))
+    ]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 3}, AHEAD)
+    assert p.choice is not None and p.choice.kind == "roto_margin"
+    assert p.choice.candidates == ("a", "b", "c")
+    assert p.choice.open_slots == 1
+
+
+def test_preseason_without_preseason_ranks_uses_current_rank(tmp_path):
+    rows = [
+        make_row("star", UTIL, tip="02:00", rank=50, rank_preseason=None),
+        make_row("hurt", ("IL", "BN"), slot="IL", rank=5, rank_preseason=3),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1, "IL": 1}, AHEAD, lg=league(week=1))
+    assert p.lineup == {"star": "Util", "hurt": "IL"}
+
+
+def test_preseason_without_any_ranks_raises(tmp_path):
+    rows = [make_row("a", UTIL, tip="02:00", rank=None, rank_preseason=None)]
+    with pytest.raises(MissingRanks):
+        plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD, lg=league(week=1))
+
+
+def test_overflow_candidates_exclude_pace_blocked(tmp_path):
+    rows = [
+        make_row("pg1", ("PG", "BN"), tip="02:00", rank=110),
+        make_row("pg2", ("PG", "BN"), tip="02:00", rank=120),
+        make_row("u", UTIL, tip="02:00", rank=130),
+    ]
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, AHEAD)
+    assert p.lineup == {"pg1": "PG", "pg2": "BN", "u": "BN"}
+    assert p.choice is not None and p.choice.kind == "overflow"
+    assert p.choice.candidates == ("pg1", "pg2")
+
+
+# --- fix-13-1 item 4: a hand-benched player as the last resort ----------------
+
+
+def _scratch(rank):
+    # The user swapped k (agent's starter) to BN for s; s is now Out.
+    return [
+        make_row("s", UTIL, slot="Util", status="O", tip="02:00", rank=5),
+        make_row("k", UTIL, slot="BN", tip="02:00", rank=rank),
+    ]
+
+
+SCRATCH_SAVED = {"s": "BN", "k": "Util"}
+
+
+@pytest.mark.parametrize("rank, gp", [(50, AHEAD), (150, ON_PACE)])
+def test_kept_bench_last_resort(tmp_path, rank, gp):
+    p = plan(tmp_path, _scratch(rank), {"Util": 1, "BN": 2}, gp, saved=SCRATCH_SAVED)
+    assert p.kept.benched == frozenset({"k"})
+    assert p.lineup == {"s": "BN", "k": "Util"}
+    assert "kept_override:k" in p.warnings
+
+
+def test_kept_bench_last_resort_still_obeys_pace(tmp_path):
+    p = plan(tmp_path, _scratch(150), {"Util": 1, "BN": 2}, AHEAD, saved=SCRATCH_SAVED)
+    assert p.lineup["k"] == "BN"
+    assert not any(w.startswith("kept_override") for w in p.warnings)
+
+
+def test_kept_bench_is_not_a_margin_candidate(tmp_path):
+    rows = [
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("b", UTIL, tip="02:00", rank=130),
+        make_row("k", UTIL, tip="02:00", rank=140),
+        make_row("pg", ("PG", "BN"), slot="PG", tip="02:00", rank=110),
+    ]
+    saved = {"a": "BN", "b": "BN", "k": "Util", "pg": "PG"}
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 3}, AHEAD, saved=saved)
+    assert p.kept.benched == frozenset({"k"})
+    assert p.choice is not None and p.choice.kind == "roto_margin"
+    assert "k" not in p.choice.candidates
+
+
+# --- BBM daily projections order non-top players ------------------------------
+
+
+def test_bbm_orders_non_top_players(tmp_path):
+    rows = [
+        make_row("vet", UTIL, slot="Util", tip="02:00", rank=150),
+        make_row("hot", UTIL, tip="02:00", rank=300),
+    ]
+    by_rank = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
+    assert by_rank.lineup == {"vet": "Util", "hot": "BN"}
+    by_bbm = plan(
+        tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, projected={"vet": -0.5, "hot": 0.6}
+    )
+    assert by_bbm.lineup == {"vet": "BN", "hot": "Util"}
+    assert by_bbm.choice is not None and by_bbm.choice.candidates[0] == "hot"
+
+
+def test_bbm_never_benches_top_player(tmp_path):
+    rows = [
+        make_row("star", UTIL, slot="Util", tip="02:00", rank=60),
+        make_row("hot", UTIL, tip="02:00", rank=300),
+    ]
+    p = plan(
+        tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, projected={"star": -1.0, "hot": 1.0}
+    )
+    assert p.lineup == {"star": "Util", "hot": "BN"}
+
+
+def test_unprojected_after_projected(tmp_path):
+    rows = [
+        make_row("noproj", UTIL, slot="Util", tip="02:00", rank=110),
+        make_row("weak", UTIL, tip="02:00", rank=400),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, projected={"weak": -0.9})
+    assert p.lineup == {"noproj": "BN", "weak": "Util"}
+
+
+def test_unprojected_keep_rank_order(tmp_path):
+    rows = [make_row(f"p{i}", UTIL, tip="02:00", rank=100 + i) for i in range(1, 4)]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE, projected={})
+    assert starters(p.lineup) == {"p1", "p2"}
+
+
+def test_pace_relax_lifts_best_projected_first(tmp_path):
+    # Three non-top Util-only players, BN holds two: pace must relax for one,
+    # and it is the best projected, not the best ranked.
+    rows = [
+        make_row("p1", UTIL, slot="Util", tip="02:00", rank=101),
+        make_row("p2", UTIL, slot="Util", tip="02:00", rank=102),
+        make_row("p3", UTIL, tip="02:00", rank=103),
+    ]
+    p = plan(
+        tmp_path,
+        rows,
+        {"Util": 2, "BN": 2},
+        AHEAD,
+        projected={"p1": -0.4, "p2": -0.2, "p3": 0.3},
+    )
+    assert starters(p.lineup) == {"p3"}
+    assert "pace_relaxed" in p.warnings

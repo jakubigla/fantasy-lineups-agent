@@ -1,0 +1,277 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
+    <img alt="fantasy-lineups: your Yahoo Fantasy NBA lineups, set overnight by Claude" src="docs/assets/readme/banner-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <img alt="version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-0f766e?style=flat-square">
+  <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude_Code-plugin-d97757?style=flat-square&logo=claude&logoColor=white">
+  <img alt="macOS LaunchAgent" src="https://img.shields.io/badge/macOS-LaunchAgent-555555?style=flat-square&logo=apple&logoColor=white">
+  <img alt="lineup moves only" src="https://img.shields.io/badge/Yahoo-lineup_moves_only-15803d?style=flat-square">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-3776ab?style=flat-square&logo=python&logoColor=white">
+</p>
+
+<p align="center">
+  A small daemon for your Mac that keeps your Yahoo Fantasy NBA lineups set while you sleep.<br>
+  It reads your teams, starts every player who has a game, swaps out late scratches before tip-off,<br>
+  and asks Claude only for the judgment calls. <b>It only ever moves players between active slots and the bench.</b>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="#shadow-first">Shadow first</a> ·
+  <a href="#talk-to-it">Talk to it</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#what-it-will-never-do">What it will never do</a>
+</p>
+
+## Why
+
+NBA games tip off during a European night. Two things keep costing points:
+
+1. **Forgetting to set the lineup.** Bench players with games sit while active slots stay empty or
+   hold players with no game.
+2. **Late scratches.** A questionable star is started, gets ruled out after you went to bed, and
+   the slot scores nothing while a bench player who played could have filled it.
+
+fantasy-lineups fixes both without you doing anything. It runs on your Mac around the clock, sets
+every league's lineup in the afternoon and evening, and re-checks each game 60, 25 and 5 minutes
+before tip-off.
+
+## Quick start
+
+On a Mac with Google Chrome, [uv](https://docs.astral.sh/uv/) and the `claude` CLI logged in on
+your Claude subscription:
+
+**1.** Put the repository somewhere permanent, for example `~/Code/fantasy-lineups-agent`. The
+LaunchAgent runs from that folder, so do not move it afterwards.
+
+**2.** Log in to Yahoo, once per account, in the Chrome window that opens. Quit that Chrome with
+**Cmd+Q** when you are done:
+
+```sh
+uv sync
+uv run lineups login h2h      # the Yahoo account with your head-to-head leagues
+uv run lineups login roto     # the Yahoo account with your rotisserie leagues
+```
+
+**3.** Install the chat plugin and the daemon:
+
+```sh
+claude plugin marketplace add ~/Code/fantasy-lineups-agent
+claude plugin install fantasy-lineups@fantasy-lineups
+uv run lineups install
+```
+
+**4.** Check what it would do tonight: `uv run lineups run-once`. It starts in **shadow mode** and
+writes nothing until you tell it to go live.
+
+## Prerequisites
+
+- **macOS.** The daemon is a LaunchAgent, and power handling uses `pmset` and `caffeinate`.
+- **Google Chrome** in `/Applications`. The agent drives your installed Chrome, on profiles of its
+  own, so there is no Playwright browser to download.
+- **[uv](https://docs.astral.sh/uv/).** It installs Python 3.12 and the dependencies.
+- **The `claude` CLI**, logged in on your Claude subscription. Judgment calls run `claude -p`.
+- **Yahoo Fantasy NBA**: one account for head-to-head leagues (`h2h`) and one for rotisserie
+  leagues (`roto`), with daily lineups.
+- **Optional: [h2h-advisor](https://github.com/jakubigla/h2h-advisor).** When it is installed,
+  Claude can use its read-only tools for H2H builds, and roto leagues are ordered by Basketball
+  Monster daily projections. Without it, the agent uses Yahoo ranks.
+
+## Shadow first
+
+The agent starts in shadow mode: it plans everything but writes nothing. See what it would do:
+
+```sh
+uv run lineups run-once            # both accounts; or --account h2h|roto
+```
+
+You get one row per league and date: the moves (`Name: FROM→TO`), choices of yours it kept,
+problems, whether Claude or the rules fallback decided, and shadow/LIVE. Each night also leaves a
+summary in `<data>/summaries`. When the plans look right, run `uv run lineups mode live` or ask
+Claude to *"go live"*.
+
+`run-once` writes only when the mode is live and you pass `--live-ok`. It shares the daily Claude
+cap (20 calls) and the 6-hour alert de-dupe with the daemon, so a manual run uses up part of the
+day's budget.
+
+`uv run lineups status` shows the mode, daemon heartbeat, logins and recent alerts.
+
+## Talk to it
+
+The `fantasy-lineups` plugin lets you talk to the agent from any Claude Code session. Its tools
+touch only local files, never Yahoo.
+
+- *"Rest Wemby tonight."* / *"Bench Danny Wolf in my big league until Sunday."*
+- *"Start him again from tomorrow."*
+- *"Prefer rest on back-to-backs."* (free-text guidance Claude reads at its next decision)
+- *"What did the lineup agent do last night?"*
+- *"Lineup status."* / *"Is the lineup agent running?"*
+- *"Go live."* / *"Back to shadow."*
+
+| Tool | What it does |
+|---|---|
+| `add_note` | Store a `bench`, `start` or `guidance` note, for one league or all, until a date |
+| `list_notes` | The notes that still count today |
+| `remove_note` | Forget one note |
+| `status` | Mode, daemon heartbeat, last login per account, Claude calls today, alerts (24 h) |
+| `last_night` | The latest nightly summary |
+| `set_mode` | Switch between `shadow` and `live`, only when you ask |
+
+Notes work from the terminal too:
+
+```sh
+uv run lineups notes add bench "Danny Wolf" --league 57007 --until tonight
+uv run lineups notes add start "Some Player" --until 2026-12-01 --text "back from injury"
+uv run lineups notes add guidance --text "prefer rest on back-to-backs"
+uv run lineups notes list
+uv run lineups notes remove 3
+```
+
+Notes expire after two weeks unless you give `--until`. "Tonight" means the Yahoo fantasy date, so
+a 03:00 tip in Europe still belongs to the previous day.
+
+## Why fantasy-lineups
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><b>🛡️ Lineup moves only</b><br><sub>A request guard allows Yahoo reads and exactly one write: the roster form for your own team, with every field checked. Adds, drops, trades and claims are blocked before they leave the browser.</sub></td>
+    <td width="33%" valign="top"><b>🌙 Late-scratch swaps</b><br><sub>Checks each game 60, 25 and 5 minutes before tip-off and swaps a ruled-out starter for a bench player whose game has not started.</sub></td>
+    <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more players can play than there are slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>📊 H2H and roto</b><br><sub>H2H: every slot that can hold a player with a game holds one. Roto: top-100 players always start; the rest start while the games-played pace allows.</sub></td>
+    <td valign="top"><b>✋ Respects your choices</b><br><sub>If you bench or start someone by hand, it keeps that for the day. It still fixes empty slots, players with no game and late scratches.</sub></td>
+    <td valign="top"><b>👀 Shadow first</b><br><sub>Plans and reports without writing until you switch to live. Each save is re-read to confirm Yahoo kept it, and a cap on writes per league per day stops a runaway.</sub></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>🔕 Quiet</b><br><sub>A notification only when you must act: logged out, a blocked request, a crash, or on battery at night. Everything else waits in <code>status</code> and the nightly summary.</sub></td>
+    <td valign="top"><b>🐢 Polite to Yahoo</b><br><sub>One page at a time, 4–9 s between loads, at most 400 page loads a day. On a login page or captcha it stops and tells you.</sub></td>
+    <td valign="top"><b>🏠 Local</b><br><sub>Runs on your Mac. Cookies, state, notes and logs stay there.</sub></td>
+  </tr>
+</table>
+
+## How it works
+
+```mermaid
+flowchart LR
+    you["You in Claude Code<br>+ lineups skill"] <-->|"MCP (stdio)"| chat["fantasy-lineups<br>chat server"]
+    chat <--> files[("notes · state · summaries")]
+    daemon["Daemon<br>(LaunchAgent)"] <--> files
+    daemon --> engine["Lineup engine<br>rules · matching · pace"]
+    engine -->|"choice points"| claude["claude -p<br>+ h2h-advisor tools"]
+    daemon --> chrome["Guarded Chrome<br>h2h and roto profiles"]
+    chrome --> yahoo["Yahoo Fantasy NBA"]
+```
+
+- **Day passes** at 12:00 and 20:00 (and on every wake or start) read every league in both
+  accounts, set today's lineup and pre-set the next two days as a safety net.
+- **Pre-game checks** at T-60, T-25 and T-5 for each tip time re-read only the leagues with a
+  player in that game.
+- **The engine** matches players to slots from each player's own slot options on the page. When
+  there is a real choice, it sends one batched packet per account to `claude -p` and asks for a
+  JSON lineup. On a timeout, error, usage limit or bad answer, the rules fallback decides.
+- **Before every save** the lineup is checked against the page just read: each player only in a
+  slot his own options allow, slot counts unchanged, no locked player moved, form fields posted
+  untouched apart from the selects. After the save the page is read again to confirm.
+- **Power**: on game nights it holds the Mac awake with `caffeinate` and alerts you if it is on
+  battery. Keep the lid open and the Mac on AC overnight.
+
+<details>
+<summary><b>Configuration</b></summary>
+
+The config lives at `~/.config/fantasy-lineups-agent/config.toml`; data (Chrome profiles, state,
+notes, summaries, logs) under `~/.local/share/fantasy-lineups-agent`. If `LINEUPS_AGENT_HOME` is
+set, both move under it. Without a config file the defaults apply:
+
+```toml
+mode = "shadow"                       # or "live"
+local_tz = "Europe/Warsaw"            # your zone: day-pass times, "tonight", summaries
+fantasy_day_tz = "America/Los_Angeles"
+
+[claude]
+model = "claude-sonnet-5-5"
+daily_cap = 20                        # then rules only until tomorrow
+day_timeout_s = 180
+pregame_timeout_s = 90
+
+[schedule]
+day_passes = ["12:00", "20:00"]
+presets_days = 2                      # days ahead pre-set with the rules
+pregame_offsets_min = [60, 25, 5]
+
+[roto]
+top_n = 100                           # always start when they can play
+preseason_weeks = 3                   # use Yahoo preseason rank this long
+pace_tolerance = 0.03
+
+[limits]
+writes_per_league_day = 12
+yahoo_daily_pages = 400
+
+[league."12345"]
+skip = true                           # leave this league alone
+```
+
+An unknown key in a table makes loading fail with an error.
+
+</details>
+
+<details>
+<summary><b>Logs, data and uninstall</b></summary>
+
+- `<data>/agent.log`: the agent's own log (rotating).
+- `<data>/daemon.log`: stdout and stderr of the LaunchAgent.
+- `<data>/summaries/`: one Markdown summary per night.
+
+`lineups install` writes `~/Library/LaunchAgents/com.fantasy-lineups-agent.plist` and loads it;
+running it again reloads it. `--dry-run` prints the plist without installing.
+`uv run lineups uninstall` removes it.
+
+</details>
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+| You see | What it means and what to do |
+|---|---|
+| **needs login** | The Yahoo session expired or Yahoo asked for a check. Run `uv run lineups login <account>`, log in, then quit Chrome with Cmd+Q. |
+| **browser busy** | A login window (or another session) still holds that account's browser. Quit it; the next pass retries. |
+| **ad-block / broken page** | Yahoo served a page the agent could not read, often because of an ad blocker or a changed layout. Open the account's Chrome profile, allow yahoo.com, and check the page loads. |
+| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). Only an add or drop fixes it, and that is yours to make. |
+| **on battery** | The Mac is unplugged on a game night, so the overnight checks may not run. Plug it in. |
+| The plugin's tools do not show up | Run `/mcp` in Claude Code to see the server's error. |
+
+</details>
+
+## What it will never do
+
+> [!IMPORTANT]
+> fantasy-lineups only moves players between active slots and the bench, on your own teams. It
+> will never:
+>
+> - add, drop, trade or claim players, place a waiver claim or FAB bid, or change settings;
+> - touch IL or IL+ slots, or move players into or out of them;
+> - move a player whose game has started, or retry a rejected save in a loop;
+> - hide that it is automated or try to get around bot detection: on a login page or captcha it
+>   stops and asks you to log in;
+> - write anything while in shadow mode.
+>
+> For add and drop advice, see [h2h-advisor](https://github.com/jakubigla/h2h-advisor). It only
+> recommends; the moves stay yours.
+
+## Development
+
+```sh
+uv sync
+uv run pytest tests/test_h2h.py -v    # the test files for the code you change
+uv run ruff check src tests scripts
+```
+
+No test touches a live Yahoo site. Tests marked `browser` or `live` are skipped by default.
+
+Working on it with a coding agent? Start with [`AGENTS.md`](AGENTS.md). Claude Code also loads
+`CLAUDE.md` and `.claude/`: `/release`, `/fixture`, a `guard-reviewer` subagent and a ruff hook.

@@ -1,0 +1,166 @@
+"""SQLite state store: saved lineups, Claude answer cache, daily counters, event log, alert throttle."""
+
+import json
+import sqlite3
+import threading
+from collections.abc import Callable, Iterable
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+from lineups_agent.models import Lineup
+from lineups_agent.paths import Account
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lineups (
+    league TEXT NOT NULL, fdate TEXT NOT NULL, lineup TEXT NOT NULL,
+    PRIMARY KEY (league, fdate));
+CREATE TABLE IF NOT EXISTS answers (
+    league TEXT NOT NULL, fdate TEXT NOT NULL, input_hash TEXT NOT NULL, answer TEXT NOT NULL,
+    PRIMARY KEY (league, fdate, input_hash));
+CREATE TABLE IF NOT EXISTS counters (
+    counter TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL,
+    PRIMARY KEY (counter, day));
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, at TEXT NOT NULL,
+    at_ts REAL NOT NULL, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS events_at ON events (at_ts, id);
+CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, last_ts REAL NOT NULL);
+"""
+
+
+def _aware(moment: datetime) -> datetime:
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware")
+    return moment
+
+
+class StateStore:
+    def __init__(self, path: Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA busy_timeout = 5000")
+        self._db.execute("PRAGMA journal_mode = WAL")
+        with self._lock:
+            self._db.executescript(_SCHEMA)
+            if self._db.execute("SELECT 1 FROM schema_version").fetchone() is None:
+                self._db.execute(
+                    "INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,)
+                )
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def _one(self, sql: str, args: tuple) -> tuple | None:
+        with self._lock:
+            return self._db.execute(sql, args).fetchone()
+
+    def _write(self, sql: str, args: tuple) -> None:
+        with self._lock:
+            self._db.execute(sql, args)
+
+    def save_lineup(self, league: str, fdate: date, lineup: Lineup) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO lineups VALUES (?, ?, ?)",
+            (league, fdate.isoformat(), json.dumps(lineup)),
+        )
+
+    def saved_lineup(self, league: str, fdate: date) -> Lineup | None:
+        row = self._one(
+            "SELECT lineup FROM lineups WHERE league=? AND fdate=?",
+            (league, fdate.isoformat()),
+        )
+        return json.loads(row[0]) if row else None
+
+    def cache_answer(
+        self, league: str, fdate: date, input_hash: str, answer_json: str
+    ) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?)",
+            (league, fdate.isoformat(), input_hash, answer_json),
+        )
+
+    def cached_answer(self, league: str, fdate: date, input_hash: str) -> str | None:
+        row = self._one(
+            "SELECT answer FROM answers WHERE league=? AND fdate=? AND input_hash=?",
+            (league, fdate.isoformat(), input_hash),
+        )
+        return row[0] if row else None
+
+    def bump(self, counter: str, day: date) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "INSERT INTO counters VALUES (?, ?, 1) "
+                "ON CONFLICT(counter, day) DO UPDATE SET n = n + 1 RETURNING n",
+                (counter, day.isoformat()),
+            ).fetchone()
+        return int(row[0])
+
+    def count(self, counter: str, day: date) -> int:
+        row = self._one(
+            "SELECT n FROM counters WHERE counter=? AND day=?",
+            (counter, day.isoformat()),
+        )
+        return int(row[0]) if row else 0
+
+    def page_counter(self, today: Callable[[], date]) -> Callable[[Account], int]:
+        """A BrowserSession PageCounter: bumps ``pages:<account>`` for today."""
+
+        def counter(account: Account) -> int:
+            return self.bump(f"pages:{account}", today())
+
+        return counter
+
+    def log(self, kind: str, payload: dict, at: datetime) -> None:
+        at = _aware(at)
+        self._write(
+            "INSERT INTO events (kind, at, at_ts, payload) VALUES (?, ?, ?, ?)",
+            (kind, at.isoformat(), at.timestamp(), json.dumps(payload)),
+        )
+
+    def events(self, since: datetime, kinds: Iterable[str] | None = None) -> list[dict]:
+        since = _aware(since)
+        sql = "SELECT kind, at, payload FROM events WHERE at_ts >= ?"
+        args: list = [since.timestamp()]
+        if kinds is not None:
+            wanted = list(kinds)
+            sql += f" AND kind IN ({','.join('?' * len(wanted))})"
+            args += wanted
+        sql += " ORDER BY at_ts, id"
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [
+            {
+                "kind": k,
+                "at": datetime.fromisoformat(a).astimezone(UTC),
+                "payload": json.loads(p),
+            }
+            for k, a, p in rows
+        ]
+
+    def alert_allowed(
+        self, key: str, now: datetime, every: timedelta = timedelta(hours=6)
+    ) -> bool:
+        now = _aware(now)
+        ts = now.timestamp()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    "SELECT last_ts FROM alerts WHERE key=?", (key,)
+                ).fetchone()
+                allowed = row is None or ts - row[0] >= every.total_seconds()
+                if allowed:
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO alerts VALUES (?, ?)", (key, ts)
+                    )
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return allowed

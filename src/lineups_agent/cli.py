@@ -1,0 +1,442 @@
+"""Command line entry point (``lineups``): login, discover, run-once, daemon,
+status, mode, notes, install/uninstall and chat-serve."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import plistlib
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, get_args
+from zoneinfo import ZoneInfo
+
+from lineups_agent import bbm, daemon, paths, runner
+from lineups_agent.adviser.claude import Adviser
+from lineups_agent.browser.login import login
+from lineups_agent.browser.session import (
+    BrowserBusy,
+    BrowserSession,
+    FetchFailed,
+    NeedsLogin,
+    PageBudgetExceeded,
+)
+from lineups_agent.config import load_config
+from lineups_agent.discover import discover
+from lineups_agent.engine.notes import NotesStore
+from lineups_agent.notify import Alerts
+from lineups_agent.paths import Account
+from lineups_agent.scheduler import fantasy_date
+from lineups_agent.state import StateStore
+from lineups_agent.yahoo.parsers import ParseError
+
+LABEL = "com.fantasy-lineups-agent"
+Runner = Callable[[list[str]], subprocess.CompletedProcess]
+
+
+def _team(value: str) -> tuple[str, str]:
+    league, sep, team = value.partition(":")
+    if not (sep and league.isdigit() and team.isdigit()):
+        raise argparse.ArgumentTypeError(
+            f"--team must look like LEAGUE:TEAM (digits), got {value!r}"
+        )
+    return league, team
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="lineups")
+    sub = parser.add_subparsers(dest="command", required=True)
+    # Always headed: a human has to type credentials.
+    login_cmd = sub.add_parser("login", help="log in to Yahoo in the account's Chrome")
+    login_cmd.add_argument("account", choices=get_args(Account))
+    disc = sub.add_parser("discover", help="save sanitized Yahoo pages for fixtures")
+    disc.add_argument("account", choices=get_args(Account))
+    disc.add_argument("--team", action="append", default=[], metavar="L:T", type=_team)
+    disc.add_argument("--out", type=Path, default=None)
+    sub.add_parser("chat-serve", help="run the chat MCP server over stdio")
+    once = sub.add_parser("run-once", help="run one day pass now and print the plan")
+    once.add_argument("--account", choices=get_args(Account), default=None)
+    once.add_argument("--live-ok", action="store_true", help="allow writes if mode is live")
+    sub.add_parser("daemon", help="run the always-on loop")
+    sub.add_parser("status", help="show mode, heartbeat, logins and alerts")
+    mode = sub.add_parser("mode", help="switch between shadow and live")
+    mode.add_argument("mode", choices=("shadow", "live"))
+    notes = sub.add_parser("notes", help="manage notes").add_subparsers(
+        dest="notes_command", required=True
+    )
+    add = notes.add_parser("add", help="add a note")
+    add.add_argument("kind", choices=("bench", "start", "guidance"))
+    add.add_argument("player", nargs="?", default=None)
+    add.add_argument("--league", default=None)
+    add.add_argument("--until", default=None, help="ISO date or 'tonight'")
+    add.add_argument("--text", default=None)
+    notes.add_parser("list", help="list active notes")
+    rm = notes.add_parser("remove", help="remove a note")
+    rm.add_argument("id", type=int)
+    inst = sub.add_parser("install", help="install the LaunchAgent")
+    inst.add_argument("--dry-run", action="store_true")
+    sub.add_parser("uninstall", help="remove the LaunchAgent")
+    return parser
+
+
+def _discover(args: argparse.Namespace) -> int:
+    teams = args.team or None
+    out = args.out or Path("tests/fixtures/yahoo") / args.account
+    try:
+        with BrowserSession(
+            args.account, own_teams=frozenset(), limits=load_config().limits
+        ) as session:
+            written = discover(args.account, session, out, teams, today=date.today())
+    except NeedsLogin:
+        print(f"log in first: uv run lineups login {args.account}")
+        return 1
+    for path in written:
+        print(path)
+    return 0
+
+
+def _sessions(cfg: Any, store: StateStore, blocks: daemon.GuardBlocks) -> Any:
+    """Same session wiring as the daemon (page counter, guard recorder)."""
+    return daemon.make_session_factory(lambda: cfg.limits, store, lambda: blocks)
+
+
+def _row(account: str, o: Any, name: str) -> list[str]:
+    moves = ", ".join(f"{m.name}: {m.from_slot}\u2192{m.to_slot}" for m in o.moves) or "-"
+    kept = len(o.kept.benched) + len(o.kept.started)
+    ai = "claude" if o.used_claude else f"fallback ({o.fallback_reason or 'rules'})"
+    return [
+        account, name, o.fdate.isoformat(), moves, str(kept),
+        "; ".join(o.problems) or "-", ai, "shadow" if o.shadow else "LIVE",
+    ]
+
+
+def _print_table(rows: list[list[str]]) -> None:
+    head = ["account", "league", "fdate", "moves", "kept", "problems", "advice", "mode"]
+    table = [head, *rows]
+    widths = [max(len(r[i]) for r in table) for i in range(len(head))]
+    for r in table:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+
+
+_PASS_PROBLEMS = {
+    "needs_login": "needs login (run `lineups login {a}`, then quit Chrome with Cmd+Q)",
+    "page_budget": "page budget spent",
+    "browser_busy": "browser busy (a login window is open or the daemon is mid-pass; "
+    "try again in a few minutes)",
+}
+
+
+def _pass_problem(store: StateStore, account: Account, since: datetime) -> str | None:
+    results = [
+        e["payload"].get("result")
+        for e in store.events(since, ["pass"])
+        if e["payload"].get("account") == account
+    ]
+    if not results or results[-1] == "ok":
+        return None
+    return _PASS_PROBLEMS.get(results[-1], f"pass ended with {results[-1]}").format(
+        a=account
+    )
+
+
+def _run_once(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    if not (cfg.mode == "live" and args.live_ok):
+        if cfg.mode == "live":
+            print("mode is live but --live-ok not given: running in shadow")
+        cfg = replace(cfg, mode="shadow")
+    accounts = [args.account] if args.account else list(get_args(Account))
+    daemon.configure_logging()
+    tz = ZoneInfo(cfg.local_tz)
+    store = StateStore(paths.state_db())
+    notes = NotesStore(paths.notes_file())
+    alerts = Alerts(store)
+    adviser = Adviser(cfg.claude, store)
+    projections = bbm.make_source(cfg.claude)
+    blocks = daemon.GuardBlocks()
+    sessions = _sessions(cfg, store, blocks)
+    rows: list[list[str]] = []
+    failed = False
+
+    def log(kind: str, payload: dict) -> None:
+        store.log(kind, payload, datetime.now(tz))
+
+    def alert(key: str, title: str, body: str) -> None:
+        alerts.alert(key, title, body, datetime.now(tz))
+
+    try:
+        for account in accounts:
+            now = datetime.now(tz)
+            fd = fantasy_date(now, cfg.fantasy_day_tz)
+            fdates = [fd + timedelta(days=i) for i in range(cfg.schedule.presets_days + 1)]
+            outcomes: list[Any] = []
+            raised = False
+            names: dict[str, str] = {}
+            try:
+                with sessions(account) as session:
+                    leagues = runner.load_leagues(
+                        session, account, store, now.date(), now=now, skip=cfg.skip_leagues
+                    )
+                    names = {lg.league_id: lg.name for lg in leagues}
+                    outcomes = runner.run_pass(
+                        session, account, leagues, fdates, now,
+                        store=store, notes=notes, adviser=adviser, alerts=alerts, cfg=cfg,
+                        projections=projections,
+                    )
+            except NeedsLogin:
+                print(f"{account}: {_PASS_PROBLEMS['needs_login'].format(a=account)}")
+                raised = failed = True
+            except BrowserBusy:
+                print(f"{account}: {_PASS_PROBLEMS['browser_busy']}")
+                raised = failed = True
+            except (FetchFailed, PageBudgetExceeded, ParseError) as exc:
+                print(f"{account}: {exc}")
+                raised = failed = True
+            finally:
+                with contextlib.suppress(Exception):
+                    daemon.flush_blocks(blocks, account, log, alert)
+            if not raised:
+                problem = _pass_problem(store, account, now - timedelta(seconds=1))
+                if problem or not outcomes:
+                    print(f"{account}: {problem or 'no leagues planned'}")
+                    failed = True
+            rows += [_row(account, o, names.get(o.league_id, o.league_id)) for o in outcomes]
+    finally:
+        store.close()
+    if rows:
+        _print_table(rows)
+    return 1 if failed else 0
+
+
+def _notes(args: argparse.Namespace) -> int:
+    from lineups_agent import chat_server as cs
+
+    if args.notes_command == "add":
+        text = args.text or f"{args.kind} {args.player or ''}".strip()
+        r = cs.add_note(args.kind, text, args.player, args.league, args.until)
+        if "error" in r:
+            print(f"error: {r['error']}")
+            return 1
+        n = r["note"]
+        print(f"note {n['id']} added (until {n['until']})")
+        return 0
+    if args.notes_command == "list":
+        r = cs.list_notes()
+        if "error" in r:
+            print(f"error: {r['error']}")
+            return 1
+        if not r["notes"]:
+            print("no active notes")
+        for n in r["notes"]:
+            print(
+                f"{n['id']}  {n['kind']}  {n['player'] or '-'}  "
+                f"league={n['league'] or 'all'}  until {n['until']}  {n['text']}"
+            )
+        return 0
+    r = cs.remove_note(args.id)
+    if r.get("error"):
+        print(f"error: {r['error']}")
+        return 1
+    print(f"note {args.id} removed" if r["removed"] else f"no note {args.id}")
+    return 0 if r["removed"] else 1
+
+
+def _status() -> int:
+    from lineups_agent import chat_server as cs
+
+    r = cs.status()
+    if "error" in r:
+        print(f"error: {r['error']}")
+        return 1
+    print(f"mode:    {r['mode']}")
+    d = r["daemon"]
+    print("daemon:  " + (f"running (heartbeat {d['heartbeat_age_s']}s ago)" if isinstance(d, dict) else d))
+    for acct, v in r["logins"].items():
+        print(f"login {acct}: " + (f"{v['result']} at {v['at']}" if v else "no pass yet"))
+    print(f"claude:  {r['claude']['used_today']}/{r['claude']['cap']} calls today")
+    print(f"alerts (24h): {len(r['alerts'])}")
+    for a in r["alerts"]:
+        tag = "" if a["notified"] else (" (quiet)" if a["sent"] else " (repeat)")
+        print(f"  {a['at']}  {a['title']}{tag}: {a.get('body') or ''}")
+    return 0
+
+
+def _mode(value: str) -> int:
+    from lineups_agent import chat_server as cs
+
+    r = cs.set_mode(value)
+    if "error" in r:
+        print(f"error: {r['error']}")
+        return 1
+    print(f"mode is now {r['mode']}. {r['message']}")
+    return 0
+
+
+# --- LaunchAgent -----------------------------------------------------------
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def launch_agents_dir() -> Path:
+    return Path.home() / "Library/LaunchAgents"
+
+
+def _run(cmd: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+
+def _plist_dict() -> dict[str, Any]:
+    root = repo_root()
+    if not (root / "pyproject.toml").exists():
+        raise RuntimeError(f"{root} is not a source checkout (no pyproject.toml)")
+    cfg = load_config()
+    uv, claude = cfg.claude.uv, cfg.claude.executable
+    if not (os.path.isfile(uv) and os.access(uv, os.X_OK)):
+        raise RuntimeError(f"uv not found or not executable at {uv}")
+    if not os.path.isfile(claude):
+        print(f"warning: claude not found at {claude}; Claude advice will fall back to rules")
+    dirs = [str(Path(uv).parent), str(Path(claude).parent)]
+    dirs += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    dirs = list(dict.fromkeys(dirs))
+    env = {"PATH": ":".join(dirs)}
+    if "LINEUPS_AGENT_HOME" in os.environ:
+        env["LINEUPS_AGENT_HOME"] = os.environ["LINEUPS_AGENT_HOME"]
+    log = str(paths.data_dir() / "daemon.log")
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [uv, "run", "--directory", str(root), "lineups", "daemon"],
+        "WorkingDirectory": str(root),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ExitTimeOut": 180,
+        "ProcessType": "Background",
+        "EnvironmentVariables": env,
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+    }
+
+
+def _target() -> str:
+    return f"gui/{os.getuid()}/{LABEL}"
+
+
+def _loaded(run: Runner) -> bool:
+    return run(["launchctl", "print", _target()]).returncode == 0
+
+
+NOT_LOADED_RC = (3, 113)
+NOT_LOADED_TEXT = ("no such process", "could not find", "not found")
+
+
+def install(
+    *,
+    dry_run: bool = False,
+    run: Runner = _run,
+    agents_dir: Path | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    try:
+        data = _plist_dict()
+    except (RuntimeError, ValueError) as exc:
+        print(f"error: {exc}")
+        return 1
+    plist = (agents_dir or launch_agents_dir()) / f"{LABEL}.plist"
+    domain = f"gui/{os.getuid()}"
+    cmds = [
+        f"launchctl bootout {_target()}  (only if already loaded)",
+        f"launchctl bootstrap {domain} {plist}",
+    ]
+    if dry_run:
+        print(plistlib.dumps(data).decode())
+        print(f"would write {plist}")
+        for c in cmds:
+            print(f"would run: {c}")
+        return 0
+    for acct in get_args(Account):
+        if not paths.profile_dir(acct).exists():
+            print(f"warning: no login profile for {acct}: run `lineups login {acct}`")
+    paths.data_dir().mkdir(parents=True, exist_ok=True)
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_bytes(plistlib.dumps(data))
+    if _loaded(run):
+        run(["launchctl", "bootout", _target()])
+        for _ in range(20):  # bootout is asynchronous: wait for it (~10 s)
+            if not _loaded(run):
+                break
+            sleep(0.5)
+    res = run(["launchctl", "bootstrap", domain, str(plist)])
+    if res.returncode != 0:
+        plist.unlink(missing_ok=True)
+        msg = (res.stderr or res.stdout or "").strip()
+        print(f"error: launchctl bootstrap failed: {msg}")
+        return 1
+    print(f"installed {plist}")
+    return 0
+
+
+def _not_loaded(res: subprocess.CompletedProcess) -> bool:
+    text = f"{res.stdout or ''} {res.stderr or ''}".lower()
+    return res.returncode in NOT_LOADED_RC or any(t in text for t in NOT_LOADED_TEXT)
+
+
+def uninstall(*, run: Runner = _run, agents_dir: Path | None = None) -> int:
+    plist = (agents_dir or launch_agents_dir()) / f"{LABEL}.plist"
+    res = run(["launchctl", "bootout", _target()])
+    if res.returncode != 0:
+        if not _not_loaded(res):
+            msg = (res.stderr or res.stdout or "").strip()
+            print(f"error: launchctl bootout failed: {msg}; plist kept")
+            return 1
+        print("agent was not loaded")
+    try:
+        plist.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"error: could not remove {plist}: {exc}")
+        return 1
+    print("uninstalled")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except Exception as exc:  # noqa: BLE001 - expected failures print one line
+        print(f"error: {exc}")
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "login":
+        return login(args.account)
+    if args.command == "discover":
+        return _discover(args)
+    if args.command == "run-once":
+        return _run_once(args)
+    if args.command == "daemon":
+        return daemon.main()
+    if args.command == "status":
+        return _status()
+    if args.command == "mode":
+        return _mode(args.mode)
+    if args.command == "notes":
+        return _notes(args)
+    if args.command == "install":
+        return install(dry_run=args.dry_run)
+    if args.command == "uninstall":
+        return uninstall()
+    if args.command == "chat-serve":
+        from lineups_agent.chat_server import (
+            serve,  # lazy: keeps mcp off other commands
+        )
+
+        serve()
+        return 0
+    raise AssertionError(f"unhandled command {args.command}")  # argparse prevents it

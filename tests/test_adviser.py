@@ -1,0 +1,662 @@
+"""Claude adviser: packet building, hashing, and the headless `claude -p` call."""
+
+import json
+import os
+import signal
+import sqlite3
+import sys
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+from helpers import TZ, at, make_page, make_row
+
+from lineups_agent.adviser.claude import (
+    ANSWER_SCHEMA,
+    INSTRUCTIONS,
+    NO_H2H_ADVISOR,
+    AdviceAnswer,
+    Adviser,
+)
+from lineups_agent.adviser.packet import build_packet, packet_hash
+from lineups_agent.config import ClaudeConfig
+from lineups_agent.engine.notes import Note
+from lineups_agent.models import ChoicePoint, KeptChoices, LeagueInfo, Plan
+from lineups_agent.state import StateStore
+
+TODAY = date(2026, 11, 26)
+SINCE = datetime(2026, 1, 1, tzinfo=TZ)
+
+
+def _league(league_id: str = "L1", scoring: str = "h2h") -> LeagueInfo:
+    return LeagueInfo(
+        league_id=league_id,
+        team_id="1",
+        name=f"League {league_id}",
+        account="h2h" if scoring == "h2h" else "roto",
+        scoring=scoring,  # type: ignore[arg-type]
+        deadline="today",
+        slot_counts={"PG": 1, "UTIL": 1, "BN": 2},
+        season_start=None,
+        season_end=None,
+        week=None,
+    )
+
+
+def _item(league_id: str = "L1", scoring: str = "h2h", notes=(), pace=None):
+    rows = [
+        make_row("p1", ["PG", "UTIL"], slot="PG", tip="01:00", rank=10),
+        make_row("p2", ["PG", "UTIL"], slot="UTIL", tip="02:00", rank=40),
+        make_row("p3", ["PG", "UTIL"], slot="BN", tip="02:30", rank=55),
+        make_row("p4", ["UTIL"], slot="BN", tip="03:00", rank_preseason=80),
+    ]
+    page = make_page(rows, {"PG": 1, "UTIL": 1, "BN": 2}, league_id=league_id)
+    plan = Plan(
+        league_id=league_id,
+        lineup={"p1": "PG", "p2": "UTIL", "p3": "BN", "p4": "BN"},
+        choice=ChoicePoint(
+            kind="overflow",
+            league_id=league_id,
+            candidates=("p2", "p3", "p4"),
+            open_slots=1,
+        ),
+        kept=KeptChoices(benched=frozenset(), started=frozenset()),
+        notes_applied=(),
+    )
+    return (_league(league_id, scoring), page, plan, list(notes), pace)
+
+
+def _packet(*league_ids: str) -> dict:
+    return build_packet([_item(lid) for lid in league_ids or ("L1",)], at("12:00"))
+
+
+def _answer(*leagues: dict) -> dict:
+    return {"leagues": list(leagues)}
+
+
+def _entry(league_id="L1", start=("p3",), bench=(), reason="fit") -> dict:
+    return {
+        "league_id": league_id,
+        "start_priority": list(start),
+        "bench": list(bench),
+        "reason": reason,
+    }
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> StateStore:
+    s = StateStore(tmp_path / "state.sqlite3")
+    yield s
+    s.close()
+
+
+def _write_fake(tmp_path: Path, body: str) -> Path:
+    """A fake `claude` that records its argv/cwd, then runs `body`."""
+    calls = tmp_path / "calls.jsonl"
+    script = tmp_path / "fake-claude"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys, time, subprocess\n"
+        f"with open({str(calls)!r}, 'a') as f:\n"
+        "    f.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(),"
+        " 'pgid': os.getpgid(0), 'pid': os.getpid(), 'env': {k: os.environ.get(k)"
+        " for k in ('ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDECODE',"
+        " 'CLAUDE_CODE_ENTRYPOINT', 'HOME')}}) + '\\n')\n" + body
+    )
+    script.chmod(0o755)
+    return script
+
+
+def _calls(tmp_path: Path) -> list[dict]:
+    path = tmp_path / "calls.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def _printing(tmp_path: Path, payload: dict, code: int = 0) -> Path:
+    return _write_fake(
+        tmp_path, f"print({json.dumps(json.dumps(payload))})\nsys.exit({code})\n"
+    )
+
+
+def _result(structured: dict | None, **extra) -> dict:
+    out = {"type": "result", "subtype": "success", "is_error": False, **extra}
+    if structured is not None:
+        out["structured_output"] = structured
+        out.setdefault("result", json.dumps(structured))
+    return out
+
+
+H2H_DIR = "/plugins/h2h-advisor/0.1.0"
+UV = "/opt/homebrew/bin/uv"
+
+
+def _adviser(
+    store, tmp_path, exe: Path, cap: int = 20, h2h_dir: str | None = H2H_DIR
+) -> Adviser:
+    cwd = tmp_path / "work"
+    cfg = ClaudeConfig(
+        model="claude-sonnet-5-5",
+        daily_cap=cap,
+        executable="/nonexistent/claude",  # overridden by executable=
+        uv=UV,
+        h2h_advisor_dir=h2h_dir,
+    )
+    return Adviser(cfg, store, cwd=cwd, executable=str(exe))
+
+
+def _argv_prompt(argv: list[str]) -> tuple[str, dict]:
+    assert argv[0] == "-p"
+    head, body = argv[1].rsplit("\n\n", 1)
+    return head, json.loads(body)
+
+
+def _fallbacks(store) -> list[dict]:
+    return [e["payload"] for e in store.events(SINCE, ["claude_fallback"])]
+
+
+@pytest.fixture
+def fake_claude(tmp_path):
+    def make(structured: dict | None, **extra) -> Path:
+        return _printing(tmp_path, _result(structured, **extra))
+
+    return make
+
+
+@pytest.fixture
+def fake_claude_sleep(tmp_path):
+    pid_file = tmp_path / "grandchild.pid"
+    return _write_fake(
+        tmp_path,
+        "child = subprocess.Popen(['sleep', '60'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n",
+    )
+
+
+@pytest.fixture
+def fake_claude_limit(tmp_path):
+    payload = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "result": "Claude AI usage limit reached|1764158400",
+    }
+    return _printing(tmp_path, payload, code=1)
+
+
+# --- parsing -----------------------------------------------------------------
+
+
+def test_parses_structured_answer(fake_claude, store, tmp_path):
+    exe = fake_claude(_answer(_entry(start=("p3", "p2"), bench=("p4",))))
+    out = _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY)
+
+    assert out == {
+        "L1": AdviceAnswer(
+            league_id="L1", start_priority=("p3", "p2"), bench=("p4",), reason="fit"
+        )
+    }
+    assert store.count("claude", TODAY) == 1
+    ok = store.events(SINCE, ["claude_ok"])
+    assert len(ok) == 1 and ok[0]["payload"]["leagues"] == ["L1"]
+    assert isinstance(ok[0]["payload"]["duration_s"], float)
+    assert _fallbacks(store) == []
+
+
+def test_falls_back_to_result_string_without_structured_output(store, tmp_path):
+    payload = {
+        "type": "result",
+        "is_error": False,
+        "result": json.dumps(_answer(_entry())),
+    }
+    out = _adviser(store, tmp_path, _printing(tmp_path, payload)).advise(
+        _packet(), 180, TODAY
+    )
+    assert out is not None and out["L1"].start_priority == ("p3",)
+
+
+def test_command_line_cwd_and_prompt(fake_claude, store, tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    exe = fake_claude(_answer(_entry()))
+    packet = _packet()
+    _adviser(store, tmp_path, exe).advise(packet, 180, TODAY)
+
+    (call,) = _calls(tmp_path)
+    argv = call["argv"]
+    assert Path(call["cwd"]).resolve() == (tmp_path / "work").resolve()
+    head, body = _argv_prompt(argv)
+    assert head == INSTRUCTIONS and body == packet
+
+    def flag(name: str) -> str:
+        return argv[argv.index(name) + 1]
+
+    assert flag("--output-format") == "json"
+    assert json.loads(flag("--json-schema")) == ANSWER_SCHEMA
+    assert flag("--model") == "claude-sonnet-5-5"
+    assert flag("--permission-mode") == "dontAsk"
+    assert flag("--tools") == ""
+    assert flag("--setting-sources") == ""
+    for bare_flag in (
+        "--strict-mcp-config",
+        "--no-chrome",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ):
+        assert bare_flag in argv, bare_flag
+    assert flag("--allowedTools").split(",") == [
+        "mcp__h2h-advisor__analyze_week",
+        "mcp__h2h-advisor__get_projections",
+        "mcp__h2h-advisor__get_roster",
+        "mcp__h2h-advisor__get_league_settings",
+        "mcp__h2h-advisor__get_schedule",
+    ]
+    assert flag("--disallowedTools").split(",") == [
+        "Bash",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "mcp__h2h-advisor__add_note",
+        "mcp__h2h-advisor__remove_note",
+    ]
+    assert "--bare" not in argv
+    assert call["pgid"] == call["pid"]  # own process group
+
+    # Only h2h-advisor, launched through uv from the plugin directory.
+    mcp = json.loads(Path(flag("--mcp-config")).read_text())
+    assert mcp == {
+        "mcpServers": {
+            "h2h-advisor": {
+                "command": UV,
+                "args": ["run", "--directory", H2H_DIR, "h2h-advisor", "serve"],
+            }
+        }
+    }
+    assert Path(flag("--mcp-config")).parent.resolve() == (tmp_path / "work").resolve()
+
+    env = call["env"]
+    assert env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+    assert env["CLAUDECODE"] is None and env["CLAUDE_CODE_ENTRYPOINT"] is None
+    assert env["HOME"] == os.environ["HOME"]  # rest inherited
+
+
+def test_without_h2h_advisor_no_mcp_server_is_loaded(fake_claude, store, tmp_path):
+    exe = fake_claude(_answer(_entry()))
+    _adviser(store, tmp_path, exe, h2h_dir=None).advise(_packet(), 180, TODAY)
+
+    (call,) = _calls(tmp_path)
+    argv = call["argv"]
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+    head, _ = _argv_prompt(argv)
+    assert head == INSTRUCTIONS + "\n" + NO_H2H_ADVISOR
+    assert (
+        NO_H2H_ADVISOR == "h2h-advisor is unavailable; decide from ranks and statuses."
+    )
+
+
+def test_executable_comes_from_config(store, tmp_path):
+    exe = _printing(tmp_path, _result(_answer(_entry())))
+    cfg = ClaudeConfig(executable=str(exe), uv=UV, h2h_advisor_dir=None)
+    out = Adviser(cfg, store, cwd=tmp_path / "work").advise(_packet(), 180, TODAY)
+    assert out is not None and len(_calls(tmp_path)) == 1
+
+
+def test_instructions_cover_the_rules():
+    text = INSTRUCTIONS.lower()
+    for phrase in (
+        "bench",
+        "never add",
+        "fill every",
+        "analyze_week",
+        "get_projections",
+        "pace",
+        "notes",
+        "schema",
+        "top 100",
+        "preseason rank in the first 3 weeks",
+        "when he has a game",
+    ):
+        assert phrase in text, phrase
+    assert "top-ranked" not in text
+
+
+# --- failures ----------------------------------------------------------------
+
+
+def test_timeout_returns_none_and_logs(fake_claude_sleep, store, tmp_path):
+    started = time.monotonic()
+    out = _adviser(store, tmp_path, fake_claude_sleep).advise(_packet(), 1, TODAY)
+
+    assert out is None
+    assert time.monotonic() - started < 10
+    assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
+    assert store.count("claude", TODAY) == 1
+    # The whole process group is gone, grandchild included.
+    pid = int((tmp_path / "grandchild.pid").read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("grandchild survived the timeout")
+
+
+def test_daily_cap_returns_none_without_calling(store, tmp_path):
+    exe = _printing(tmp_path, _result(_answer(_entry())))
+    for _ in range(20):
+        store.bump("claude", TODAY)
+
+    out = _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY)
+
+    assert out is None
+    assert _calls(tmp_path) == []
+    assert store.count("claude", TODAY) == 20
+    assert [p["reason"] for p in _fallbacks(store)] == ["cap"]
+
+
+def test_cap_is_per_local_day(store, tmp_path):
+    exe = _printing(tmp_path, _result(_answer(_entry())))
+    for _ in range(20):
+        store.bump("claude", date(2026, 11, 25))
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is not None
+
+
+def test_usage_limit_message_returns_none(fake_claude_limit, store, tmp_path):
+    out = _adviser(store, tmp_path, fake_claude_limit).advise(_packet(), 180, TODAY)
+    assert out is None
+    (fb,) = _fallbacks(store)
+    assert fb["reason"] == "usage_limit"
+    assert "usage limit" in fb["detail"].lower()
+
+
+def test_is_error_with_rate_limit_and_zero_exit(store, tmp_path):
+    payload = {
+        "type": "result",
+        "is_error": True,
+        "result": "API Error: Rate limit hit",
+    }
+    exe = _printing(tmp_path, payload, code=0)
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is None
+    assert [p["reason"] for p in _fallbacks(store)] == ["usage_limit"]
+
+
+def test_nonzero_exit_returns_none(store, tmp_path):
+    exe = _write_fake(tmp_path, "sys.stderr.write('boom')\nsys.exit(3)\n")
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is None
+    (fb,) = _fallbacks(store)
+    assert fb["reason"] == "exit" and "3" in fb["detail"]
+
+
+def test_missing_executable_returns_none_without_counting(store, tmp_path):
+    adviser = _adviser(store, tmp_path, tmp_path / "no-such-claude")
+    assert adviser.advise(_packet(), 180, TODAY) is None
+    assert store.count("claude", TODAY) == 0
+    assert [p["reason"] for p in _fallbacks(store)] == ["exit"]
+
+
+def test_unparsable_output_returns_none(store, tmp_path):
+    exe = _write_fake(tmp_path, "print('not json at all')\n")
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is None
+    assert [p["reason"] for p in _fallbacks(store)] == ["unparsable"]
+
+
+def test_schema_mismatch_returns_none(fake_claude, store, tmp_path):
+    exe = fake_claude({"leagues": [{"league_id": "L1", "start_priority": "p3"}]})
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is None
+    assert [p["reason"] for p in _fallbacks(store)] == ["schema"]
+
+
+def test_timeout_sends_sigterm_before_sigkill(store, tmp_path):
+    marker = tmp_path / "got-sigterm"
+    exe = _write_fake(
+        tmp_path,
+        "import signal\n"
+        "def on_term(*_):\n"
+        f"    open({str(marker)!r}, 'w').write('x')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        "time.sleep(60)\n",
+    )
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY) is None
+    assert marker.exists()
+    assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
+
+
+def test_timeout_reap_does_not_hang_on_escaped_grandchild(store, tmp_path):
+    pid_file = tmp_path / "escaped.pid"
+    exe = _write_fake(
+        tmp_path,
+        # A grandchild in its own session keeps stdout/stderr open after killpg.
+        "child = subprocess.Popen(['sleep', '120'], start_new_session=True)\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(120)\n",
+    )
+    started = time.monotonic()
+    try:
+        out = _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY)
+        elapsed = time.monotonic() - started
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    assert out is None
+    assert elapsed < 1 + 15 + 3
+    assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
+
+
+def test_invalid_utf8_output_is_tolerated(store, tmp_path):
+    good = json.dumps(_result(_answer(_entry(reason="fit XX")))).encode()
+    exe = _write_fake(
+        tmp_path,
+        "sys.stderr.buffer.write(b'\\xff\\xfe junk')\n"
+        f"sys.stdout.buffer.write({good!r}.replace(b'XX', b'\\xff'))\n",
+    )
+    out = _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY)
+    assert out is not None and out["L1"].reason == "fit \ufffd"
+
+
+class _BrokenLogStore(StateStore):
+    def log(self, kind, payload, at):
+        raise sqlite3.OperationalError("database is locked")
+
+
+class _BrokenCountStore(StateStore):
+    def count(self, counter, day):
+        raise sqlite3.OperationalError("database is locked")
+
+
+def test_failing_log_never_escapes(tmp_path, fake_claude):
+    broken = _BrokenLogStore(tmp_path / "broken.sqlite3")
+    try:
+        ok = _adviser(broken, tmp_path, fake_claude(_answer(_entry())))
+        assert ok.advise(_packet(), 180, TODAY)["L1"].start_priority == ("p3",)
+        bad = _adviser(broken, tmp_path, _write_fake(tmp_path, "sys.exit(2)\n"))
+        assert bad.advise(_packet(), 180, TODAY) is None
+    finally:
+        broken.close()
+
+
+def test_store_error_falls_back_as_exit(tmp_path, fake_claude):
+    broken = _BrokenCountStore(tmp_path / "broken.sqlite3")
+    try:
+        adviser = _adviser(broken, tmp_path, fake_claude(_answer(_entry())))
+        assert adviser.advise(_packet(), 180, TODAY) is None
+        (fb,) = [e["payload"] for e in broken.events(SINCE, ["claude_fallback"])]
+        assert fb["reason"] == "exit" and "OperationalError" in fb["detail"]
+        assert _calls(tmp_path) == []
+    finally:
+        broken.close()
+
+
+def test_unwritable_cwd_falls_back(tmp_path, fake_claude, store):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    cfg = ClaudeConfig(uv=UV, h2h_advisor_dir=H2H_DIR)
+    exe = fake_claude(_answer(_entry()))
+    adviser = Adviser(cfg, store, cwd=blocker / "work", executable=str(exe))
+    assert adviser.advise(_packet(), 180, TODAY) is None
+    assert [p["reason"] for p in _fallbacks(store)] == ["exit"]
+
+
+# --- filtering ---------------------------------------------------------------
+
+
+def test_answer_with_unknown_ids_is_filtered(fake_claude, store, tmp_path):
+    exe = fake_claude(
+        _answer(
+            _entry("L1", start=("ghost", "p3", "p1", "p3", "p2"), bench=("p4", "x")),
+            _entry("L9", start=("p3",)),  # league not in the packet
+        )
+    )
+    out = _adviser(store, tmp_path, exe).advise(_packet("L1", "L2"), 180, TODAY)
+
+    # p1 is fixed (not a candidate); duplicates and unknown ids drop; L2 absent.
+    assert out == {
+        "L1": AdviceAnswer(
+            "L1", start_priority=("p3", "p2"), bench=("p4",), reason="fit"
+        )
+    }
+
+
+# --- packet ------------------------------------------------------------------
+
+
+def test_build_packet_contents():
+    notes = [
+        Note(1, "bench", "p4", "L1", "rest him tonight", TODAY, TODAY),
+        Note(2, "guidance", None, None, "prefer blocks", TODAY, TODAY),
+        Note(3, "start", "p3", "L2", "other league only", TODAY, TODAY),
+    ]
+    pace = {"fraction": 0.4, "slots": {"PG": [30, 82, 1]}}
+    packet = build_packet(
+        [_item("L1", "h2h", notes=notes), _item("R1", "roto", pace=pace)], at("12:00")
+    )
+
+    h2h, roto = packet["leagues"]
+    assert h2h["league_id"] == "L1" and h2h["name"] == "League L1"
+    assert h2h["scoring"] == "h2h"
+    assert h2h["build_hint"] == "use h2h-advisor analyze_week for this league's build"
+    assert h2h["slot_counts"] == {"PG": 1, "UTIL": 1, "BN": 2}
+    assert h2h["kind"] == "overflow" and h2h["open_slots"] == 1
+    assert [c["id"] for c in h2h["candidates"]] == ["p2", "p3", "p4"]
+    assert h2h["candidates"][2] == {
+        "id": "p4",
+        "name": "p4",
+        "team": "LAL",
+        "allowed_slots": ["UTIL"],
+        "status": None,
+        "tip": at("03:00").isoformat(),
+        "rank_current": None,
+        "rank_preseason": 80,
+    }
+    assert h2h["fixed"] == [{"id": "p1", "name": "p1", "slot": "PG"}]
+    assert h2h["notes"] == ["bench: p4: rest him tonight", "guidance: prefer blocks"]
+    assert "pace" not in h2h
+
+    assert roto["scoring"] == "roto"
+    assert "build_hint" not in roto
+    assert roto["pace"] == pace
+    json.dumps(packet)  # serialisable
+
+
+def test_build_packet_skips_plans_without_choice():
+    league, page, plan, notes, pace = _item()
+    plan = Plan(plan.league_id, plan.lineup, None, plan.kept, ())
+    assert (
+        build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"] == []
+    )
+
+
+def test_packet_hash_ignores_timestamps():
+    a = build_packet([_item()], at("12:00"))
+    b = build_packet([_item()], at("20:00"))
+    assert a != b  # generated_at differs
+    assert packet_hash(a["leagues"][0]) == packet_hash(b["leagues"][0])
+    assert packet_hash({**a["leagues"][0], "generated_at": "x"}) == packet_hash(
+        a["leagues"][0]
+    )
+
+    changed = dict(a["leagues"][0], open_slots=2)
+    assert packet_hash(changed) != packet_hash(a["leagues"][0])
+    assert len(packet_hash(a["leagues"][0])) == 64
+
+
+def test_build_packet_carries_slot_types_for_roto_margin():
+    league, page, plan, notes, _ = _item("R1", "roto")
+    choice = ChoicePoint(
+        kind="roto_margin",
+        league_id="R1",
+        candidates=("p3", "p4"),
+        open_slots=1,
+        slot_types=("PG", "UTIL"),
+    )
+    plan = Plan(plan.league_id, plan.lineup, choice, plan.kept, ())
+    pace = {"fraction": 0.2, "slots": {"PG": [30, 82, True]}}
+    (part,) = build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"]
+    assert part["slot_types"] == ["PG", "UTIL"]
+    assert part["pace"] == pace
+    # Overflow choice points have no slot types: the key stays out.
+    (h2h,) = _packet()["leagues"]
+    assert "slot_types" not in h2h
+
+
+def test_build_packet_carries_bbm_values_for_roto_candidates():
+    league, page, plan, notes, pace = _item("R1", "roto")
+    projected = {plan.choice.candidates[0]: 0.31234}  # rounded: hash churns less
+    (part,) = build_packet(
+        [(league, page, plan, notes, pace, projected)], at("12:00")
+    )["leagues"]
+    values = [c.get("bbm_value") for c in part["candidates"]]
+    assert values[0] == 0.31 and all(v is None for v in values[1:])
+    # Without projections the key stays out (and the packet hash is unchanged).
+    (plain,) = build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"]
+    assert all("bbm_value" not in c for c in plain["candidates"])
+
+
+def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(
+    store, tmp_path
+):
+    import threading
+
+    marker = tmp_path / "got-sigterm"
+    exe = _write_fake(
+        tmp_path,
+        "import signal\n"
+        "def on_term(*_):\n"
+        f"    open({str(marker)!r}, 'w').write('x')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        "time.sleep(60)\n",
+    )
+    adviser = _adviser(store, tmp_path, exe)
+    adviser.terminate_running()  # idle: nothing to stop, no error
+    result: list = []
+    worker = threading.Thread(
+        target=lambda: result.append(adviser.advise(_packet(), 60, TODAY))
+    )
+    started = time.monotonic()
+    worker.start()
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        if _calls(tmp_path):  # the child is up and has its handler installed
+            time.sleep(0.2)
+            adviser.terminate_running()
+            break
+        time.sleep(0.05)
+    worker.join(timeout=15)
+    assert not worker.is_alive()
+    assert time.monotonic() - started < 15
+    assert marker.exists()
+    assert result == [None]
+    adviser.terminate_running()  # idle again
