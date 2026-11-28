@@ -80,6 +80,7 @@ def _item(**kw):
         "account": "h2h",
         "moves": [],
         "late_swaps": [],
+        "not_saved": [],
         "kept_manual": [],
         "used_claude": True,
         "fallback_reason": None,
@@ -107,11 +108,26 @@ def test_write_summary(tmp_path):
     text = path.read_text()
     lines = text.splitlines()
     assert lines[0] == "# Lineups — 2026-11-26"
-    assert "2 leagues set · 1 late swaps · 2 problems" in lines
+    assert "2 leagues · 1 saved · 0 not saved · 1 late swaps · 2 problems" in lines
     assert "## League One (h2h)" in text
     assert "- Wembanyama: Util → BN" in text
     assert "Curry" in text
     assert "Shadow mode: nothing was saved." in text
     assert "Rules (fallback: timeout)" in text
     assert "Claude" in text
+    assert "### Not saved" not in text
     assert not list(out.glob("*.tmp"))
+
+
+def test_write_summary_not_saved(tmp_path):
+    items = [
+        _item(
+            not_saved=[{"name": "Gobert", "from": "BN", "to": "Util"}],
+            problems=["fetch failed: navigation blocked by guard"],
+        ),
+        _item(league_name="Quiet"),
+    ]
+    text = write_summary(items, date(2026, 11, 27), tmp_path).read_text()
+    assert "2 leagues · 0 saved · 1 not saved · 0 late swaps · 1 problems" in text
+    assert "### Not saved\n\n- Gobert: BN → Util" in text
+    assert "### Moves" not in text and "### Late swaps" not in text

@@ -696,8 +696,12 @@ class Daemon:
             out_dir = self._summaries_dir or paths.summaries_dir()
             path = write_summary(items, night, out_dir)
             moves = sum(len(i["moves"]) + len(i["late_swaps"]) for i in items)
+            unsaved = sum(len(i["not_saved"]) for i in items)
             problems = sum(len(i["problems"]) for i in items)
-            line = f"{len(items)} leagues, {moves} moves, {problems} problems"
+            line = (
+                f"{len(items)} leagues, {moves} moves, {unsaved} not saved, "
+                f"{problems} problems"
+            )
             self._log(
                 "summary", {"night": night.isoformat(), "path": str(path), "line": line}
             )
@@ -716,6 +720,7 @@ class Daemon:
             for lg in leagues
         }
         items: dict[tuple[Account, str], dict] = {}
+        kept: dict[tuple[Account, str], dict[str, str]] = {}
         for account, o, pregame in self._night_outcomes:
             if o.fdate != self._night_fdate:
                 continue  # pre-sets for later dates
@@ -727,6 +732,7 @@ class Daemon:
                     "account": account,
                     "moves": [],
                     "late_swaps": [],
+                    "not_saved": [],
                     "kept_manual": [],
                     "used_claude": False,
                     "fallback_reason": None,
@@ -734,14 +740,23 @@ class Daemon:
                     "shadow": False,
                 },
             )
-            bucket = item["late_swaps"] if pregame else item["moves"]
-            for m in o.moves:
-                move = {"name": m.name, "from": m.from_slot, "to": m.to_slot}
-                if move not in bucket:
-                    bucket.append(move)
-            kept = [f"player {pid} (benched by you)" for pid in sorted(o.kept.benched)]
-            kept += [f"player {pid} (started by you)" for pid in sorted(o.kept.started)]
-            item["kept_manual"] += [k for k in kept if k not in item["kept_manual"]]
+            # Moves count only once saved (in shadow: the would-be moves).
+            landed = o.wrote or o.shadow
+            moves = [{"name": m.name, "from": m.from_slot, "to": m.to_slot} for m in o.moves]
+            if landed:
+                bucket = item["late_swaps"] if pregame else item["moves"]
+                bucket += [m for m in moves if m not in bucket]
+            if o.tips is not None:  # the page was read: this is the latest word
+                item["not_saved"] = [] if landed else moves
+            labels = kept.setdefault((account, o.league_id), {})
+            for pid in o.kept.benched:
+                label = "benched by you"
+                if pid in o.overridden and landed:
+                    label += ", started anyway: nobody else could fill the slot"
+                labels[pid] = f"{o.names.get(pid, pid)} ({label})"
+            for pid in o.kept.started:
+                labels[pid] = f"{o.names.get(pid, pid)} (started by you)"
+            item["kept_manual"] = sorted(labels.values())
             item["used_claude"] |= o.used_claude
             item["fallback_reason"] = o.fallback_reason or item["fallback_reason"]
             item["problems"] += [p for p in o.problems if p not in item["problems"]]

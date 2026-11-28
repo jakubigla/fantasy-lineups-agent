@@ -832,6 +832,43 @@ def test_fetch_failed_after_post_that_did_not_land(store, notes, alerts, synthet
     assert {(m.yahoo_id, m.to_slot) for m in o.moves} == {("a", "PG"), ("b", "BN")}
 
 
+def test_rejected_save_is_retried_once_across_passes(store, notes, alerts, synthetic):
+    # 2026-11-27: a guard-blocked save was sent again at every pre-game check.
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"a": "BN", "b": "PG"})
+    before = synthetic.add(swap_page("BN", "PG"))
+    sent = []
+    for _ in range(3):
+        session = SynSession(
+            url(league), before, [(before, FetchFailed("h2h", "blocked by guard"))]
+        )
+        o = only(run(session, [league], store, notes, alerts), "L1")
+        sent.append(len(session.submitted))
+        assert not o.wrote
+    assert sent == [1, 1, 0]  # the first try and one retry, then no more
+    assert any("rejected twice" in p for p in o.problems)
+    assert "save_failed:L1" in alerts.keys
+    assert {(m.yahoo_id, m.to_slot) for m in o.moves} == {("a", "PG"), ("b", "BN")}
+
+    # A different lineup (the user moved a in, then he was ruled out) may still be sent.
+    scratched = synthetic.add(swap_page("PG", "BN", a_status="O"))
+    session = SynSession(url(league), scratched, [(scratched, scratched)])
+    run(session, [league], store, notes, alerts)
+    assert slots_sent(session.submitted[0]) == {"a": "BN", "b": "PG"}
+
+
+def test_ignored_save_counts_both_tries_of_one_pass(store, notes, alerts, synthetic):
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"a": "BN", "b": "PG"})
+    before = synthetic.add(swap_page("BN", "PG"))
+    session = SynSession(url(league), before, [(before, before), (before, before)])
+    run(session, [league], store, notes, alerts)
+    assert len(session.submitted) == 2  # the in-pass retry, as before
+    session = SynSession(url(league), before, [(before, before)])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == [] and not o.wrote
+
+
 def four_rows(p="BN", q="BN", x="PG", y="SG"):
     return form_page(
         [
@@ -994,6 +1031,8 @@ def test_kept_override_alerts(store, notes, alerts, synthetic):
         ("k", "PG"),
         ("s", "BN"),
     }
+    # The summary needs to know whom the plan overrode, by name.
+    assert o.kept.benched == {"k"} and o.overridden == {"k"} and o.names == {"k": "k"}
 
 
 def test_no_replacement_is_a_problem(store, notes, alerts, synthetic):

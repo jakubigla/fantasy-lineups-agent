@@ -690,8 +690,75 @@ def test_summary_written_not_notified(make):
     assert "### Late swaps" in text  # the same move seen again at the pre-game checks
     (logged,) = h.events("summary")
     assert logged["payload"]["night"] == "2026-11-25"
-    assert logged["payload"]["line"] == "3 leagues, 2 moves, 0 problems"
+    assert logged["payload"]["line"] == "3 leagues, 2 moves, 0 not saved, 0 problems"
     assert h.alerted == []  # the summary pops nothing
+
+
+def _outcome(league_id, *, moves=(), wrote=False, read=True, kept=NOTHING, **kw):
+    return LeagueOutcome(
+        league_id=league_id,
+        fdate=FD,
+        moves=list(moves),
+        kept=kept,
+        used_claude=False,
+        fallback_reason="no_choice",
+        wrote=wrote,
+        shadow=False,
+        tips=(TIP_H2H,) if read else None,
+        **kw,
+    )
+
+
+def test_summary_items_only_count_saved_moves(make):
+    h = make(dt(2026, 11, 25, 19, 50))
+    d = h.daemon
+    d._leagues = {"h2h": (FD, LEAGUES["h2h"]), "roto": (FD, LEAGUES["roto"])}
+    d._night_fdate = FD
+    gobert = Move("5197", "Gobert", "BN", "Util")
+    smith = Move("6402", "Smith", "F", "BN")
+    d._night_outcomes = [
+        # 51006: the day pass save was blocked, and so was the pre-game retry;
+        # a later pass could not read the page at all.
+        ("h2h", _outcome("51006", moves=[gobert]), False),
+        ("h2h", _outcome("51006", moves=[gobert]), True),
+        ("h2h", _outcome("51006", read=False, problems=["fetch failed"]), True),
+        # 57007: blocked at first, saved at the pre-game check.
+        ("h2h", _outcome("57007", moves=[smith]), False),
+        ("h2h", _outcome("57007", moves=[smith], wrote=True), True),
+    ]
+    items = {i["league_id"]: i for i in d._summary_items()}
+    assert items["51006"]["moves"] == [] and items["51006"]["late_swaps"] == []
+    assert items["51006"]["not_saved"] == [{"name": "Gobert", "from": "BN", "to": "Util"}]
+    assert items["57007"]["late_swaps"] == [{"name": "Smith", "from": "F", "to": "BN"}]
+    assert items["57007"]["moves"] == [] and items["57007"]["not_saved"] == []
+
+
+def test_summary_items_name_kept_choices(make):
+    h = make(dt(2026, 11, 25, 19, 50))
+    d = h.daemon
+    d._leagues = {"h2h": (FD, LEAGUES["h2h"])}
+    d._night_fdate = FD
+    kept = KeptChoices(benched=frozenset({"5197", "5747"}), started=frozenset({"10588"}))
+    names = {"5197": "Rudy Gobert", "5747": "Derrick Jones Jr.", "10588": "Mikel Brown Jr."}
+    start_gobert = Move("5197", "Rudy Gobert", "BN", "Util")
+    d._night_outcomes = [
+        # Overriding a manual bench that never got saved: he is still benched.
+        ("h2h", _outcome("51006", moves=[start_gobert], kept=kept, names=names,
+                         overridden=frozenset({"5197"})), False),
+        ("h2h", _outcome("57007", moves=[start_gobert], wrote=True, kept=kept,
+                         names=names, overridden=frozenset({"5197"})), False),
+    ]
+    items = {i["league_id"]: i for i in d._summary_items()}
+    assert items["51006"]["kept_manual"] == [
+        "Derrick Jones Jr. (benched by you)",
+        "Mikel Brown Jr. (started by you)",
+        "Rudy Gobert (benched by you)",
+    ]
+    assert items["57007"]["kept_manual"] == [
+        "Derrick Jones Jr. (benched by you)",
+        "Mikel Brown Jr. (started by you)",
+        "Rudy Gobert (benched by you, started anyway: nobody else could fill the slot)",
+    ]
 
 
 def test_summary_at_eight_when_no_tips(make):

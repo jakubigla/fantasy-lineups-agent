@@ -6,9 +6,10 @@ an unexpected error in one league is logged as ``league_error``, alerted as
 ``error:<league>``, and the pass goes on with the next league.
 """
 
+import hashlib
 import json
 import os
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
@@ -69,6 +70,9 @@ CLAUDE_FAILS = 3  # fallbacks in a row before the "claude" alert
 CLAUDE_FAILING = "Claude keeps failing; using rules-only lineups"
 _EVENT_WINDOW = timedelta(days=7)
 BBM_PREGAME_MAX_AGE = timedelta(minutes=45)  # older BBM data is reloaded before a game
+# A save Yahoo did not keep is sent once more at most (this pass or a later one).
+REJECTED = "rejected"
+MAX_REJECTED = 2
 
 GamesPlayed = dict[str, tuple[int, int]]
 T = TypeVar("T")
@@ -101,6 +105,10 @@ class LeagueOutcome:
     # the daemon plans pre-game checks from them. None: the page was not read
     # (the league failed), so earlier tips still stand; () means no games.
     tips: tuple[datetime, ...] | None = None
+    # Names of the players in ``kept``, for the summary.
+    names: Mapping[str, str] = field(default_factory=dict)
+    # Kept manual benches the plan started anyway (nobody else could fill the slot).
+    overridden: frozenset[str] = frozenset()
 
 
 def _tips(page: TeamPage) -> tuple[datetime, ...]:
@@ -316,6 +324,17 @@ def _holds(before: TeamPage, lineup: Lineup, after: TeamPage) -> bool:
         if not row.locked and row.slot != lineup[pid]:
             return False
     return True
+
+
+def _rejected_key(league_id: str, page: TeamPage, lineup: Lineup) -> str:
+    """Counter key for one lineup on one page: the slots of its editable rows.
+
+    The same lineup sent again (a later pass, same page) shares the key; a new
+    plan or a row that locked since makes a new one.
+    """
+    rows = sorted((pid, lineup[pid]) for pid in _editable(page))
+    digest = hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]
+    return f"{REJECTED}:{league_id}:{digest}"
 
 
 def _shown_date(page: TeamPage) -> str | None:
@@ -765,6 +784,7 @@ class _Pass:
             page, plan = written.page, written.plan  # submitted last
             moves = diff(page, plan.lineup)
         warnings = self._warn(t, page, plan)
+        hand = plan.kept.benched | plan.kept.started
         self._record(
             LeagueOutcome(
                 league_id=lid,
@@ -777,6 +797,12 @@ class _Pass:
                 shadow=self.shadow,
                 problems=[*warnings, *problems],
                 tips=_tips(work.page),
+                names={r.yahoo_id: r.name for r in page.rows if r.yahoo_id in hand},
+                overridden=frozenset(
+                    w.split(":", 1)[1]
+                    for w in plan.warnings
+                    if w.startswith(f"{KEPT_OVERRIDE}:")
+                ),
             )
         )
 
@@ -827,6 +853,17 @@ class _Pass:
                     f"{league.name}: {used} writes for {fdate}; not writing again.",
                 )
                 return done(False, [f"write cap reached ({used}/{cap}) for {fdate}"])
+            rejected = _rejected_key(lid, page, plan.lineup)
+            if self.store.count(rejected, fdate) >= MAX_REJECTED:
+                self._alert(
+                    f"save_failed:{lid}",
+                    "Lineup save failed",
+                    f"{league.name}: Yahoo rejected this lineup for {fdate} twice; "
+                    "not sending it again.",
+                )
+                return done(
+                    False, [f"same lineup rejected twice for {fdate}; not sent again"]
+                )
             self.store.bump(counter, fdate)
             sent = (page, plan)
             failure: FetchFailed | None = None
@@ -860,6 +897,7 @@ class _Pass:
                 )
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
                 return done(True, [])
+            self.store.bump(rejected, fdate)  # sent and not kept: a rejection
             saved = _agent_made(saved, page, plan.lineup, fresh)
             if saved is not None:
                 self._save(t, saved)
