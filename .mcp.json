@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "fantasy-lineups": {
-      "command": "uv",
-      "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "lineups", "chat-serve"]
-    }
-  }
-}

@@ -93,6 +93,33 @@ def test_unparseable_game_text_raises():
         parse_team_page(html, "51006", "9", date(2026, 11, 25), WARSAW)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Q1 5:22, 15-11 @ NYK",  # texts seen live on 2026-11-27
+        "Q2 :18.0, 39-51 @ BOS",
+        "Q3 :00.0, 78-90 @ DET",
+        "Half, 55-63 @ TOR",
+        "OT 1:12, 101-99 vs MIA",
+    ],
+)
+def test_game_in_progress_is_a_locked_row_without_tip(text):
+    html = (FIX / "team_51006.html").read_text().replace("4:00 am vs SAC", text)
+    p = parse_team_page(html, "51006", "9", date(2026, 11, 25), WARSAW)
+    started = row(p, "6057")
+    # Its select is still in the fixture: a started game locks the row anyway.
+    assert started.game is None and started.locked and started.allowed_slots == ()
+    assert started.slot == "PG"
+    assert row(p, "5294").game is not None and not row(p, "5294").locked
+
+
+@pytest.mark.parametrize("text", ["Q1 5:22 @ NYK", "Q1 5:22, 15-11", "Half, 55 @ TOR"])
+def test_malformed_in_progress_text_still_raises(text):
+    html = (FIX / "team_51006.html").read_text().replace("4:00 am vs SAC", text)
+    with pytest.raises(ParseError):
+        parse_team_page(html, "51006", "9", date(2026, 11, 25), WARSAW)
+
+
 def test_missing_table_raises():
     with pytest.raises(ParseError):
         parse_team_page("<html></html>", "1", "2", date(2026, 11, 25), WARSAW)

@@ -36,6 +36,9 @@ _MONTHS = {
 }
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _GAME_TEXT = re.compile(r"(\d{1,2}):(\d{2}) (am|pm) (vs|@) ?([A-Za-z]+)", re.IGNORECASE)
+# A game that has started: "<clock or period>, <score> vs|@ <opp>", e.g.
+# "Q1 5:22, 15-11 @ NYK" or "Half, 55-63 @ TOR".
+_GAME_STARTED = re.compile(r"[^,]+, \d+-\d+ (vs|@) ?[A-Za-z]+", re.IGNORECASE)
 
 
 class ParseError(Exception):
@@ -469,7 +472,9 @@ def _parse_row(
         raise ParseError(page, f"{name}: bad 'TEAM - POS' {_norm(team_label.text())!r}")
     # Locked = no <select> in the Edit cell (a started player). Unconfirmed live:
     # no locked row has been captured yet (docs/discovery.md, open question 2).
-    select = tr.css_first("td.edit select")
+    # A started game locks the row too: Yahoo never lets that player move.
+    game, started = _parse_game(tr, name, page, page_date, local_tz)
+    select = None if started else tr.css_first("td.edit select")
     allowed = (
         tuple(o.attributes.get("value") or "" for o in select.css("option"))
         if select
@@ -485,7 +490,7 @@ def _parse_row(
         slot=slot,
         allowed_slots=allowed,
         status=status or None,
-        game=_parse_game(tr, name, page, page_date, local_tz),
+        game=game,
         locked=select is None,
         rank_current=_rank(cells, rank_cur),
         rank_preseason=_rank(cells, rank_pre),
@@ -494,7 +499,8 @@ def _parse_row(
 
 def _parse_game(
     tr: LexborNode, name: str, page: str, page_date: date, local_tz: ZoneInfo
-) -> Game | None:
+) -> tuple[Game | None, bool]:
+    """The row's game and whether it has started (then there is no tip to read)."""
     node = _need(
         tr.css_first(".ysf-player-detail .ysf-game-status"),
         page,
@@ -502,7 +508,9 @@ def _parse_game(
     )
     text = _norm(node.text())
     if not text:
-        return None
+        return None, False
+    if _GAME_STARTED.fullmatch(text):
+        return None, True
     match = _GAME_TEXT.fullmatch(text)
     if match is None:
         raise ParseError(page, f"{name}: unparseable game text {text!r}")
@@ -510,7 +518,7 @@ def _parse_game(
     h = int(hour) % 12 + (12 if ampm.lower() == "pm" else 0)
     day = page_date + timedelta(days=1) if ampm.lower() == "am" else page_date
     tip = datetime(day.year, day.month, day.day, h, int(minute), tzinfo=local_tz)
-    return Game(tip=tip, opponent=("@" if where == "@" else "") + opp.upper())
+    return Game(tip=tip, opponent=("@" if where == "@" else "") + opp.upper()), False
 
 
 def lineup_of(page: TeamPage) -> Lineup:

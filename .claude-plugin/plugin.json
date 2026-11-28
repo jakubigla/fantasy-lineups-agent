@@ -4,5 +4,11 @@
   "description": "Talk to the fantasy-lineups agent that sets your Yahoo Fantasy NBA lineups overnight: store notes like \"rest Wemby tonight\", check status, read last night's summary, switch shadow/live. The plugin touches only local files, and the agent never adds, drops or trades players.",
   "author": { "name": "Jakub Igla" },
   "repository": "https://github.com/jakubigla/fantasy-lineups-agent",
-  "keywords": ["fantasy-basketball", "yahoo-fantasy", "nba", "lineups", "daily-lineups", "mcp"]
+  "keywords": ["fantasy-basketball", "yahoo-fantasy", "nba", "lineups", "daily-lineups", "mcp"],
+  "mcpServers": {
+    "fantasy-lineups": {
+      "command": "uv",
+      "args": ["run", "--directory", "${CLAUDE_PLUGIN_ROOT}", "lineups", "chat-serve"]
+    }
+  }
 }

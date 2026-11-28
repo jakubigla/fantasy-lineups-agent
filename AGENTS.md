@@ -12,8 +12,10 @@ talk to it:
   passes and pre-game checks, plans each lineup with pure rules, asks `claude -p` only at choice
   points, and saves lineups through a guarded headless Chrome (Playwright) on one dedicated
   profile per Yahoo account (`h2h`, `roto`).
-- **The plugin**: an MCP server (`src/lineups_agent/chat_server.py`, started by `.mcp.json`) and
-  the `skills/lineups/` skill. It reads and writes only local files (notes, mode, state,
+- **The plugin**: an MCP server (`src/lineups_agent/chat_server.py`, declared under
+  `mcpServers` in `.claude-plugin/plugin.json`) and the `skills/lineups/` skill. There is no root
+  `.mcp.json`: Claude Code would also load it as a project server here, where
+  `${CLAUDE_PLUGIN_ROOT}` is unset, and it fails. It reads and writes only local files (notes, mode, state,
   summaries) and never touches Yahoo.
 
 The product promise: the only change it ever makes on Yahoo is moving players between active

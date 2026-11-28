@@ -66,7 +66,11 @@ def _league_section(item: dict) -> list[str]:
     else:
         lines.append(f"Rules (fallback: {item.get('fallback_reason') or 'unknown'})")
     lines.append("")
-    for heading, key in (("Moves", "moves"), ("Late swaps", "late_swaps")):
+    for heading, key in (
+        ("Moves", "moves"),
+        ("Late swaps", "late_swaps"),
+        ("Not saved", "not_saved"),
+    ):
         if item.get(key):
             lines += [f"### {heading}", ""]
             lines += [f"- {m['name']}: {m['from']} → {m['to']}" for m in item[key]]
@@ -83,12 +87,22 @@ def _league_section(item: dict) -> list[str]:
 
 
 def write_summary(outcomes_by_league: list[dict], night: date, out_dir: Path) -> Path:
-    late = sum(len(i.get("late_swaps", [])) for i in outcomes_by_league)
-    problems = sum(len(i.get("problems", [])) for i in outcomes_by_league)
+    items = outcomes_by_league
+    saved = sum(
+        1
+        for i in items
+        if not i.get("shadow") and (i.get("moves") or i.get("late_swaps"))
+    )
+    unsaved = sum(1 for i in items if i.get("not_saved"))
+    late = sum(len(i.get("late_swaps", [])) for i in items)
+    problems = sum(len(i.get("problems", [])) for i in items)
     lines = [
         f"# Lineups — {night.isoformat()}",
         "",
-        f"{len(outcomes_by_league)} leagues set · {late} late swaps · {problems} problems",
+        (
+            f"{len(items)} leagues · {saved} saved · {unsaved} not saved · "
+            f"{late} late swaps · {problems} problems"
+        ),
         "",
     ]
     for item in outcomes_by_league:
