@@ -16,7 +16,7 @@
 <p align="center">
   A small daemon for your Mac that keeps your Yahoo Fantasy NBA lineups set while you sleep.<br>
   It reads your teams, starts every player who has a game, swaps out late scratches before tip-off,<br>
-  and asks Claude only for the judgment calls. <b>It only ever moves players between active slots and the bench.</b>
+  and asks Claude only for the judgment calls. <b>It only ever moves players between active slots and the bench, and swaps an out player into IL for one coming back.</b>
 </p>
 
 <p align="center">
@@ -241,7 +241,7 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 | **needs login** | The Yahoo session expired or Yahoo asked for a check. Run `uv run lineups login <account>`, log in, then quit Chrome with Cmd+Q. |
 | **browser busy** | A login window (or another session) still holds that account's browser. Quit it; the next pass retries. |
 | **ad-block / broken page** | Yahoo served a page the agent could not read, often because of an ad blocker or a changed layout. Open the account's Chrome profile, allow yahoo.com, and check the page loads. |
-| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). Only an add or drop fixes it, and that is yours to make. |
+| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). If an out player can take his IL slot, the agent swaps them; otherwise only an add or drop fixes it, and that is yours to make. |
 | **on battery** | The Mac is unplugged on a game night, so the overnight checks may not run. Plug it in. |
 | The plugin's tools do not show up | Run `/mcp` in Claude Code to see the server's error. |
 
@@ -250,11 +250,13 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 ## What it will never do
 
 > [!IMPORTANT]
-> fantasy-lineups only moves players between active slots and the bench, on your own teams. It
+> fantasy-lineups only moves players between active slots and the bench, on your own teams. The
+> one IL change it makes is a swap: an out player whom Yahoo lets go to IL takes the slot of a
+> player there who is no longer out, in the same save, so IL never gains or loses a player. It
 > will never:
 >
 > - add, drop, trade or claim players, place a waiver claim or FAB bid, or change settings;
-> - touch IL or IL+ slots, or move players into or out of them;
+> - move anyone into or out of IL or IL+ except in that one-for-one swap;
 > - move a player whose game has started, or retry a rejected save in a loop;
 > - hide that it is automated or try to get around bot detection: on a login page or captcha it
 >   stops and asks you to log in;

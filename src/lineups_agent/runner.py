@@ -31,6 +31,12 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import Config
 from lineups_agent.engine.eligibility import OUT_STATUSES
 from lineups_agent.engine.h2h import KEPT_OVERRIDE, plan_h2h
+from lineups_agent.engine.il_swaps import (
+    editable_ids,
+    find_swaps,
+    illegal_resolved,
+    swapped_view,
+)
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.engine.roto import (
     MissingRanks,
@@ -73,6 +79,7 @@ BBM_PREGAME_MAX_AGE = timedelta(minutes=45)  # older BBM data is reloaded before
 # A save Yahoo did not keep is sent once more at most (this pass or a later one).
 REJECTED = "rejected"
 MAX_REJECTED = 2
+SWAP_REJECTED = "il_swap_rejected"  # a save with an IL swap Yahoo did not keep
 
 GamesPlayed = dict[str, tuple[int, int]]
 T = TypeVar("T")
@@ -205,7 +212,12 @@ def _is_active(slot: str | None) -> bool:
 
 
 def _editable(page: TeamPage) -> list[str]:
-    return [r.yahoo_id for r in page.rows if not r.locked and r.slot not in IL_SLOTS]
+    return editable_ids(page)
+
+
+def _illegal_blocks(page: TeamPage) -> bool:
+    """Yahoo calls the roster illegal and no IL swap on the page fixes it."""
+    return page.roster_illegal and not illegal_resolved(page)
 
 
 def _answer_json(answer: AdviceAnswer) -> str:
@@ -283,7 +295,8 @@ def _baseline(
       plan leaves him there (a hand-benched player whose status flickers to O
       and back).
     - A row in IL / IL+ on Yahoo takes that slot: the user moved him there,
-      and a later move back to BN is no manual bench.
+      and a later move back to BN is no manual bench. Unless he leaves IL in
+      one of the page's swaps: then the plan's slot is the agent's.
     """
     out = dict(lineup)
     if saved is not None:
@@ -292,8 +305,9 @@ def _baseline(
         for pid, slot in saved.items():
             if pid in out and (pid in hand or out[pid] == current.get(pid) != slot):
                 out[pid] = slot
+    leaving = {s.il_id for s in find_swaps(page)}
     for r in page.rows:
-        if r.slot in IL_SLOTS:
+        if r.slot in IL_SLOTS and r.yahoo_id not in leaving:
             out[r.yahoo_id] = r.slot
     return out
 
@@ -486,7 +500,7 @@ class _Pass:
         self._alert(
             f"illegal:{league.league_id}",
             "Roster is illegal",
-            f"{league.name}: Yahoo shows an illegal roster; only an add/drop fixes it.",
+            f"{league.name}: Yahoo shows an illegal roster and no IL swap fixes it; only an add/drop does.",
         )
         return _Skip("roster is illegal on Yahoo; nothing written")
 
@@ -512,7 +526,7 @@ class _Pass:
                 },
             )
             return None
-        if page.roster_illegal:
+        if _illegal_blocks(page):
             raise self._illegal(league)
         # Shadow reads the real saved lineup (so a preview keeps the user's
         # choices) but never writes that key; see ``shadow:<league>`` below.
@@ -527,7 +541,39 @@ class _Pass:
         answer: AdviceAnswer | None,
     ) -> Plan:
         """Plan ``page``; ``kept`` comes from ``kept_choices(saved, lineup_of(page),
-        playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too)."""
+        playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too).
+
+        The planners see ``self._view(t, page)``: an out player Yahoo lets go to
+        IL already sits in the slot of the player leaving it, who starts on BN. If
+        that roster can't be planned (no room on BN), the real page is planned.
+        """
+        projected = self._projected(t, page)
+        view = self._view(t, page)
+        if view is not page:
+            try:
+                return self._plan_page(t, view, saved, answer, projected)
+            except ValueError:
+                self._log(
+                    "il_swap_skipped",
+                    {"league": t.league.league_id, "fdate": t.fdate.isoformat()},
+                )
+        return self._plan_page(t, page, saved, answer, projected)
+
+    def _view(self, t: _Target, page: TeamPage) -> TeamPage:
+        """``swapped_view(page)``, or ``page`` once a swap save was rejected for
+        this league and date: the rest of the lineup must not wait on IL."""
+        if self.store.count(f"{SWAP_REJECTED}:{t.league.league_id}", t.fdate):
+            return page
+        return swapped_view(page)
+
+    def _plan_page(
+        self,
+        t: _Target,
+        page: TeamPage,
+        saved: Lineup | None,
+        answer: AdviceAnswer | None,
+        projected: dict[str, float] | None,
+    ) -> Plan:
         priority = list(answer.start_priority) if answer else None
         bench = list(answer.bench) if answer else []
         league = t.league
@@ -555,7 +601,7 @@ class _Pass:
                 priority=priority,
                 claude_bench=bench,
                 pregame=t.pregame,
-                projected=self._projected(t, page),
+                projected=projected,
             )
         except MissingRanks as exc:
             self._alert(
@@ -628,7 +674,7 @@ class _Pass:
             [
                 (
                     w.target.league,
-                    w.page,
+                    self._view(w.target, w.page),
                     w.plan,
                     self.notes.active(fdate, w.target.league.league_id),
                     self._pace(w.target),
@@ -898,6 +944,8 @@ class _Pass:
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
                 return done(True, [])
             self.store.bump(rejected, fdate)  # sent and not kept: a rejection
+            if any(m.to_slot in IL_SLOTS for m in diff(page, plan.lineup)):
+                self.store.bump(f"{SWAP_REJECTED}:{lid}", fdate)
             saved = _agent_made(saved, page, plan.lineup, fresh)
             if saved is not None:
                 self._save(t, saved)
@@ -905,7 +953,7 @@ class _Pass:
                 return done(False, [self._fetch_failed(league, fdate, failure)])
             if attempt == 2:
                 break
-            if fresh.roster_illegal:
+            if _illegal_blocks(fresh):
                 raise self._illegal(league)
             fresh_plan = self._plan(t, fresh, saved, work.answer)
             problems = validate(fresh, fresh_plan.lineup)
