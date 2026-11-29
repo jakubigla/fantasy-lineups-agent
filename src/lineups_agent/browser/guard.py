@@ -328,6 +328,8 @@ def il_swap_problem(
     that slot. An IL player named in the save must leave IL for an ordinary slot;
     an IL or IL+ value may name only a player not in IL; and for each of IL and
     IL+, as many players move in as leave. The count in each IL slot never changes.
+    Balance and slot type only: who may go to IL (status, lock, Yahoo's options)
+    is engine/validate.py's check, done before every save.
     """
     moving_in = dict.fromkeys(SWAP_SLOT_VALUES, 0)
     leaving = dict.fromkeys(SWAP_SLOT_VALUES, 0)

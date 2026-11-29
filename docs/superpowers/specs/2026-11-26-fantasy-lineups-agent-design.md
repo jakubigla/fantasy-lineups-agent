@@ -38,7 +38,8 @@ and no roto top-100 player sits on a day he plays, without the user doing anythi
 
 ## Non-goals
 
-- Adds, drops, waiver claims, trades, IL moves, FAB bids: never. Not even as a suggestion
+- Adds, drops, waiver claims, trades, FAB bids: never. IL moves only as a one-for-one swap
+  (see `2026-11-29-il-swaps-design.md`). Not even as a suggestion
   flow. (`h2h-advisor` already gives add/drop advice; this agent only sets lineups.)
 - Leagues on platforms other than Yahoo; sports other than NBA.
 - Running anywhere other than the user's laptop (no cloud).
@@ -173,9 +174,10 @@ can play (they start, and the pre-game checks cover them).
   available, prefer the higher-ranked players (Claude call, rule fallback by rank).
 
 **Both**
-- Never touch IL / IL+ slots, never move players into or out of them.
-- If Yahoo shows the roster as illegal (for example an IL player who is healthy again), lineup
-  edits may be blocked: alert the user, since only an add/drop fixes it.
+- IL / IL+ change only as a one-for-one swap: an out player Yahoo lets go to IL takes the slot
+  of a player there who is no longer out, in the same save (`2026-11-29-il-swaps-design.md`).
+- If Yahoo shows the roster as illegal (for example an IL player who is healthy again) and no
+  swap fixes it, lineup edits may be blocked: alert the user, since only an add/drop fixes it.
 - Notes override rules: `bench` (player, league or all, until), `start` (force start when he
   can play), and free-text guidance passed to Claude. A note's default expiry is the end of
   the current day for "tonight"-type instructions, otherwise 2 weeks (Claude sets `until`

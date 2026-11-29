@@ -19,7 +19,8 @@ talk to it:
   summaries) and never touches Yahoo.
 
 The product promise: the only change it ever makes on Yahoo is moving players between active
-slots and the bench, on the user's own teams. Treat any change that could weaken that promise as
+slots and the bench, on the user's own teams, plus one-for-one IL swaps (an out player into IL for
+a player leaving it). Treat any change that could weaken that promise as
 a security change.
 
 ## Commands
@@ -71,7 +72,10 @@ uv run lineups discover <account>              # save sanitized pages for parser
 - **Validate before every write.** A save goes through `engine/validate.py` against the page just
   read and is re-read afterwards. Never post a lineup that skipped either step, and never retry a
   rejected save more than once.
-- **Never touch IL slots** and never move a locked player. Keep the tests that pin this.
+- **IL only as a balanced swap** (`engine/il_swaps.py`): an out player into IL / IL+ for each
+  player leaving that slot, in the same save, checked by validate, the session and the guard
+  (`il_swap_problem`). Never a net change to IL, and never move a locked player. Keep the tests
+  that pin this.
 - **No live data in the repo.** Every fixture goes through `scripts/sanitize_fixture.py`. No real
   league ids, team or manager names, emails, cookies or crumbs.
 - **Parsers are pure.** HTML in, models out, no network. A layout change becomes an alert ("could

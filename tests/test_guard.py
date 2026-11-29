@@ -275,6 +275,12 @@ def test_two_balanced_swaps_allowed():
     ("6057=IL&5660=DROP", {"5660": "IL"}),           # leaver's value not a slot
     ("6057=il&5660=BN", {"5660": "IL"}),             # case matters
     ("6057=IL&5660=BN&5661=BN", {"5660": "IL", "5661": "IL"}),  # two out, one in
+    ("6057=IL+&5660=BN", {"5660": "IL+"}),           # raw + decodes to a space
+    ("6057=IL%252B&5660=BN", {"5660": "IL+"}),       # double-encoded
+    ("6057=%20IL&5660=BN", {"5660": "IL"}),          # whitespace
+    ("6057=Il%2B&5660=BN", {"5660": "IL+"}),         # case
+    ("6057=IL&5660=BN&0_IL=IL", {"5660": "IL"}),     # IL placeholder
+    ("6057=IL&5660=BN&5660=BN", {"5660": "IL"}),     # duplicate leaver
 ])
 def test_unbalanced_il_swaps_denied(body, il_players):
     assert not decide(post(SWAP, D + body), R, OWN, il_players=il_players).allowed

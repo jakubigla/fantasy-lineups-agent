@@ -499,7 +499,7 @@ class _Pass:
         self._alert(
             f"illegal:{league.league_id}",
             "Roster is illegal",
-            f"{league.name}: Yahoo shows an illegal roster; only an add/drop fixes it.",
+            f"{league.name}: Yahoo shows an illegal roster and no IL swap fixes it; only an add/drop does.",
         )
         return _Skip("roster is illegal on Yahoo; nothing written")
 
