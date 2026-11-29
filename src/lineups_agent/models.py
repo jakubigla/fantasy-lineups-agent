@@ -14,6 +14,7 @@ __all__ = [
     "ChoicePoint",
     "FormSnapshot",
     "Game",
+    "ILSwap",
     "KeptChoices",
     "LeagueInfo",
     "Lineup",
@@ -91,6 +92,15 @@ class Move:
     name: str
     from_slot: str
     to_slot: str
+
+
+@dataclass(frozen=True)
+class ILSwap:
+    """An out player takes ``slot`` (IL or IL+) from the player leaving it."""
+
+    out_id: str
+    il_id: str
+    slot: str
 
 
 @dataclass(frozen=True)
