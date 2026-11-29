@@ -1320,3 +1320,96 @@ def test_unexpected_bbm_error_plans_by_rank(store, notes, alerts, captured):
     assert o.moves and not o.problems  # league still planned (by rank)
     assert set(captured) == {None}
     assert alerts.keys == ["bbm:roto"]
+
+
+# --- IL swaps: an out starter goes to IL for a healthy player leaving it ----------
+
+IL_COUNTS = {"PG": 1, "Util": 1, "BN": 2, "IL": 1}
+
+
+def cade_allen_page(cade="Util", allen="IL", x="PG", extra=(), counts=IL_COUNTS, **kw):
+    """cade is out, allen is healthy, x plays; IL eligibility as Yahoo offers it."""
+    rows = [
+        make_row("cade", ("PG", "Util", "BN", "IL"), slot=cade, status="O", rank=10),
+        make_row("x", ("PG", "Util", "BN"), slot=x, tip="20:00", rank=20),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot=allen, tip="20:00", rank=5),
+        *extra,
+    ]
+    return form_page(rows, counts, **kw)
+
+
+def digit_fields(session) -> dict[str, str]:
+    ((_, fields),) = session.submitted
+    return {n: v for n, v in fields if n != "date"}  # form_page's only hidden field
+
+
+def test_il_swap_written_and_verified(store, notes, alerts, synthetic):
+    league = syn_league()
+    before = synthetic.add(cade_allen_page())
+    after = synthetic.add(cade_allen_page(cade="IL", allen="Util"))
+    session = FakeSession({url(league): [before, after]})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "allen": "Util"}
+    assert o.wrote and o.problems == []
+    assert "unfilled:L1" not in alerts.keys
+    assert store.saved_lineup("L1", FDATE) == {"cade": "IL", "x": "PG", "allen": "Util"}
+    assert {(m.name, m.from_slot, m.to_slot) for m in o.moves} == {
+        ("cade", "Util", "IL"), ("allen", "IL", "Util")
+    }
+
+
+def test_il_swap_shadow_logs_moves_only(store, notes, alerts, synthetic):
+    league = syn_league()
+    session = FakeSession({url(league): synthetic.add(cade_allen_page())})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "L1")
+    assert session.submitted == []
+    assert {(m.name, m.to_slot) for m in o.moves} == {("cade", "IL"), ("allen", "Util")}
+
+
+def test_illegal_roster_resolved_by_swap_is_saved(store, notes, alerts, synthetic):
+    league = syn_league()
+    before = synthetic.add(cade_allen_page(roster_illegal=True))
+    after = synthetic.add(cade_allen_page(cade="IL", allen="Util"))
+    session = FakeSession({url(league): [before, after]})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and o.wrote
+    assert "illegal:L1" not in alerts.keys
+
+
+def test_illegal_roster_not_resolved_still_skipped(store, notes, alerts, synthetic):
+    league = syn_league()
+    ben = make_row("ben", ("PG", "BN", "IL"), slot="IL", tip="20:00", rank=30)
+    page = cade_allen_page(extra=[ben], counts=IL_COUNTS | {"IL": 2}, roster_illegal=True)
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == []
+    assert "illegal:L1" in alerts.keys and not o.wrote
+
+
+def test_two_out_one_il_swaps_one(store, notes, alerts, synthetic):
+    league = syn_league()
+    dee = make_row("dee", ("PG", "Util", "BN", "IL"), slot="BN", status="O", rank=15)
+    before = synthetic.add(cade_allen_page(extra=[dee], counts=IL_COUNTS | {"BN": 3}))
+    session = FakeSession({url(league): before}, respond="ignore")
+    run(session, [league], store, notes, alerts)
+    sent = [{n: v for n, v in f if n != "date"} for _, f in session.submitted]
+    assert sent and all(s["cade"] == "IL" and s["dee"] != "IL" for s in sent)
+
+
+def test_swap_landed_on_reread_counts_as_saved(store, notes, alerts, synthetic):
+    league = syn_league()
+    before = synthetic.add(cade_allen_page())
+    after = synthetic.add(cade_allen_page(cade="IL", allen="Util"))
+    # Yahoo's response shows the old page; the re-read shows the swap landed.
+    session = FakeSession({url(league): [before, before, after]}, respond="ignore")
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and o.wrote
+
+
+def test_swap_done_by_hand_not_resent(store, notes, alerts, synthetic):
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"cade": "Util", "x": "PG", "allen": "IL"})
+    done = synthetic.add(cade_allen_page(cade="IL", allen="Util"))
+    session = FakeSession({url(league): done})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == [] and o.moves == []

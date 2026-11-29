@@ -31,6 +31,12 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import Config
 from lineups_agent.engine.eligibility import OUT_STATUSES
 from lineups_agent.engine.h2h import KEPT_OVERRIDE, plan_h2h
+from lineups_agent.engine.il_swaps import (
+    editable_ids,
+    find_swaps,
+    illegal_resolved,
+    swapped_view,
+)
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.engine.roto import (
     MissingRanks,
@@ -205,7 +211,12 @@ def _is_active(slot: str | None) -> bool:
 
 
 def _editable(page: TeamPage) -> list[str]:
-    return [r.yahoo_id for r in page.rows if not r.locked and r.slot not in IL_SLOTS]
+    return editable_ids(page)
+
+
+def _illegal_blocks(page: TeamPage) -> bool:
+    """Yahoo calls the roster illegal and no IL swap on the page fixes it."""
+    return page.roster_illegal and not illegal_resolved(page)
 
 
 def _answer_json(answer: AdviceAnswer) -> str:
@@ -283,7 +294,8 @@ def _baseline(
       plan leaves him there (a hand-benched player whose status flickers to O
       and back).
     - A row in IL / IL+ on Yahoo takes that slot: the user moved him there,
-      and a later move back to BN is no manual bench.
+      and a later move back to BN is no manual bench. Unless he leaves IL in
+      one of the page's swaps: then the plan's slot is the agent's.
     """
     out = dict(lineup)
     if saved is not None:
@@ -292,8 +304,9 @@ def _baseline(
         for pid, slot in saved.items():
             if pid in out and (pid in hand or out[pid] == current.get(pid) != slot):
                 out[pid] = slot
+    leaving = {s.il_id for s in find_swaps(page)}
     for r in page.rows:
-        if r.slot in IL_SLOTS:
+        if r.slot in IL_SLOTS and r.yahoo_id not in leaving:
             out[r.yahoo_id] = r.slot
     return out
 
@@ -512,7 +525,7 @@ class _Pass:
                 },
             )
             return None
-        if page.roster_illegal:
+        if _illegal_blocks(page):
             raise self._illegal(league)
         # Shadow reads the real saved lineup (so a preview keeps the user's
         # choices) but never writes that key; see ``shadow:<league>`` below.
@@ -527,7 +540,13 @@ class _Pass:
         answer: AdviceAnswer | None,
     ) -> Plan:
         """Plan ``page``; ``kept`` comes from ``kept_choices(saved, lineup_of(page),
-        playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too)."""
+        playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too).
+
+        The planners see ``swapped_view(page)``: an out player Yahoo lets go to IL
+        already sits in the slot of the player leaving it, who starts on BN.
+        """
+        projected = self._projected(t, page)
+        page = swapped_view(page)
         priority = list(answer.start_priority) if answer else None
         bench = list(answer.bench) if answer else []
         league = t.league
@@ -555,7 +574,7 @@ class _Pass:
                 priority=priority,
                 claude_bench=bench,
                 pregame=t.pregame,
-                projected=self._projected(t, page),
+                projected=projected,
             )
         except MissingRanks as exc:
             self._alert(
@@ -628,7 +647,7 @@ class _Pass:
             [
                 (
                     w.target.league,
-                    w.page,
+                    swapped_view(w.page),
                     w.plan,
                     self.notes.active(fdate, w.target.league.league_id),
                     self._pace(w.target),
@@ -905,7 +924,7 @@ class _Pass:
                 return done(False, [self._fetch_failed(league, fdate, failure)])
             if attempt == 2:
                 break
-            if fresh.roster_illegal:
+            if _illegal_blocks(fresh):
                 raise self._illegal(league)
             fresh_plan = self._plan(t, fresh, saved, work.answer)
             problems = validate(fresh, fresh_plan.lineup)
