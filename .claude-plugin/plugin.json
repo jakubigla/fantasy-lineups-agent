@@ -1,6 +1,6 @@
 {
   "name": "fantasy-lineups",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Talk to the fantasy-lineups agent that sets your Yahoo Fantasy NBA lineups overnight: store notes like \"rest Wemby tonight\", check status, read last night's summary, switch shadow/live. The plugin touches only local files, and the agent never adds, drops or trades players.",
   "author": { "name": "Jakub Igla" },
   "repository": "https://github.com/jakubigla/fantasy-lineups-agent",
