@@ -81,10 +81,10 @@ def editable_ids(page: TeamPage) -> list[str]:
 
 
 def illegal_resolved(page: TeamPage) -> bool:
-    """Every IL row not out (the usual reason Yahoo calls a roster illegal)
-    leaves in a swap."""
+    """At least one swap, and every IL row not out (the usual reason Yahoo calls
+    a roster illegal) leaves in one. No swap means the cause is something else."""
     leaving = {s.il_id for s in find_swaps(page)}
-    return all(
+    return bool(leaving) and all(
         r.yahoo_id in leaving
         for r in page.rows
         if r.slot in IL_SLOTS and r.status not in OUT_STATUSES

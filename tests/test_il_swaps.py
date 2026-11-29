@@ -115,4 +115,5 @@ def test_illegal_resolved():
     assert not illegal_resolved(page(cade(), allen(), healthy))
     assert not illegal_resolved(page(cade(), allen(locked=True)))
     still_out = allen(status="O")
-    assert illegal_resolved(page(other(), still_out))
+    assert not illegal_resolved(page(other(), still_out))  # no swap: another cause
+    assert not illegal_resolved(page(other()))

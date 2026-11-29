@@ -3,8 +3,10 @@ from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from helpers import make_page, make_row
+
 from lineups_agent.engine.validate import diff, form_fields, validate
-from lineups_agent.models import Move, TeamPage
+from lineups_agent.models import FormSnapshot, Move, TeamPage
 from lineups_agent.yahoo.parsers import lineup_of, parse_team_page
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -119,3 +121,68 @@ def test_diff_lists_moves():
         Move("6018", p.rows[11].name, "BN", "Util"),
     ]
     assert diff(p, lineup_of(p)) == []
+
+
+# --- IL swaps ---------------------------------------------------------------------
+
+SWAP_COUNTS = {"PG": 1, "Util": 1, "BN": 2, "IL": 1}
+
+
+def swap_page(cade_status="O", extra=(), counts=SWAP_COUNTS, **kw) -> TeamPage:
+    rows = [
+        make_row("cade", ("PG", "Util", "BN", "IL"), slot="Util", status=cade_status,
+                 tip="20:00", rank=10),
+        make_row("x", ("PG", "Util", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot="IL", tip="20:00", rank=5),
+        *extra,
+    ]
+    page = make_page(rows, counts, **kw)
+    return replace(page, form=FormSnapshot("/nba/L1/1/editroster", (("date", "2026-11-26"),)))
+
+
+def swapped(page: TeamPage, **moves) -> dict[str, str]:
+    return lineup_of(page) | moves
+
+
+def test_swap_accepted():
+    p = swap_page()
+    assert validate(p, swapped(p, cade="IL", allen="BN")) == []
+    assert validate(p, swapped(p, cade="IL", allen="Util")) == []
+
+
+def test_swap_partly_applied_rejected():
+    p = swap_page()
+    assert any("cade" in s for s in validate(p, swapped(p, cade="IL")))
+    assert any("cade" in s for s in validate(p, swapped(p, allen="BN")))
+    assert any("cade" in s for s in validate(p, lineup_of(p)))  # swap left out
+
+
+def test_swap_leaver_slot_must_be_allowed():
+    p = swap_page()
+    assert any("allen" in s for s in validate(p, swapped(p, cade="IL", allen="C")))
+
+
+def test_il_move_outside_swap_rejected():
+    p = swap_page(cade_status="Q")
+    problems = validate(p, swapped(p, cade="IL", allen="BN"))
+    assert any("cade" in s for s in problems)
+    assert any("allen" in s for s in problems)
+
+
+def test_illegal_roster_resolved_by_swap():
+    p = swap_page(roster_illegal=True)
+    assert validate(p, swapped(p, cade="IL", allen="BN")) == []
+    ben = make_row("ben", ("PG", "BN", "IL"), slot="IL", tip="20:00", rank=30)
+    p2 = swap_page(extra=[ben], counts=SWAP_COUNTS | {"IL": 2}, roster_illegal=True)
+    assert "roster is illegal on Yahoo" in validate(p2, swapped(p2, cade="IL", allen="BN"))
+
+
+def test_form_fields_include_swap_rows():
+    p = swap_page()
+    fields = form_fields(p, swapped(p, cade="IL", allen="BN"))
+    assert fields == [("date", "2026-11-26"), ("cade", "IL"), ("x", "PG"), ("allen", "BN")]
+
+
+def test_form_fields_leave_unpaired_il_rows_out():
+    p = swap_page(cade_status=None)
+    assert [n for n, _ in form_fields(p, lineup_of(p))] == ["date", "cade", "x"]
