@@ -79,6 +79,7 @@ BBM_PREGAME_MAX_AGE = timedelta(minutes=45)  # older BBM data is reloaded before
 # A save Yahoo did not keep is sent once more at most (this pass or a later one).
 REJECTED = "rejected"
 MAX_REJECTED = 2
+SWAP_REJECTED = "il_swap_rejected"  # a save with an IL swap Yahoo did not keep
 
 GamesPlayed = dict[str, tuple[int, int]]
 T = TypeVar("T")
@@ -542,11 +543,37 @@ class _Pass:
         """Plan ``page``; ``kept`` comes from ``kept_choices(saved, lineup_of(page),
         playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too).
 
-        The planners see ``swapped_view(page)``: an out player Yahoo lets go to IL
-        already sits in the slot of the player leaving it, who starts on BN.
+        The planners see ``self._view(t, page)``: an out player Yahoo lets go to
+        IL already sits in the slot of the player leaving it, who starts on BN. If
+        that roster can't be planned (no room on BN), the real page is planned.
         """
         projected = self._projected(t, page)
-        page = swapped_view(page)
+        view = self._view(t, page)
+        if view is not page:
+            try:
+                return self._plan_page(t, view, saved, answer, projected)
+            except ValueError:
+                self._log(
+                    "il_swap_skipped",
+                    {"league": t.league.league_id, "fdate": t.fdate.isoformat()},
+                )
+        return self._plan_page(t, page, saved, answer, projected)
+
+    def _view(self, t: _Target, page: TeamPage) -> TeamPage:
+        """``swapped_view(page)``, or ``page`` once a swap save was rejected for
+        this league and date: the rest of the lineup must not wait on IL."""
+        if self.store.count(f"{SWAP_REJECTED}:{t.league.league_id}", t.fdate):
+            return page
+        return swapped_view(page)
+
+    def _plan_page(
+        self,
+        t: _Target,
+        page: TeamPage,
+        saved: Lineup | None,
+        answer: AdviceAnswer | None,
+        projected: dict[str, float] | None,
+    ) -> Plan:
         priority = list(answer.start_priority) if answer else None
         bench = list(answer.bench) if answer else []
         league = t.league
@@ -647,7 +674,7 @@ class _Pass:
             [
                 (
                     w.target.league,
-                    swapped_view(w.page),
+                    self._view(w.target, w.page),
                     w.plan,
                     self.notes.active(fdate, w.target.league.league_id),
                     self._pace(w.target),
@@ -917,6 +944,8 @@ class _Pass:
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
                 return done(True, [])
             self.store.bump(rejected, fdate)  # sent and not kept: a rejection
+            if any(m.to_slot in IL_SLOTS for m in diff(page, plan.lineup)):
+                self.store.bump(f"{SWAP_REJECTED}:{lid}", fdate)
             saved = _agent_made(saved, page, plan.lineup, fresh)
             if saved is not None:
                 self._save(t, saved)

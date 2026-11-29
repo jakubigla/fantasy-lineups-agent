@@ -1413,3 +1413,34 @@ def test_swap_done_by_hand_not_resent(store, notes, alerts, synthetic):
     session = FakeSession({url(league): done})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert session.submitted == [] and o.moves == []
+
+
+def test_swap_that_cannot_fit_is_left_out(store, notes, alerts, synthetic):
+    # Full bench, and allen can't play C: the swapped roster can't exist.
+    league = syn_league()
+    rows = [
+        make_row("cout", ("C", "Util", "BN", "IL"), slot="C", status="O", rank=10),
+        make_row("pg", ("PG", "Util"), slot="PG", tip="20:00", rank=20),
+        make_row("ut", ("PG", "Util"), slot="Util", tip="20:00", rank=30),
+        make_row("bn1", ("PG", "BN"), slot="BN", rank=40),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot="IL", tip="20:00", rank=5),
+    ]
+    page = form_page(rows, {"PG": 1, "C": 1, "Util": 1, "BN": 1, "IL": 1})
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert "error:L1" not in alerts.keys
+    assert "no replacement for cout" in o.problems
+    assert all(v not in IL_SLOTS for _, f in session.submitted for _, v in f)
+
+
+def test_rejected_swap_retried_without_it(store, notes, alerts, synthetic):
+    league = syn_league()
+    b = make_row("b", ("Util", "BN"), slot="BN", tip="20:00", rank=30)  # can take Util
+    page = synthetic.add(cade_allen_page(extra=[b]))
+    session = FakeSession({url(league): page}, respond="ignore")
+    run(session, [league], store, notes, alerts)
+    first, second = ({n: v for n, v in f if n != "date"} for _, f in session.submitted)
+    assert first["cade"] == "IL"
+    assert "allen" not in second and second["cade"] != "IL"
+    run(session, [league], store, notes, alerts)  # a later pass: still no swap
+    assert all(dict(f).get("cade") != "IL" for _, f in session.submitted[2:])

@@ -154,7 +154,13 @@ def test_swap_partly_applied_rejected():
     p = swap_page()
     assert any("cade" in s for s in validate(p, swapped(p, cade="IL")))
     assert any("cade" in s for s in validate(p, swapped(p, allen="BN")))
-    assert any("cade" in s for s in validate(p, lineup_of(p)))  # swap left out
+
+
+def test_swap_left_out_entirely_accepted():
+    p = swap_page()
+    assert validate(p, lineup_of(p)) == []  # the planner may fall back to no swap
+    illegal = swap_page(roster_illegal=True)
+    assert "roster is illegal on Yahoo" in validate(illegal, lineup_of(illegal))
 
 
 def test_swap_leaver_slot_must_be_allowed():
@@ -181,6 +187,11 @@ def test_form_fields_include_swap_rows():
     p = swap_page()
     fields = form_fields(p, swapped(p, cade="IL", allen="BN"))
     assert fields == [("date", "2026-11-26"), ("cade", "IL"), ("x", "PG"), ("allen", "BN")]
+
+
+def test_form_fields_leave_out_a_swap_left_out():
+    p = swap_page()
+    assert [n for n, _ in form_fields(p, lineup_of(p))] == ["date", "cade", "x"]
 
 
 def test_form_fields_leave_unpaired_il_rows_out():
