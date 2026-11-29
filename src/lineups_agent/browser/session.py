@@ -53,6 +53,7 @@ from lineups_agent.browser.guard import (
     GuardRules,
     RequestInfo,
     decide,
+    il_swap_problem,
     is_alarming,
     normalize_host,
 )
@@ -218,8 +219,9 @@ class MissingRoster(ValueError):
     """The page has no ``table#statTable0`` or no ``form#roster-edit-form``."""
 
 
-def il_player_ids(html: str, *, strict: bool = False) -> frozenset[str]:
-    """Yahoo ids of the players in IL / IL+ slots of the roster table.
+def il_player_slots(html: str, *, strict: bool = False) -> dict[str, str]:
+    """Yahoo ids of the players in IL / IL+ slots of the roster table, each
+    mapped to that slot (``IL`` or ``IL+``).
 
     The id is the name of the row's editable control (``<select name="<id>">``).
     With ``strict`` (a page about to be saved) a missing roster table or lineup
@@ -230,16 +232,17 @@ def il_player_ids(html: str, *, strict: bool = False) -> frozenset[str]:
         for selector in ("table#statTable0", LINEUP_FORM):
             if tree.css_first(selector) is None:
                 raise MissingRoster(f"page has no {selector}")
-    ids: set[str] = set()
+    slots: dict[str, str] = {}
     for tr in tree.css("table#statTable0 tr"):
         label = tr.css_first("td.pos span.pos-label[data-pos]")
-        if label is None or label.attributes.get("data-pos") not in IL_SLOTS:
+        slot = label.attributes.get("data-pos") if label is not None else None
+        if slot not in IL_SLOTS:
             continue
         for control in tr.css("[name]"):
             name = control.attributes.get("name") or ""
             if DIGITS.fullmatch(name):
-                ids.add(name)
-    return frozenset(ids)
+                slots[name] = slot
+    return slots
 
 
 def is_login_url(url: str, rules: GuardRules) -> bool:
@@ -341,7 +344,7 @@ class BrowserSession:
         # A main-frame navigation of the current load went to a login page.
         self._saw_login_navigation = False
         # IL / IL+ ids of the page currently loaded: any POST carrying one is denied.
-        self._il_players: frozenset[str] = frozenset()
+        self._il_players: dict[str, str] = {}
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -557,7 +560,7 @@ class BrowserSession:
             # Meta refresh / script navigation: not paced, not checked.
             raise FetchFailed(self._account, "unexpected navigation")
         html = self._page.content()
-        self._il_players = il_player_ids(html)
+        self._il_players = il_player_slots(html)
         reason = detect_auth_problem(final_url, html, self._rules)
         if reason is not None:
             raise NeedsLogin(self._account, reason)
@@ -580,10 +583,12 @@ class BrowserSession:
 
         Selects are set without firing events. Every non-select pair in ``fields``
         must equal the form's hidden fields exactly (a stale date or crumb means the
-        page changed under us). IL / IL+ players are never part of the save: a field
-        naming one raises ValueError, and their own controls are disabled so the
-        browser leaves them out of the POST; the guard also denies any POST carrying
-        their ids. A page without the roster table or the lineup form fails closed.
+        page changed under us). IL / IL+ players are part of the save only as
+        balanced swaps (``il_swap_problem``: an out player in for each one leaving
+        that slot); any other IL field raises ValueError. The controls of IL players
+        not in ``fields`` are disabled so the browser leaves them out of the POST,
+        and the guard checks the POST against the IL slots just read. A page without
+        the roster table or the lineup form fails closed.
         Selects are looked up inside the form only, and just before ``form.submit()``
         the form's serialized data must equal ``fields`` exactly (every select
         requested, nothing more), or nothing is sent. The POST is an ordinary
@@ -591,12 +596,16 @@ class BrowserSession:
         """
         loaded = self.fetch(page_url)
         try:
-            il_players = il_player_ids(loaded.html, strict=True)
+            il_players = il_player_slots(loaded.html, strict=True)
         except MissingRoster as exc:
             raise FetchFailed(self._account, str(exc)) from exc
-        il_fields = sorted({name for name, _ in fields} & il_players)
-        if il_fields:
-            raise ValueError(f"lineup fields name IL / IL+ players: {il_fields}")
+        problem = il_swap_problem(
+            ((n, v) for n, v in fields if DIGITS.fullmatch(n)), il_players
+        )
+        if problem is not None:
+            raise ValueError(f"lineup fields: {problem}")
+        named = {name for name, _ in fields}
+        frozen = sorted(set(il_players) - named)  # IL players not in a swap
         controls = self._page.evaluate(FORM_CONTROLS_JS, LINEUP_FORM)
         if controls is None:
             raise FetchFailed(self._account, "no lineup form on the page")
@@ -604,13 +613,13 @@ class BrowserSession:
         page_hidden = sorted(
             (name, value)
             for name, tag, kind, value in controls
-            if tag == "input" and kind == "hidden" and name not in il_players
+            if tag == "input" and kind == "hidden" and name not in frozen
         )
         given_hidden = sorted((n, v) for n, v in fields if n not in selects)
         if page_hidden != given_hidden:
             raise FetchFailed(self._account, "lineup form hidden fields differ")
         try:
-            self._page.evaluate(DISABLE_FIELDS_JS, [LINEUP_FORM, sorted(il_players)])
+            self._page.evaluate(DISABLE_FIELDS_JS, [LINEUP_FORM, frozen])
             for name, value in fields:
                 if name in selects:
                     self._page.evaluate(SET_FIELD_JS, [LINEUP_FORM, name, value])

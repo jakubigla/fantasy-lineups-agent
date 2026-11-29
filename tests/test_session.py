@@ -34,7 +34,7 @@ from lineups_agent.browser.session import (
     ProfileLock,
     detect_auth_problem,
     disable_session_restore,
-    il_player_ids,
+    il_player_slots,
 )
 from lineups_agent.config import Limits
 
@@ -87,7 +87,7 @@ TEAM_HTML = team_page(
 )
 FULL_FIELDS = [*HIDDEN_FIELDS, ("6057", "Util"), ("5294", "C")]
 TEAM_IL_HTML = team_page(
-    row("PG", "6057", ("PG", "Util", "BN")),
+    row("PG", "6057", ("PG", "Util", "BN", "IL")),
     row("IL", "5660", ("IL", "BN")),
     row("IL+", "6018", ("IL+", "BN")),
 )
@@ -96,27 +96,27 @@ TEAM_IL_HTML = team_page(
 # -- pure helpers --------------------------------------------------------------
 
 
-def test_il_player_ids_reads_il_and_il_plus_rows():
-    assert il_player_ids(TEAM_IL_HTML) == frozenset({"5660", "6018"})
+def test_il_player_slots_reads_il_and_il_plus_rows():
+    assert il_player_slots(TEAM_IL_HTML) == {"5660": "IL", "6018": "IL+"}
 
 
-def test_il_player_ids_ignores_other_tables_and_slots():
+def test_il_player_slots_ignores_other_tables_and_slots():
     other = (
         '<table id="statTable1"><tr><td class="pos"><span class="pos-label" '
         'data-pos="IL">IL</span></td><td><select name="999"></select></td></tr></table>'
     )
-    assert il_player_ids(TEAM_HTML + other) == frozenset()
-    assert il_player_ids("<html>no table</html>") == frozenset()
+    assert il_player_slots(TEAM_HTML + other) == {}
+    assert il_player_slots("<html>no table</html>") == {}
 
 
-def test_il_player_ids_strict_requires_table_and_form():
-    assert il_player_ids(TEAM_IL_HTML, strict=True) == frozenset({"5660", "6018"})
+def test_il_player_slots_strict_requires_table_and_form():
+    assert il_player_slots(TEAM_IL_HTML, strict=True) == {"5660": "IL", "6018": "IL+"}
     no_table = TEAM_HTML.replace('id="statTable0"', 'id="other"')
     no_form = TEAM_HTML.replace('id="roster-edit-form"', 'id="other-form"')
     for page in (no_table, no_form, "<html></html>"):
-        assert il_player_ids(page) == frozenset()
+        assert il_player_slots(page) == {}
         with pytest.raises(MissingRoster):
-            il_player_ids(page, strict=True)
+            il_player_slots(page, strict=True)
 
 
 def test_profile_lock_second_holder_busy(tmp_path):
@@ -458,7 +458,7 @@ def test_submit_lineup_rejects_changed_hidden_fields(home, proxy):
 def test_submit_lineup_refuses_il_player_field(home, proxy):
     stub = Stub({TEAM_URL: html(TEAM_IL_HTML)})
     fields = [*HIDDEN_FIELDS, ("5660", "BN")]
-    with open_session(stub, proxy) as session, pytest.raises(ValueError, match="5660"):
+    with open_session(stub, proxy) as session, pytest.raises(ValueError, match="IL"):
         session.submit_lineup(TEAM_URL, fields)
     assert stub.posts == []
 
@@ -472,6 +472,26 @@ def test_submit_lineup_leaves_il_players_out_of_the_post(home, proxy):
     form = parse_qs(body)
     assert form["6057"] == ["Util"]
     assert "5660" not in form and "6018" not in form
+
+
+@pytest.mark.browser
+def test_submit_lineup_sends_balanced_il_swap(home, proxy):
+    stub = Stub({TEAM_URL: html(TEAM_IL_HTML), ("POST", SAVE_URL): html("ok")})
+    with open_session(stub, proxy) as session:
+        session.submit_lineup(TEAM_URL, [*HIDDEN_FIELDS, ("6057", "IL"), ("5660", "BN")])
+    [(_, body, _)] = stub.posts
+    form = parse_qs(body)
+    assert form["6057"] == ["IL"] and form["5660"] == ["BN"]
+    assert "6018" not in form  # the IL+ player not in the swap stays out
+
+
+@pytest.mark.browser
+def test_submit_lineup_refuses_unbalanced_il_swap(home, proxy):
+    stub = Stub({TEAM_URL: html(TEAM_IL_HTML)})
+    fields = [*HIDDEN_FIELDS, ("6057", "IL"), ("6018", "BN")]  # IL in, IL+ out
+    with open_session(stub, proxy) as session, pytest.raises(ValueError, match="IL"):
+        session.submit_lineup(TEAM_URL, fields)
+    assert stub.posts == []
 
 
 @pytest.mark.browser
@@ -491,7 +511,7 @@ def test_il_player_post_blocked(home, proxy):
         )
         pump_until(session, lambda: blocks)
     assert stub.posts == []
-    assert blocks == [("POST", SAVE_URL, "IL player in body (5660)")]
+    assert blocks == [("POST", SAVE_URL, "IL swap unbalanced for IL: 0 in, 1 out")]
 
 
 @pytest.mark.browser
