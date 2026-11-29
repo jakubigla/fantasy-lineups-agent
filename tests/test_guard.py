@@ -97,7 +97,7 @@ GOOD = "date=2026-11-26&crumb=X&6057=BN"
 
 def test_il_player_field_denied():
     assert decide(post("/nba/51006/9/editroster", GOOD), R, OWN).allowed
-    v = decide(post("/nba/51006/9/editroster", GOOD), R, OWN, il_players=frozenset({"6057"}))
+    v = decide(post("/nba/51006/9/editroster", GOOD), R, OWN, il_players={"6057": "IL"})
     assert not v.allowed
 
 
@@ -153,7 +153,7 @@ def test_plain_http_denied():
 
 def test_leading_zero_player_field_denied():
     body = "date=2026-11-26&crumb=X&06057=BN"
-    v = decide(post("/nba/51006/9/editroster", body), R, OWN, il_players=frozenset({"6057"}))
+    v = decide(post("/nba/51006/9/editroster", body), R, OWN, il_players={"6057": "IL"})
     assert not v.allowed
     assert not decide(post("/nba/51006/9/editroster", body), R, OWN).allowed
 
@@ -240,3 +240,41 @@ def test_bad_placeholders_denied(extra):
 
 def test_duplicates_still_denied_outside_placeholders():
     assert not decide(post("/nba/51006/9/editroster", GOOD + "&0_Util=Util&6057=BN"), R, OWN).allowed
+
+
+# --- IL swaps: an out player into IL only as one leaves it, one for one --------
+
+SWAP = "/nba/51006/9/editroster"
+D = "date=2026-11-26&crumb=X&"
+
+
+def test_balanced_il_swap_allowed():
+    v = decide(post(SWAP, D + "6057=IL&5660=BN"), R, OWN, il_players={"5660": "IL"})
+    assert v.allowed, v.reason
+
+
+def test_balanced_il_plus_swap_allowed():
+    v = decide(post(SWAP, D + "6057=IL%2B&5660=Util"), R, OWN, il_players={"5660": "IL+"})
+    assert v.allowed, v.reason
+
+
+def test_two_balanced_swaps_allowed():
+    body = D + "6057=IL&5660=BN&6058=IL%2B&6018=PG"
+    v = decide(post(SWAP, body), R, OWN, il_players={"5660": "IL", "6018": "IL+"})
+    assert v.allowed, v.reason
+
+
+@pytest.mark.parametrize(("body", "il_players"), [
+    ("6057=IL", {}),                                 # in, nobody out
+    ("5660=BN", {"5660": "IL"}),                     # out, nobody in
+    ("5660=IL", {"5660": "IL"}),                     # an IL player valued IL
+    ("5660=IL%2B&6057=IL", {"5660": "IL"}),          # IL player moved to IL+
+    ("6057=IL&5660=BN", {"5660": "IL+"}),            # wrong type
+    ("6057=IL&6058=IL&5660=BN", {"5660": "IL"}),     # two in, one out
+    ("6057=IL%2B&5660=BN", {"5660": "IL"}),          # IL+ in for an IL leaver
+    ("6057=IL&5660=DROP", {"5660": "IL"}),           # leaver's value not a slot
+    ("6057=il&5660=BN", {"5660": "IL"}),             # case matters
+    ("6057=IL&5660=BN&5661=BN", {"5660": "IL", "5661": "IL"}),  # two out, one in
+])
+def test_unbalanced_il_swaps_denied(body, il_players):
+    assert not decide(post(SWAP, D + body), R, OWN, il_players=il_players).allowed

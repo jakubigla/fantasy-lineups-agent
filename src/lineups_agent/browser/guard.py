@@ -8,19 +8,23 @@ allowed only when a rule affirmatively allows it.
 
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 
 READ_METHODS = frozenset({"GET", "HEAD"})
 DEFAULT_PORTS = {"http": 80, "https": 443}
 MAX_DECODE_ROUNDS = 10
-# IL and IL+ are deliberately absent: the agent never moves a player in or out of them.
+# IL and IL+ are deliberately absent. A lineup save may name them only as a balanced
+# swap (an out player in for each player leaving that slot): see il_swap_problem.
 SLOT_VALUES = frozenset({"PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN"})
+SWAP_SLOT_VALUES = frozenset({"IL", "IL+"})
+NO_IL_PLAYERS: Mapping[str, str] = MappingProxyType({})
 # Yahoo's lineup form carries one hidden "0_<slot>=<slot>" per empty active slot.
 EMPTY_SLOT_PLACEHOLDERS = frozenset(f"0_{s}" for s in SLOT_VALUES - {"BN"})
 LINEUP_POST_PATH = re.compile(r"/nba/([0-9]+)/([0-9]+)/editroster", re.ASCII)
@@ -125,7 +129,7 @@ def decide(
     req: RequestInfo,
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
-    il_players: frozenset[str] = frozenset(),
+    il_players: Mapping[str, str] = NO_IL_PLAYERS,
 ) -> Verdict:
     try:
         return _decide(req, rules, own_teams, il_players)
@@ -183,7 +187,7 @@ def _decide(
     req: RequestInfo,
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
-    il_players: frozenset[str],
+    il_players: Mapping[str, str],
 ) -> Verdict:
     method = req.method.strip().upper()
     try:
@@ -239,7 +243,7 @@ def _decide_post(
     host: str,
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
-    il_players: frozenset[str],
+    il_players: Mapping[str, str],
 ) -> Verdict:
     if host != rules.post_host:
         return _deny("POST to a static-asset host")
@@ -264,7 +268,7 @@ def _decide_post(
 
 
 def _check_lineup_body(
-    post_data: str | None, rules: GuardRules, il_players: frozenset[str]
+    post_data: str | None, rules: GuardRules, il_players: Mapping[str, str]
 ) -> Verdict:
     if not post_data:
         return _deny("lineup POST has no body")
@@ -290,9 +294,7 @@ def _check_lineup_body(
         if DIGITS.fullmatch(name):
             if name.startswith("0"):
                 return _deny(f"player id with leading zero ({name})")
-            if name in il_players:
-                return _deny(f"IL player in body ({name})")
-            if value not in SLOT_VALUES:
+            if value not in SLOT_VALUES | SWAP_SLOT_VALUES:
                 return _deny(
                     f"lineup POST slot '{value}' not allowed for player {name}"
                 )
@@ -300,6 +302,12 @@ def _check_lineup_body(
             return _deny(f"lineup POST field '{name}' not allowed")
         elif not rules.post_fields[name].fullmatch(value):
             return _deny(f"lineup POST field '{name}' has a malformed value")
+
+    problem = il_swap_problem(
+        ((n, v) for n, v in fields.items() if DIGITS.fullmatch(n)), il_players
+    )
+    if problem is not None:
+        return _deny(problem)
 
     date = fields.get("date")
     if date is None or not DATE_FORMAT.fullmatch(date):
@@ -309,3 +317,34 @@ def _check_lineup_body(
     except ValueError:
         return _deny("lineup POST date is not a real date")
     return _allow("lineup save for own team")
+
+
+def il_swap_problem(
+    pairs: Iterable[tuple[str, str]], il_players: Mapping[str, str]
+) -> str | None:
+    """Why (player id, slot) ``pairs`` are not balanced IL swaps, or None.
+
+    ``il_players`` maps each player in IL / IL+ on the page about to be saved to
+    that slot. An IL player named in the save must leave IL for an ordinary slot;
+    an IL or IL+ value may name only a player not in IL; and for each of IL and
+    IL+, as many players move in as leave. The count in each IL slot never changes.
+    """
+    moving_in = dict.fromkeys(SWAP_SLOT_VALUES, 0)
+    leaving = dict.fromkeys(SWAP_SLOT_VALUES, 0)
+    for pid, value in pairs:
+        if pid in il_players:
+            slot = il_players[pid]
+            if slot not in SWAP_SLOT_VALUES:
+                return f"IL player {pid} has unknown IL slot '{slot}'"
+            if value not in SLOT_VALUES:
+                return f"IL player {pid} must leave IL, not go to '{value}'"
+            leaving[slot] += 1
+        elif value in SWAP_SLOT_VALUES:
+            moving_in[value] += 1
+    for slot in sorted(SWAP_SLOT_VALUES):
+        if moving_in[slot] != leaving[slot]:
+            return (
+                f"IL swap unbalanced for {slot}: "
+                f"{moving_in[slot]} in, {leaving[slot]} out"
+            )
+    return None
