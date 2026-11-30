@@ -205,6 +205,21 @@ H2H_END = {
     "210011": date(2027, 4, 4),
     "250013": date(2027, 4, 4),
 }
+TEAMS = {
+    "51006": 16,
+    "57007": 16,
+    "59008": 12,
+    "210011": 12,
+    "250013": 12,
+    "1801": 20,
+    "2902": 15,
+    "20003": 20,
+    "50004": 20,
+    "51005": 16,
+    "91010": 18,
+    "210012": 12,
+    "83009": 20,
+}
 ROTO_LEAGUES = {
     "1801": ("12", "League 6", STD_SLOTS),
     "2902": ("5", "League 7", STD_SLOTS),
@@ -255,6 +270,7 @@ def test_settings_live_h2h(league_id):
     assert info.scoring == "h2h" and info.deadline == "today"
     assert info.slot_counts == slots
     assert info.max_games_played is None and info.week is None
+    assert info.num_teams == TEAMS[league_id]
     assert info.season_start is None  # "Week 1": no date shown
     assert info.season_end == H2H_END[league_id]  # "Playoffs: ... (ends Sunday, ...)"
 
@@ -274,6 +290,7 @@ def test_settings_live_roto(league_id):
     assert info.scoring == "roto" and info.deadline == "today"
     assert info.slot_counts == slots
     assert info.max_games_played == 82 and info.week is None
+    assert info.num_teams == TEAMS[league_id]
     assert (info.season_start, info.season_end) == (
         date(2026, 10, 20),
         date(2027, 4, 11),
@@ -307,6 +324,20 @@ def test_settings_unknown_scoring_raises():
     )
     assert html != live("roto", "settings_1801.html")
     with pytest.raises(ParseError):
+        parse_settings(html, "1801", "12", "roto")
+
+
+@pytest.mark.parametrize("teams", ["<b></b>", "<b>twenty</b>", "<b>0</b>"])
+def test_settings_bad_max_teams_raises(teams):
+    html = live("roto", "settings_1801.html").replace("<b>20</b>", teams, 1)
+    assert html != live("roto", "settings_1801.html")
+    with pytest.raises(ParseError, match="Max Teams"):
+        parse_settings(html, "1801", "12", "roto")
+
+
+def test_settings_missing_max_teams_raises():
+    html = live("roto", "settings_1801.html").replace("Max Teams:", "Teams cap:")
+    with pytest.raises(ParseError, match="Max Teams"):
         parse_settings(html, "1801", "12", "roto")
 
 

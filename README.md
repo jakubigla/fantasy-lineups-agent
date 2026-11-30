@@ -143,7 +143,7 @@ a 03:00 tip in Europe still belongs to the previous day.
     <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more players can play than there are slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
   </tr>
   <tr>
-    <td valign="top"><b>📊 H2H and roto</b><br><sub>H2H: every slot that can hold a player with a game holds one. Roto: top-100 players always start; the rest start while the games-played pace allows.</sub></td>
+    <td valign="top"><b>📊 H2H and roto</b><br><sub>H2H: every slot that can hold a player with a game holds one. Roto: top-100 players always start; players ranked below a floor sized by the league (0.75 × teams × active slots, never under 100) never move into a slot; the rest start while the games-played pace allows.</sub></td>
     <td valign="top"><b>✋ Respects your choices</b><br><sub>If you bench or start someone by hand, it keeps that for the day. It still fixes empty slots, players with no game and late scratches.</sub></td>
     <td valign="top"><b>👀 Shadow first</b><br><sub>Plans and reports without writing until you switch to live. Each save is re-read to confirm Yahoo kept it, and a cap on writes per league per day stops a runaway.</sub></td>
   </tr>
@@ -207,6 +207,8 @@ pregame_offsets_min = [60, 25, 5]
 top_n = 100                           # always start when they can play
 preseason_weeks = 3                   # use Yahoo preseason rank this long
 pace_tolerance = 0.03
+floor_factor = 0.75                   # rank floor = max(top_n, 0.75 x teams x active slots)
+behind_tolerance = 0.05               # report a slot this far behind pace when the floor sits someone
 
 [limits]
 writes_per_league_day = 12

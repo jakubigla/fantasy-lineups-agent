@@ -60,6 +60,12 @@ class RotoConfig:
     top_n: int = 100
     preseason_weeks: int = 3
     pace_tolerance: float = 0.03
+    # Rank floor: max(top_n, ceil(floor_factor * teams * active slots)). Players
+    # ranked below it never move into an active slot (a start note overrides).
+    floor_factor: float = 0.75
+    # A slot type this far behind games-played pace is reported when the floor
+    # sits a player who could have filled it.
+    behind_tolerance: float = 0.05
 
 
 @dataclass(frozen=True)

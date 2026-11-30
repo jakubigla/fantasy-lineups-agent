@@ -104,7 +104,9 @@ H2H leagues: fill every slot that a candidate can fill. Pick by build fit: use t
 h2h-advisor tools analyze_week (that league's build and punts) and get_projections \
 (today's projections) for that league.
 Roto leagues: honour the games-played pace given in "pace"; never bench a player \
-ranked in the top 100 (Yahoo rank; preseason rank in the first 3 weeks) when he has a game.
+ranked in the top 100 (Yahoo rank; preseason rank in the first 3 weeks) when he has a game. \
+Players ranked below the league's rank floor are never candidates; leaving a slot \
+empty is better than starting one.
 Follow the user's notes for each league.
 Use only ids from that league's candidates. Reply with the JSON schema only, one \
 entry per league, with a one-sentence reason."""

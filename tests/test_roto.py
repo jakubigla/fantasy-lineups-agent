@@ -9,6 +9,7 @@ from lineups_agent.engine.roto import (
     MissingRanks,
     is_top,
     plan_roto,
+    rank_floor,
     season_fraction,
     slot_pace,
 )
@@ -22,8 +23,10 @@ AHEAD = {"Util": (60, 82)}  # 0.73 > 0.5 + 0.03
 ON_PACE = {"Util": (40, 82)}  # 0.49
 
 
-def league(start_days_ago=60, end_days_ahead=60, week=None, start=..., end=...):
-    """Fraction 0.5 and week 9 by default."""
+def league(
+    start_days_ago=60, end_days_ahead=60, week=None, start=..., end=..., teams=None
+):
+    """Fraction 0.5 and week 9 by default; no rank floor unless ``teams``."""
     return LeagueInfo(
         league_id="L1",
         team_id="1",
@@ -36,6 +39,7 @@ def league(start_days_ago=60, end_days_ahead=60, week=None, start=..., end=...):
         season_end=TODAY + timedelta(days=end_days_ahead) if end is ... else end,
         week=week,
         max_games_played=82,
+        num_teams=teams,
     )
 
 
@@ -554,3 +558,153 @@ def test_pace_relax_lifts_best_projected_first(tmp_path):
     )
     assert starters(p.lineup) == {"p3"}
     assert "pace_relaxed" in p.warnings
+
+
+# --- rank floor -------------------------------------------------------------
+
+# Two active slots: 0.75 * 100 teams * 2 = floor 150.
+FLOOR_SLOTS = {"Util": 2, "BN": 2}
+BIG = league(teams=100)
+STD_ACTIVE = {"PG": 1, "SG": 1, "G": 1, "SF": 1, "PF": 1, "F": 1, "C": 1, "Util": 3}
+
+
+@pytest.mark.parametrize(
+    ("teams", "floor"),
+    [(20, 150), (18, 135), (16, 120), (15, 113), (12, 100), (10, 100), (None, None)],
+)
+def test_rank_floor_scales_with_league_size(teams, floor):
+    slots = {**STD_ACTIVE, "BN": 3, "IL": 1}
+    assert rank_floor(teams, slots, CFG) == floor
+
+
+def test_below_floor_bench_player_never_fills_open_slot(tmp_path):
+    rows = [
+        make_row("good", UTIL, tip="02:00", rank=140),
+        make_row("trash", UTIL, tip="02:00", rank=193),
+    ]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG)
+    assert p.lineup == {"good": "Util", "trash": "BN"}
+    assert "floor_sat:trash:150" in p.warnings
+
+
+def test_open_slot_filled_by_player_above_floor(tmp_path):
+    rows = [
+        make_row("out", UTIL, slot="Util", status="O", tip="02:00", rank=60),
+        make_row("trash", UTIL, tip="02:00", rank=231),
+        make_row("ok", UTIL, tip="02:00", rank=149),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=league(teams=200))
+    assert p.lineup == {"out": "BN", "ok": "Util", "trash": "BN"}
+
+
+def test_no_rank_is_below_floor_preseason_rank_fills_in(tmp_path):
+    rows = [
+        make_row("unknown", UTIL, tip="02:00"),
+        make_row("back", UTIL, tip="02:00", rank=None, rank_preseason=20),
+        make_row("idle", UTIL, rank=50),  # no game
+    ]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 3}, ON_PACE, lg=BIG)
+    assert p.lineup["unknown"] == "BN" and p.lineup["back"] == "Util"
+
+
+def test_below_floor_hand_start_keeps_his_slot(tmp_path):
+    # The agent saved him on BN, the user started him on Yahoo: on purpose.
+    rows = [make_row("mine", UTIL, slot="Util", tip="02:00", rank=266)]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, saved={"mine": BENCH})
+    assert p.lineup == {"mine": "Util"}
+    assert not any(w.startswith("floor_sat") for w in p.warnings)
+
+
+@pytest.mark.parametrize("saved", [None, {"old": "Util"}])
+def test_below_floor_agent_start_goes_back_to_bench(tmp_path, saved):
+    # Started by the agent (or never seen by it): the floor applies.
+    rows = [make_row("old", UTIL, slot="Util", tip="02:00", rank=266)]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, saved=saved)
+    assert p.lineup == {"old": "BN"}
+    assert "floor_sat:old:150" in p.warnings
+
+
+def test_benched_player_above_floor_replaces_below_floor_starter(tmp_path):
+    rows = [
+        make_row("trash", UTIL, slot="Util", tip="02:00", rank=266),
+        make_row("good", UTIL, tip="02:00", rank=149),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=league(teams=200))
+    assert p.lineup == {"trash": "BN", "good": "Util"}
+
+
+def test_below_floor_starter_cannot_move_to_another_slot(tmp_path):
+    rows = [
+        make_row("out", ("PG", "BN"), slot="PG", status="O", tip="02:00", rank=60),
+        make_row("trash", ("PG", "Util", "BN"), slot="Util", tip="02:00", rank=266),
+    ]
+    saved = {"out": "PG", "trash": BENCH}  # trash: a hand start
+    p = plan(
+        tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, ON_PACE, lg=BIG, saved=saved
+    )
+    assert p.lineup["trash"] == "Util"  # not moved over to cover PG
+
+
+def test_start_note_overrides_floor(tmp_path):
+    notes = store(tmp_path)
+    n = notes.add("start", "trash", "L1", "play him", TODAY)
+    rows = [make_row("trash", UTIL, tip="02:00", rank=266)]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, notes=notes)
+    assert p.lineup == {"trash": "Util"}
+    assert p.notes_applied == (str(n.id),)
+    assert not any(w.startswith("floor_sat") for w in p.warnings)
+
+
+def test_claude_priority_cannot_start_below_floor(tmp_path):
+    rows = [make_row("trash", UTIL, tip="02:00", rank=266)]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, priority=["trash"])
+    assert p.lineup == {"trash": "BN"}
+
+
+def test_below_floor_not_roto_margin_or_overflow_candidates(tmp_path):
+    rows = [
+        make_row("a", UTIL, tip="02:00", rank=120),
+        make_row("b", UTIL, tip="02:00", rank=130),
+        make_row("t1", UTIL, tip="02:00", rank=200),
+        make_row("t2", UTIL, tip="02:00", rank=300),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 4}, AHEAD, lg=league(teams=200))
+    assert p.choice is not None and p.choice.kind == "roto_margin"
+    assert p.choice.candidates == ("a", "b")
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 4}, ON_PACE, lg=league(teams=200))
+    assert p.choice is not None and p.choice.kind == "overflow"
+    assert set(p.choice.candidates) == {"a", "b"}
+
+
+def test_floor_sat_reports_slot_behind_pace(tmp_path):
+    rows = [make_row("trash", UTIL, tip="02:00", rank=266)]
+    behind = {"Util": (30, 82)}  # 0.37 < 0.5 - 0.05; 41 expected
+    p = plan(tmp_path, rows, FLOOR_SLOTS, behind, lg=BIG)
+    assert p.lineup == {"trash": "BN"}
+    assert p.warnings == ("floor_sat:trash:150", "pace_behind:Util:30:41:82")
+    # Close to pace: only the sit is reported.
+    p = plan(tmp_path, rows, FLOOR_SLOTS, {"Util": (39, 82)}, lg=BIG)
+    assert p.warnings == ("floor_sat:trash:150",)
+
+
+def test_floor_sat_not_reported_without_open_slot(tmp_path):
+    rows = [
+        make_row("a", UTIL, slot="Util", tip="02:00", rank=10),
+        make_row("b", UTIL, slot="Util", tip="02:00", rank=20),
+        make_row("trash", UTIL, tip="02:00", rank=266),
+    ]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, {"Util": (10, 82)}, lg=BIG)
+    assert p.lineup == {"a": "Util", "b": "Util", "trash": "BN"}
+    assert p.warnings == ()
+
+
+def test_floor_relaxed_best_ranked_first_when_bench_is_full(tmp_path):
+    rows = [
+        make_row("a", UTIL, slot="Util", tip="02:00", rank=266),
+        make_row("b", UTIL, slot="Util", tip="02:00", rank=300),
+        make_row("c", UTIL, tip="02:00", rank=280),
+    ]
+    saved = {"a": "Util", "b": "Util", "c": BENCH}  # the agent's own starts
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE, lg=BIG, saved=saved)
+    assert p.lineup == {"a": "Util", "c": "Util", "b": "BN"}
+    assert p.warnings == ("floor_relaxed",)  # pace was never lifted

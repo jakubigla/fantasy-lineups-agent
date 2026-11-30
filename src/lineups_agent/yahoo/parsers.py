@@ -201,6 +201,7 @@ def parse_settings(
         season_end=season_end,
         week=None,  # the settings page doesn't show the current week
         max_games_played=_max_games(rows.get("Max Games Played"), page),
+        num_teams=_num_teams(rows.get("Max Teams"), page),
     )
 
 
@@ -258,6 +259,15 @@ def _max_games(text: str | None, page: str) -> int | None:
     if text.casefold() in {"no maximum", "none", "unlimited"}:
         return None
     raise ParseError(page, f"bad Max Games Played {text!r}")
+
+
+def _num_teams(text: str | None, page: str) -> int:
+    """``Max Teams``: the league size the roto rank floor scales with."""
+    if text is None:
+        raise ParseError(page, "missing 'Max Teams' row")
+    if not text.isdigit() or int(text) < 1:
+        raise ParseError(page, f"bad Max Teams {text!r}")
+    return int(text)
 
 
 def _year_anchor(text: str | None) -> int | None:
