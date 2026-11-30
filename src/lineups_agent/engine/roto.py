@@ -1,10 +1,13 @@
-"""Roto lineup planner: H2H rules plus the top-100 rule and games-played pace.
+"""Roto lineup planner: H2H rules plus the top-100 rule, a rank floor sized by
+the league, and games-played pace.
 
-Top players (by Yahoo rank) are planned exactly like H2H. Other players may
-not take a slot whose type is ahead of the games-played pace; that is done with
-a per-player allowed-slot override on the shared H2H planner. Pure logic.
+Top players (by Yahoo rank) are planned exactly like H2H. Players ranked below
+the floor never move into an active slot; other players may not take a slot
+whose type is ahead of the games-played pace. Both are per-player allowed-slot
+overrides on the shared H2H planner. Pure logic.
 """
 
+import math
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -25,10 +28,23 @@ from lineups_agent.models import (
 )
 from lineups_agent.names import normalize_name
 
-__all__ = ["MissingRanks", "is_top", "plan_roto", "season_fraction", "slot_pace"]
+__all__ = [
+    "FLOOR_RELAXED",
+    "FLOOR_SAT",
+    "PACE_BEHIND",
+    "MissingRanks",
+    "is_top",
+    "plan_roto",
+    "rank_floor",
+    "season_fraction",
+    "slot_pace",
+]
 
 PACE_UNKNOWN = "pace_unknown"
 PACE_RELAXED = "pace_relaxed"
+FLOOR_RELAXED = "floor_relaxed"
+FLOOR_SAT = "floor_sat"  # floor_sat:<id>:<floor>
+PACE_BEHIND = "pace_behind"  # pace_behind:<slot>:<played>:<expected>:<limit>
 
 
 _Override = dict[str, tuple[str, ...]]  # yahoo id -> allowed slots
@@ -39,7 +55,8 @@ class _Solved:
     plan: Plan
     override: _Override
     restricted: _Override  # still restricted after any relaxing
-    relaxed: bool
+    relaxed: bool  # a pace restriction was lifted
+    floor_relaxed: bool  # a floor restriction was lifted
     strict: bool  # planned with every BN pin kept
 
 
@@ -79,6 +96,26 @@ def is_top(row: RosterRow, top_n: int, use_preseason: bool) -> bool:
     return rank is not None and rank <= top_n
 
 
+def rank_floor(teams: int | None, slot_counts: Mapping[str, int], cfg: RotoConfig) -> int | None:
+    """Worst Yahoo rank that may move into an active slot:
+    ``max(top_n, ceil(floor_factor * teams * active slots))``. None (no floor)
+    when the league size is unknown."""
+    if teams is None:
+        return None
+    active = sum(n for s, n in slot_counts.items() if _is_active(s))
+    return max(cfg.top_n, math.ceil(cfg.floor_factor * teams * active))
+
+
+def _floor_rank(row: RosterRow, use_preseason: bool) -> int | None:
+    """The rank in use, else the other one (a player with no games yet)."""
+    first, second = (
+        (row.rank_preseason, row.rank_current)
+        if use_preseason
+        else (row.rank_current, row.rank_preseason)
+    )
+    return first if first is not None else second
+
+
 def _week(league: LeagueInfo, today: date) -> int | None:
     if league.week is not None:
         return league.week
@@ -107,6 +144,24 @@ def _ahead_slots(
         for s, ahead in pace.items()
         if ahead and s in page.slot_counts and _is_active(s)
     )
+
+
+def _behind_slots(
+    league: LeagueInfo,
+    gp: Mapping[str, tuple[int, int]],
+    today: date,
+    tolerance: float,
+) -> dict[str, tuple[int, int, int]]:
+    """Slot type -> (played, expected by now, limit) for slot types more than
+    ``tolerance`` behind pace; empty if the pace can't be computed."""
+    if league.season_start is None or league.season_end is None:
+        return {}
+    fraction = season_fraction(today, league.season_start, league.season_end)
+    return {
+        slot: (played, round(fraction * limit), limit)
+        for slot, (played, limit) in gp.items()
+        if limit > 0 and played / limit < fraction - tolerance
+    }
 
 
 def _projected_key(
@@ -143,6 +198,18 @@ def plan_roto(
     """Plan one roto league's lineup.
 
     - Top players start like in H2H, ahead of every non-top player.
+    - Rank floor (``rank_floor``, sized by ``league.num_teams``): a player
+      ranked below it (or with no rank) never moves into an active slot, and
+      plans after every player above it. Exempt: forced-start notes, and
+      hand starts (BN in ``saved``, active on Yahoo), who may keep their slot;
+      a below-floor player the agent started itself goes back to BN. Each one
+      who sits while a slot is open (empty, or held by someone who can't play)
+      gets a warning ``floor_sat:<id>:<floor>``, and each slot type he could
+      have filled that is more than
+      ``behind_tolerance`` behind pace gets
+      ``pace_behind:<slot>:<played>:<expected>:<limit>``. The floor is lifted
+      (warning ``floor_relaxed``) only when Yahoo's BN can't hold everyone,
+      after every pace restriction.
     - Non-top players who can play may not take a slot type that is ahead of
       pace. Exempt: forced-start notes (full eligibility), and players already
       started (a kept manual start, or a starter in a pre-game check), who may
@@ -167,7 +234,7 @@ def plan_roto(
     ``projected`` (yahoo id -> BBM daily value) orders non-top players instead
     of Yahoo rank: highest value first, unprojected players after every
     projected one (then by rank). Top players keep the rank order and stay
-    first. None plans by rank alone.
+    first; players below the floor come last. None plans by rank alone.
 
     Preseason weeks use ``rank_preseason``, or ``rank_current`` if no non-IL
     row has a preseason rank. Raises ``MissingRanks`` when the rank in use is
@@ -191,7 +258,20 @@ def plan_roto(
     def bench_filter(r: RosterRow) -> bool:
         return r.yahoo_id not in top or norm[r.yahoo_id] in advice
 
-    order_key = _projected_key(top, projected) if projected is not None else None
+    floor = rank_floor(league.num_teams, page.slot_counts, cfg)
+    below: set[str] = set()
+    if floor is not None:
+        for r in rows:
+            rank = _floor_rank(r, use_preseason)
+            if r.yahoo_id not in top and (rank is None or rank > floor):
+                below.add(r.yahoo_id)
+
+    base_key = (
+        _projected_key(top, projected) if projected is not None else _fallback_key
+    )
+
+    def order_key(r: RosterRow) -> tuple:
+        return (r.yahoo_id in below, *base_key(r))
 
     warnings: list[str] = []
     ahead = _ahead_slots(page, league, gp, today, cfg.pace_tolerance)
@@ -199,13 +279,14 @@ def plan_roto(
         warnings.append(PACE_UNKNOWN)
         ahead = frozenset()
 
-    # Per-player allowed slots under the pace rule.
-    restricted: dict[str, tuple[str, ...]] = {}
+    # Per-player allowed slots under the pace rule and the rank floor.
+    restricted: dict[str, tuple[str, ...]] = {}  # pace only
+    floored: dict[str, tuple[str, ...]] = {}  # below the floor (maybe pace too)
     exempt: dict[str, tuple[str, ...]] = {}  # started: may keep the current slot
     by_note: dict[str, tuple[str, ...]] = {}  # forced start: not restricted
-    for r in sorted(rows, key=order_key or _fallback_key):
+    for r in sorted(rows, key=order_key):
         if (
-            not ahead
+            (not ahead and not below)
             or r.locked
             or r.slot in IL_SLOTS
             or r.yahoo_id in top
@@ -215,13 +296,23 @@ def plan_roto(
         started = _is_active(r.slot) and (
             pregame or (saved is not None and saved.get(r.yahoo_id) == BENCH)
         )
-        allowed = tuple(
+        paced = tuple(
             s for s in r.allowed_slots if s not in ahead or (started and s == r.slot)
+        )
+        # The floor keeps a hand start (BN when the agent saved, active on
+        # Yahoo now) in his slot; the agent's own earlier starts are not kept.
+        hand = _is_active(r.slot) and saved is not None and saved.get(r.yahoo_id) == BENCH
+        allowed = (
+            tuple(s for s in paced if not _is_active(s) or (hand and s == r.slot))
+            if r.yahoo_id in below
+            else paced
         )
         if allowed == r.allowed_slots:
             continue
         if norm[r.yahoo_id] in forced:
             by_note[r.yahoo_id] = allowed
+        elif r.yahoo_id in below:
+            floored[r.yahoo_id] = allowed
         else:
             (exempt if started else restricted)[r.yahoo_id] = allowed
 
@@ -245,10 +336,12 @@ def plan_roto(
         )
 
     def solve(prio: Sequence[str] | None, lift: Collection[str]) -> _Solved:
-        """Plan with the pace restriction except for ``lift``. If the lineup
-        doesn't fit, lift the best-ranked restrictions one at a time with every
-        BN pin kept; only with pace fully lifted may BN pins drop."""
-        items = [(k, v) for k, v in restricted.items() if k not in lift]
+        """Plan with the pace restriction except for ``lift``, and the floor.
+        If the lineup doesn't fit, lift the best-ranked pace restrictions one at
+        a time, then the floor ones, with every BN pin kept; only with both
+        fully lifted may BN pins drop."""
+        paced = [(k, v) for k, v in restricted.items() if k not in lift]
+        items = paced + list(floored.items())
         attempts = [(n, True) for n in range(len(items) + 1)] + [(len(items), False)]
         for i, (lifted, strict) in enumerate(attempts):
             left = dict(items[lifted:])
@@ -259,7 +352,14 @@ def plan_roto(
                 if i == len(attempts) - 1:
                     raise
                 continue
-            return _Solved(plan, override, left, lifted > 0, strict)
+            return _Solved(
+                plan,
+                override,
+                left,
+                relaxed=min(lifted, len(paced)) > 0,
+                floor_relaxed=lifted > len(paced),
+                strict=strict,
+            )
         raise AssertionError("unreachable")
 
     def margin(fb: _Solved) -> ChoicePoint | None:
@@ -269,6 +369,8 @@ def plan_roto(
         candidates: list[str] = []
         types: set[str] = set()
         for pid in fb.restricted:
+            if pid in floored:
+                continue  # below the floor: not a marginal call
             eligible = ahead & set(by_id[pid].allowed_slots)
             if fb.plan.lineup[pid] != BENCH or not eligible:
                 continue
@@ -306,6 +408,37 @@ def plan_roto(
     plan = solved.plan
     if solved.relaxed:
         warnings.append(PACE_RELAXED)
+    if solved.floor_relaxed:
+        warnings.append(FLOOR_RELAXED)
+
+    # Floor sits: players below it who would start without it, and the slot
+    # types they could have filled that are well behind pace.
+    behind = _behind_slots(league, gp, today, cfg.behind_tolerance)
+    reported: set[str] = set()
+    can = {r.yahoo_id for r in rows if can_play(r, now, benched_by_note=False)}
+
+    def playing(lineup: Lineup) -> int:
+        return sum(1 for pid in can if _is_active(lineup[pid]))
+
+    for pid in floored:
+        if pid not in solved.restricted or plan.lineup[pid] != BENCH:
+            continue
+        if pid in plan.kept.benched:
+            continue  # benched by hand
+        trial = run(
+            priority,
+            {k: v for k, v in solved.override.items() if k != pid},
+            solved.strict,
+        )
+        # Only a slot left open (empty, or held by someone who can't play).
+        if not _is_active(trial.lineup[pid]) or playing(trial.lineup) <= playing(plan.lineup):
+            continue
+        warnings.append(f"{FLOOR_SAT}:{pid}:{floor}")
+        for s in by_id[pid].allowed_slots:
+            if s in behind and s not in reported:
+                reported.add(s)
+                played, expected, limit = behind[s]
+                warnings.append(f"{PACE_BEHIND}:{s}:{played}:{expected}:{limit}")
 
     # A start note that only beat pace changed the lineup too.
     applied = set(plan.notes_applied)

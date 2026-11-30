@@ -84,6 +84,7 @@ class LeagueInfo:
     season_end: date | None
     week: int | None
     max_games_played: int | None = None  # roto "Max Games Played" per slot; None in H2H
+    num_teams: int | None = None  # settings "Max Teams"; sizes the roto rank floor
 
 
 @dataclass(frozen=True)
@@ -129,4 +130,6 @@ class Plan:
     choice: ChoicePoint | None
     kept: KeptChoices
     notes_applied: tuple[str, ...]  # note ids (as str) that changed the lineup
-    warnings: tuple[str, ...] = ()  # roto: "pace_unknown", "pace_relaxed"
+    # roto: "pace_unknown", "pace_relaxed", "floor_relaxed", "floor_sat:<id>:<floor>",
+    # "pace_behind:<slot>:<played>:<expected>:<limit>"
+    warnings: tuple[str, ...] = ()

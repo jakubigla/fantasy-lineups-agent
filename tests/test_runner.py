@@ -274,6 +274,21 @@ def events(store, kind):
 # --- the brief's tests ---------------------------------------------------------
 
 
+# The 83009 fixture is a 20-team league (floor 150): Charles Bassey (158) sits
+# while players with no game hold active slots.
+BASSEY_SAT = (
+    "sat below the top-150 floor although a slot was open: Charles Bassey (158). "
+    "Add a start note to play one"
+)
+
+
+def test_real_roto_page_reports_floor_sit(store, notes, alerts):
+    session = FakeSession({url(ROTO_83009): roto_83009_html()})
+    o = only(run(session, [ROTO_83009], store, notes, alerts, cfg=SHADOW), "83009")
+    assert o.problems == [BASSEY_SAT]
+    assert all(m.name != "Charles Bassey" or m.to_slot == "BN" for m in o.moves)
+
+
 def test_shadow_mode_never_submits(store, notes, alerts):
     session = FakeSession({url(ROTO_83009): roto_83009_html()})
     out = run(session, [ROTO_83009], store, notes, alerts, cfg=SHADOW)
@@ -288,7 +303,7 @@ def test_live_writes_and_verifies(store, notes, alerts):
     out = run(session, [ROTO_83009], store, notes, alerts)
     o = only(out, "83009")
     assert len(session.submitted) == 1
-    assert o.wrote and not o.shadow and o.problems == [] and o.moves
+    assert o.wrote and not o.shadow and o.problems == [BASSEY_SAT] and o.moves
     saved = store.saved_lineup("83009", FDATE)
     after = lineup_of(
         parse_team_page(session.pages[url(ROTO_83009)], "83009", "5", FDATE, TZ)
@@ -472,7 +487,7 @@ def test_broken_page_retried_once(store, notes, alerts):
     session = FakeSession({url(ROTO_83009): [broken, roto_83009_html()]})
     o = only(run(session, [ROTO_83009], store, notes, alerts, SHADOW), "83009")
     assert session.fetched == [url(ROTO_83009)] * 2
-    assert o.problems == [] and o.moves
+    assert o.problems == [BASSEY_SAT] and o.moves
 
 
 def test_broken_page_twice_skips_league_and_alerts(store, notes, alerts):
@@ -555,13 +570,15 @@ def test_roto_games_played_from_team_page(store, notes, alerts):
     assert not any(k.startswith("pace:") for k in alerts.keys)
 
 
-def roto_league(league_id: str = "R1") -> LeagueInfo:
+def roto_league(league_id: str = "R1", teams: int = 100) -> LeagueInfo:
+    """Synthetic pages have 2 active slots: 100 teams put the floor at 150."""
     return replace(
         ROTO_83009,
         league_id=league_id,
         team_id="1",
         season_start=FDATE - timedelta(days=60),
         season_end=FDATE + timedelta(days=60),
+        num_teams=teams,
     )
 
 
@@ -583,6 +600,39 @@ def test_roto_games_played_parse_error_warns_pace_unknown(
     session = FakeSession({url(league): synthetic.add(margin_page())})
     run(session, [league], store, notes, alerts, SHADOW)
     assert "pace:R1" in alerts.keys
+
+
+def test_floor_sit_reported_with_pace_behind(store, notes, alerts, synthetic):
+    league = roto_league()
+    util = ("Util", "BN")
+    rows = [
+        make_row("good", util, tip="20:00", rank=140),
+        make_row("trash", util, tip="20:00", rank=266),
+    ]
+    page = make_page(rows, {"Util": 2, "BN": 2}, "R1", "1", day=FDATE)
+    gp = {"Util": (20, 82)}  # 41 expected at fraction 0.5
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    floor_lines = [p for p in o.problems if p.startswith(("sat ", "Util "))]
+    assert floor_lines == [
+        (
+            "sat below the top-150 floor although a slot was open: trash (266). "
+            "Add a start note to play one"
+        ),
+        "Util behind games-played pace: 20 of 82 played, 41 expected by now",
+    ]
+    assert "pace:R1" in alerts.keys
+
+
+def test_floor_sit_on_pace_goes_to_summary_only(store, notes, alerts, synthetic):
+    league = roto_league()
+    rows = [make_row("trash", ("Util", "BN"), tip="20:00", rank=266)]
+    page = make_page(rows, {"Util": 2, "BN": 2}, "R1", "1", day=FDATE)
+    session = FakeSession({url(league): synthetic.add(page, {"Util": (40, 82)})})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    sat = [p for p in o.problems if p.startswith(("sat ", "Util "))]
+    assert sat == [o.problems[0]] and o.problems[0].endswith("trash (266). Add a start note to play one")
+    assert not any(k.startswith("pace:") for k in alerts.keys)
 
 
 def test_missing_ranks_keeps_lineup_and_alerts(store, notes, alerts):
@@ -684,7 +734,8 @@ def test_events_logged_per_pass_and_league(store, notes, alerts):
     assert events(store, "pass") == [{"account": "roto", "result": "ok"}]
     (lp,) = events(store, "league_pass")
     assert lp["league"] == "83009" and lp["fdate"] == FDATE.isoformat()
-    assert lp["wrote"] is True and lp["shadow"] is False and lp["problems"] == []
+    assert lp["wrote"] is True and lp["shadow"] is False
+    assert lp["problems"] == [BASSEY_SAT]
     assert lp["used_claude"] is False and lp["moves"]
     assert set(lp) >= {"fallback_reason"}
 
@@ -1317,7 +1368,7 @@ def test_unexpected_bbm_error_plans_by_rank(store, notes, alerts, captured):
     session = FakeSession({url(ROTO_83009): roto_83009_html()})
     out = run(session, [ROTO_83009], store, notes, alerts, cfg=SHADOW, projections=Broken())
     o = only(out, "83009")
-    assert o.moves and not o.problems  # league still planned (by rank)
+    assert o.moves and o.problems == [BASSEY_SAT]  # still planned (by rank)
     assert set(captured) == {None}
     assert alerts.keys == ["bbm:roto"]
 

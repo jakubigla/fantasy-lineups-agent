@@ -17,7 +17,9 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 ## Notes
 
 - "sit", "bench", "rest", "don't play X" -> `add_note(kind="bench", player=...)`.
-- "start", "play X" -> `add_note(kind="start", player=...)`.
+- "start", "play X" -> `add_note(kind="start", player=...)`. In roto this is also how the user
+  lets the agent play a player ranked below the league's rank floor (the summary says "sat X
+  ... below the top-N floor" or warns that a slot is behind pace).
 - Other guidance ("keep him while the starter is out") -> `kind="guidance"`.
 - Pass the player's full name, e.g. "Victor Wembanyama", when the user uses a nickname you can
   resolve ("Wemby"). Otherwise pass the name exactly as typed. The agent matches by name.

@@ -39,6 +39,9 @@ from lineups_agent.engine.il_swaps import (
 )
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.engine.roto import (
+    FLOOR_RELAXED,
+    FLOOR_SAT,
+    PACE_BEHIND,
     MissingRanks,
     plan_roto,
     season_fraction,
@@ -771,11 +774,32 @@ class _Pass:
 
     def _warn(self, t: _Target, page: TeamPage, plan: Plan) -> list[str]:
         """Alert the plan's warnings; problems for starters left out with nobody
-        to replace them."""
+        to replace them, players the roto rank floor sat although a slot was
+        open, and slot types well behind pace (also alerted) when it did."""
         league, lid = t.league, t.league.league_id
         names = {r.yahoo_id: r.name for r in page.rows}
+        ranks = {r.yahoo_id: r.rank_current or r.rank_preseason for r in page.rows}
+        sat: list[str] = []
+        floor = ""
+        behind: list[str] = []
         for warning in plan.warnings:
-            if warning.startswith(f"{KEPT_OVERRIDE}:"):
+            if warning.startswith(f"{FLOOR_SAT}:"):
+                _, pid, floor = warning.split(":")
+                sat.append(f"{names.get(pid, pid)} ({ranks.get(pid) or 'no rank'})")
+            elif warning.startswith(f"{PACE_BEHIND}:"):
+                _, slot, played, expected, limit = warning.split(":")
+                behind.append(
+                    f"{slot} behind games-played pace: {played} of {limit} played, "
+                    f"{expected} expected by now"
+                )
+            elif warning == FLOOR_RELAXED:
+                self._alert(
+                    f"pace:{lid}",
+                    "Roto rank floor",
+                    f"{league.name} on {t.fdate}: the bench can't hold everyone below "
+                    "the rank floor, so the best-ranked of them start.",
+                )
+            elif warning.startswith(f"{KEPT_OVERRIDE}:"):
                 pid = warning.split(":", 1)[1]
                 self._alert(
                     f"{KEPT_OVERRIDE}:{lid}",
@@ -802,7 +826,19 @@ class _Pass:
                 "Lineup slot unfilled",
                 f"{league.name} on {t.fdate}: {'; '.join(problems)}.",
             )
-        return problems
+        if behind:
+            self._alert(
+                f"pace:{lid}",
+                "Roto pace",
+                f"{league.name} on {t.fdate}: {'; '.join(behind)}, and the rank floor "
+                "sat a player who could have played. Add a start note to play him.",
+            )
+        if sat:
+            problems.append(
+                f"sat below the top-{floor} floor although a slot was open: "
+                f"{', '.join(sat)}. Add a start note to play one"
+            )
+        return [*problems, *behind]
 
     def _finish(self, work: _Work) -> None:
         t, plan, page = work.target, work.plan, work.page
