@@ -1,6 +1,6 @@
 [project]
 name = "lineups-agent"
-version = "0.1.1"
+version = "0.2.0"
 description = "Daemon that sets Yahoo Fantasy NBA lineups"
 requires-python = ">=3.12"
 dependencies = ["playwright", "selectolax", "mcp"]
