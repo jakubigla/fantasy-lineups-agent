@@ -498,66 +498,68 @@ def test_kept_bench_is_not_a_margin_candidate(tmp_path):
     assert "k" not in p.choice.candidates
 
 
-# --- BBM daily projections order non-top players ------------------------------
+# --- form rank: season and last-14-days per-game rank ------------------------
 
 
-def test_bbm_orders_non_top_players(tmp_path):
+def test_form_rank_orders_non_top_players(tmp_path):
     rows = [
-        make_row("vet", UTIL, slot="Util", tip="02:00", rank=150),
-        make_row("hot", UTIL, tip="02:00", rank=300),
+        make_row("vet", UTIL, slot="Util", tip="02:00", rank=140, rank_l14=250),
+        make_row("hot", UTIL, tip="02:00", rank=160, rank_l14=90),
     ]
-    by_rank = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
-    assert by_rank.lineup == {"vet": "Util", "hot": "BN"}
-    by_bbm = plan(
-        tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, projected={"vet": -0.5, "hot": 0.6}
-    )
-    assert by_bbm.lineup == {"vet": "BN", "hot": "Util"}
-    assert by_bbm.choice is not None and by_bbm.choice.candidates[0] == "hot"
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
+    assert p.lineup == {"vet": "BN", "hot": "Util"}  # 195 vs 125
+    assert p.choice is not None and p.choice.candidates[0] == "hot"
 
 
-def test_bbm_never_benches_top_player(tmp_path):
+def test_form_rank_never_benches_top_player(tmp_path):
     rows = [
-        make_row("star", UTIL, slot="Util", tip="02:00", rank=60),
-        make_row("hot", UTIL, tip="02:00", rank=300),
+        make_row("star", UTIL, slot="Util", tip="02:00", rank=60, rank_l14=400),
+        make_row("hot", UTIL, tip="02:00", rank=120, rank_l14=1),
     ]
-    p = plan(
-        tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, projected={"star": -1.0, "hot": 1.0}
-    )
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
     assert p.lineup == {"star": "Util", "hot": "BN"}
 
 
-def test_unprojected_after_projected(tmp_path):
+def test_form_rank_without_last_14_is_season_rank(tmp_path):
     rows = [
-        make_row("noproj", UTIL, slot="Util", tip="02:00", rank=110),
-        make_row("weak", UTIL, tip="02:00", rank=400),
+        make_row("p1", UTIL, tip="02:00", rank=110),
+        make_row("p2", UTIL, tip="02:00", rank=130, rank_l14=100),  # 115
+        make_row("p3", UTIL, tip="02:00", rank=120, rank_l14=200),  # 160
     ]
-    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, projected={"weak": -0.9})
-    assert p.lineup == {"noproj": "BN", "weak": "Util"}
-
-
-def test_unprojected_keep_rank_order(tmp_path):
-    rows = [make_row(f"p{i}", UTIL, tip="02:00", rank=100 + i) for i in range(1, 4)]
-    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE, projected={})
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE)
     assert starters(p.lineup) == {"p1", "p2"}
 
 
-def test_pace_relax_lifts_best_projected_first(tmp_path):
-    # Three non-top Util-only players, BN holds two: pace must relax for one,
-    # and it is the best projected, not the best ranked.
+def test_preseason_weeks_ignore_last_14(tmp_path):
     rows = [
-        make_row("p1", UTIL, slot="Util", tip="02:00", rank=101),
-        make_row("p2", UTIL, slot="Util", tip="02:00", rank=102),
-        make_row("p3", UTIL, tip="02:00", rank=103),
+        make_row("a", UTIL, tip="02:00", rank=300, rank_preseason=110, rank_l14=300),
+        make_row("b", UTIL, tip="02:00", rank=101, rank_preseason=150, rank_l14=101),
     ]
-    p = plan(
-        tmp_path,
-        rows,
-        {"Util": 2, "BN": 2},
-        AHEAD,
-        projected={"p1": -0.4, "p2": -0.2, "p3": 0.3},
-    )
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, lg=league(week=2))
+    assert p.lineup == {"a": "Util", "b": "BN"}
+
+
+def test_pace_relax_lifts_best_form_first(tmp_path):
+    # Three non-top Util-only players, BN holds two: pace must relax for one,
+    # and it is the best in form, not the best by season rank.
+    rows = [
+        make_row("p1", UTIL, slot="Util", tip="02:00", rank=101, rank_l14=300),
+        make_row("p2", UTIL, slot="Util", tip="02:00", rank=102, rank_l14=250),
+        make_row("p3", UTIL, tip="02:00", rank=103, rank_l14=103),
+    ]
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 2}, AHEAD)
     assert starters(p.lineup) == {"p3"}
     assert "pace_relaxed" in p.warnings
+
+
+def test_floor_uses_form_rank(tmp_path):
+    rows = [
+        make_row("fading", UTIL, tip="02:00", rank=140, rank_l14=300),  # 220
+        make_row("rising", UTIL, tip="02:00", rank=190, rank_l14=100),  # 145
+    ]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG)
+    assert p.lineup == {"fading": "BN", "rising": "Util"}
+    assert "floor_sat:fading:150" in p.warnings
 
 
 # --- rank floor -------------------------------------------------------------

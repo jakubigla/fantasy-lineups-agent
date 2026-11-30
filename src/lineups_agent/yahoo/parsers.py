@@ -366,9 +366,8 @@ def parse_team_page(
     table = _need(tree.css_first("table#statTable0"), page, "table#statTable0")
     headers = [_norm(th.text()) for th in table.css("thead tr:last-child th")]
     rank_pre = _column(headers, "Pre-Season")
-    rank_cur = _average_season_column(table, headers, page)
-    if rank_cur is None:
-        rank_cur = _column(headers, "Current")  # the players page's name for it
+    average = _average_columns(table, headers, page)
+    rank_cur, rank_l14 = average if average else (_column(headers, "Current"), None)
     body_rows = table.css("tbody tr")
     if not body_rows:
         raise ParseError(page, "no roster rows")
@@ -379,7 +378,9 @@ def parse_team_page(
         counts[slot] = counts.get(slot, 0) + 1
         if tr.css_first(".emptyplayer") is not None:
             continue  # unfilled slot: counted, but nobody to move
-        parsed.append(_parse_row(tr, page, page_date, local_tz, rank_cur, rank_pre))
+        parsed.append(
+            _parse_row(tr, page, page_date, local_tz, rank_cur, rank_pre, rank_l14)
+        )
     rows = tuple(parsed)
     return TeamPage(
         league_id=league_id,
@@ -399,15 +400,17 @@ def _column(headers: list[str], prefix: str) -> int | None:
     return None
 
 
-def _average_season_column(
+def _average_columns(
     table: LexborNode, headers: list[str], page: str
-) -> int | None:
-    """Index of the ``Season`` header under the ``Rankings (Average Stats)`` group.
+) -> tuple[int, int | None] | None:
+    """Indexes of the ``Season`` and ``Last 14 Days`` headers under the
+    ``Rankings (Average Stats)`` group; None without that group.
 
     Only the Ranks view (``stat1=K``) has that group. Its first ``Season`` (under
     ``Actual Rankings``) is the season-total rank; the per-game one under
     ``Rankings (Average Stats)`` matches the players page's ``Current``. The group
-    is located by walking the group row's colspans, never by a fixed index.
+    is located by walking the group row's colspans, never by a fixed index. A
+    missing ``Last 14 Days`` gives None for it (no form rank), not an error.
     """
     group_rows = table.css("thead tr")[:-1]
     for tr in group_rows:
@@ -416,10 +419,12 @@ def _average_season_column(
             span_text = th.attributes.get("colspan") or "1"
             span = int(span_text) if span_text.isdigit() else 1
             if _norm(th.text()).startswith("Rankings (Average Stats)"):
-                for i in range(start, min(start + span, len(headers))):
-                    if headers[i].startswith("Season"):
-                        return i
-                raise ParseError(page, "Rankings (Average Stats) without a Season")
+                group = range(start, min(start + span, len(headers)))
+                season = next((i for i in group if headers[i].startswith("Season")), None)
+                if season is None:
+                    raise ParseError(page, "Rankings (Average Stats) without a Season")
+                l14 = next((i for i in group if headers[i].startswith("Last 14")), None)
+                return season, l14
             start += span
     return None
 
@@ -468,6 +473,7 @@ def _parse_row(
     local_tz: ZoneInfo,
     rank_cur: int | None,
     rank_pre: int | None,
+    rank_l14: int | None = None,
 ) -> RosterRow:
     label = _need(tr.css_first("span.pos-label"), page, "slot label")
     slot = _norm(label.text())
@@ -504,6 +510,7 @@ def _parse_row(
         locked=select is None,
         rank_current=_rank(cells, rank_cur),
         rank_preseason=_rank(cells, rank_pre),
+        rank_l14=_rank(cells, rank_l14),
     )
 
 

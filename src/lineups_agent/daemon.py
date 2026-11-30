@@ -41,7 +41,6 @@ from zoneinfo import ZoneInfo
 
 from lineups_agent import paths, runner
 from lineups_agent.adviser.claude import Adviser
-from lineups_agent.bbm import ProjectionSource, make_source
 from lineups_agent.browser.session import (
     BrowserBusy,
     BrowserSession,
@@ -200,7 +199,6 @@ class Daemon:
         load_leagues: Callable[..., list[LeagueInfo]] = runner.load_leagues,
         summaries_dir: Path | None = None,
         accounts: Sequence[Account] = ACCOUNTS,
-        projections: ProjectionSource | None = None,
     ) -> None:
         self._cfg = cfg
         self._store = store
@@ -218,7 +216,6 @@ class Daemon:
         self._ac_power = ac_power
         self._summaries_dir = summaries_dir
         self._accounts = tuple(accounts)
-        self._projections = projections
         self.blocks = GuardBlocks()
 
         self._stop = False
@@ -508,7 +505,6 @@ class Daemon:
                     cfg=self._cfg,
                     pregame=pregame,
                     only_leagues=only,
-                    projections=self._projections,
                 )
         except BrowserBusy:
             self._busy(account, event, attempt, now)
@@ -831,7 +827,6 @@ def main() -> int:
         caffeinate=Caffeinate(),
         ac_power=on_ac_power,
         reload_config=load_config,
-        projections=make_source(cfg.claude),
     )
     daemon.install_signal_handlers()
     log.info("daemon starting (mode %s)", cfg.mode)

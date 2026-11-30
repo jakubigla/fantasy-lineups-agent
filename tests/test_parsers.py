@@ -398,6 +398,16 @@ def test_ranks_view_current_rank_is_average_stats_season():
     assert all(r.rank_current is not None for r in p.rows)
 
 
+def test_ranks_view_last_14_days_rank():
+    p = parse_team_page(
+        live("roto", "team_1801_season.html"), "1801", "12", date(2026, 11, 26), WARSAW
+    )
+    assert (row(p, "6420").rank_current, row(p, "6420").rank_l14) == (14, 5)
+    assert (row(p, "10470").rank_current, row(p, "10470").rank_l14) == (231, 302)
+    assert (row(p, "6577").rank_current, row(p, "6577").rank_l14) == (266, 199)
+    assert all(r.rank_l14 is not None for r in p.rows)
+
+
 def _shift_stat_table(html: str) -> str:
     """Prepend one extra column to every row of table#statTable0."""
     import re
@@ -419,7 +429,7 @@ def test_ranks_view_found_by_group_colspans_not_index():
     html = _shift_stat_table(live("roto", "team_1801_season.html"))
     p = parse_team_page(html, "1801", "12", date(2026, 11, 26), WARSAW)
     mcd = row(p, "6420")
-    assert (mcd.rank_preseason, mcd.rank_current) == (40, 14)
+    assert (mcd.rank_preseason, mcd.rank_current, mcd.rank_l14) == (40, 14, 5)
 
 
 def test_average_stats_group_without_season_raises():
@@ -437,7 +447,7 @@ def test_default_view_live_has_no_current_rank():
     p = parse_team_page(
         live("roto", "team_1801.html"), "1801", "12", date(2026, 11, 26), WARSAW
     )
-    assert all(r.rank_current is None for r in p.rows)
+    assert all(r.rank_current is None and r.rank_l14 is None for r in p.rows)
     assert row(p, "6420").rank_preseason == 40
 
 

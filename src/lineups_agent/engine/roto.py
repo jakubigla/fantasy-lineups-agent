@@ -33,6 +33,7 @@ __all__ = [
     "FLOOR_SAT",
     "PACE_BEHIND",
     "MissingRanks",
+    "form_rank",
     "is_top",
     "plan_roto",
     "rank_floor",
@@ -106,14 +107,16 @@ def rank_floor(teams: int | None, slot_counts: Mapping[str, int], cfg: RotoConfi
     return max(cfg.top_n, math.ceil(cfg.floor_factor * teams * active))
 
 
-def _floor_rank(row: RosterRow, use_preseason: bool) -> int | None:
-    """The rank in use, else the other one (a player with no games yet)."""
-    first, second = (
-        (row.rank_preseason, row.rank_current)
-        if use_preseason
-        else (row.rank_current, row.rank_preseason)
-    )
-    return first if first is not None else second
+def form_rank(row: RosterRow, use_preseason: bool) -> float | None:
+    """How good a non-top player is now: the mean of the season and last-14-days
+    per-game ranks (either one alone if the other is missing), else the preseason
+    rank. In the preseason weeks: the preseason rank, else the current one."""
+    if use_preseason:
+        return row.rank_preseason if row.rank_preseason is not None else row.rank_current
+    ranks = [r for r in (row.rank_current, row.rank_l14) if r is not None]
+    if ranks:
+        return sum(ranks) / len(ranks)
+    return row.rank_preseason
 
 
 def _week(league: LeagueInfo, today: date) -> int | None:
@@ -164,19 +167,18 @@ def _behind_slots(
     }
 
 
-def _projected_key(
-    top: Collection[str], projected: Mapping[str, float]
+def _form_key(
+    top: Collection[str], below: Collection[str], use_preseason: bool
 ) -> Callable[[RosterRow], tuple]:
-    """Order key: top players by rank, then projected non-top players by BBM
-    value (highest first), then unprojected ones by rank."""
+    """Order key: top players by rank, then players above the floor, then those
+    below it, each by form rank (no rank last), then by rank."""
 
     def key(r: RosterRow) -> tuple:
         if r.yahoo_id in top:
-            return (0, 0, 0.0, *_fallback_key(r))
-        value = projected.get(r.yahoo_id)
-        if value is None:
-            return (1, 1, 0.0, *_fallback_key(r))
-        return (1, 0, -value, *_fallback_key(r))
+            return (0, 0.0, *_fallback_key(r))
+        form = form_rank(r, use_preseason)
+        group = 2 if r.yahoo_id in below else 1
+        return (group, form if form is not None else math.inf, *_fallback_key(r))
 
     return key
 
@@ -193,13 +195,14 @@ def plan_roto(
     priority: Sequence[str] | None = None,
     claude_bench: Sequence[str] = (),
     pregame: bool = False,
-    projected: Mapping[str, float] | None = None,
 ) -> Plan:
     """Plan one roto league's lineup.
 
     - Top players start like in H2H, ahead of every non-top player.
-    - Rank floor (``rank_floor``, sized by ``league.num_teams``): a player
-      ranked below it (or with no rank) never moves into an active slot, and
+    - Non-top players are ordered by ``form_rank`` (season and last-14-days
+      per-game rank; the preseason rank in the preseason weeks).
+    - Rank floor (``rank_floor``, sized by ``league.num_teams``): a player whose
+      form rank is below it (or who has no rank) never moves into an active slot, and
       plans after every player above it. Exempt: forced-start notes, and
       hand starts (BN in ``saved``, active on Yahoo), who may keep their slot;
       a below-floor player the agent started itself goes back to BN. Each one
@@ -231,11 +234,6 @@ def plan_roto(
       slots. Otherwise the H2H choice points apply, without pace-blocked
       players among the overflow candidates.
 
-    ``projected`` (yahoo id -> BBM daily value) orders non-top players instead
-    of Yahoo rank: highest value first, unprojected players after every
-    projected one (then by rank). Top players keep the rank order and stay
-    first; players below the floor come last. None plans by rank alone.
-
     Preseason weeks use ``rank_preseason``, or ``rank_current`` if no non-IL
     row has a preseason rank. Raises ``MissingRanks`` when the rank in use is
     missing on every non-IL row.
@@ -262,16 +260,10 @@ def plan_roto(
     below: set[str] = set()
     if floor is not None:
         for r in rows:
-            rank = _floor_rank(r, use_preseason)
-            if r.yahoo_id not in top and (rank is None or rank > floor):
+            form = form_rank(r, use_preseason)
+            if r.yahoo_id not in top and (form is None or form > floor):
                 below.add(r.yahoo_id)
-
-    base_key = (
-        _projected_key(top, projected) if projected is not None else _fallback_key
-    )
-
-    def order_key(r: RosterRow) -> tuple:
-        return (r.yahoo_id in below, *base_key(r))
+    order_key = _form_key(top, below, use_preseason)
 
     warnings: list[str] = []
     ahead = _ahead_slots(page, league, gp, today, cfg.pace_tolerance)
