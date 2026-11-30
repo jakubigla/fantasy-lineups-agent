@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-0f766e?style=flat-square">
+  <img alt="version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-0f766e?style=flat-square">
   <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude_Code-plugin-d97757?style=flat-square&logo=claude&logoColor=white">
   <img alt="macOS LaunchAgent" src="https://img.shields.io/badge/macOS-LaunchAgent-555555?style=flat-square&logo=apple&logoColor=white">
   <img alt="lineup moves only" src="https://img.shields.io/badge/Yahoo-lineup_moves_only-15803d?style=flat-square">
