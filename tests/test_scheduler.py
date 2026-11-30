@@ -310,7 +310,6 @@ class H:
         self.moves: dict[str, list[Move]] = {}
         self.power_checks: list[datetime] = []
         self.alerted: list[tuple[str, str]] = []
-        self.projections = object()  # the BBM source the daemon must forward
         self.reloads = 0
         self.jumps: dict[datetime, float] = {}  # at this time, the next sleep loses N s
         self.sleeps: list[float] = []
@@ -343,7 +342,6 @@ class H:
             caffeinate=self.caf,
             ac_power=self.ac_power,
             summaries_dir=self.summaries,
-            projections=self.projections,
         )
 
     # fakes
@@ -391,10 +389,8 @@ class H:
         cfg,
         pregame=False,
         only_leagues=None,
-        projections=None,
     ):
         assert session.account == account
-        assert projections is self.projections
         assert session.own_teams is None or session.own_teams == {
             (lg.league_id, lg.team_id) for lg in leagues
         }

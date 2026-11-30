@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, get_args
 from zoneinfo import ZoneInfo
 
-from lineups_agent import bbm, daemon, paths, runner
+from lineups_agent import daemon, paths, runner
 from lineups_agent.adviser.claude import Adviser
 from lineups_agent.browser.login import login
 from lineups_agent.browser.session import (
@@ -157,7 +157,6 @@ def _run_once(args: argparse.Namespace) -> int:
     notes = NotesStore(paths.notes_file())
     alerts = Alerts(store)
     adviser = Adviser(cfg.claude, store)
-    projections = bbm.make_source(cfg.claude)
     blocks = daemon.GuardBlocks()
     sessions = _sessions(cfg, store, blocks)
     rows: list[list[str]] = []
@@ -186,7 +185,6 @@ def _run_once(args: argparse.Namespace) -> int:
                     outcomes = runner.run_pass(
                         session, account, leagues, fdates, now,
                         store=store, notes=notes, adviser=adviser, alerts=alerts, cfg=cfg,
-                        projections=projections,
                     )
             except NeedsLogin:
                 print(f"{account}: {_PASS_PROBLEMS['needs_login'].format(a=account)}")

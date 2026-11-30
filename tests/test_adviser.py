@@ -611,17 +611,16 @@ def test_build_packet_carries_slot_types_for_roto_margin():
     assert "slot_types" not in h2h
 
 
-def test_build_packet_carries_bbm_values_for_roto_candidates():
+def test_build_packet_carries_last_14_rank_when_known():
+    from dataclasses import replace
+
     league, page, plan, notes, pace = _item("R1", "roto")
-    projected = {plan.choice.candidates[0]: 0.31234}  # rounded: hash churns less
-    (part,) = build_packet(
-        [(league, page, plan, notes, pace, projected)], at("12:00")
-    )["leagues"]
-    values = [c.get("bbm_value") for c in part["candidates"]]
-    assert values[0] == 0.31 and all(v is None for v in values[1:])
-    # Without projections the key stays out (and the packet hash is unchanged).
-    (plain,) = build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"]
-    assert all("bbm_value" not in c for c in plain["candidates"])
+    rows = tuple(replace(r, rank_l14=33) if r.yahoo_id == "p2" else r for r in page.rows)
+    page = replace(page, rows=rows)
+    (part,) = build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"]
+    assert [c.get("rank_last14") for c in part["candidates"]] == [33, None, None]
+    # Unknown: the key stays out (and the packet hash is unchanged).
+    assert all("rank_last14" not in c for c in part["candidates"][1:])
 
 
 def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(

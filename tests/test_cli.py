@@ -203,7 +203,7 @@ def wired(monkeypatch):
     )
 
     def fake_run_pass(session, account, leagues, fdates, now, **k):
-        assert "projections" in k  # the BBM source reaches the pass
+        assert "projections" not in k  # no BBM: roto plans from Yahoo ranks
         seen.append((account, k["cfg"].mode, len(fdates)))
         k["store"].log("pass", {"account": account, "result": "ok"}, now)
         return [_outcome(k["cfg"].mode == "shadow")]

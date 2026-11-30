@@ -52,6 +52,7 @@ class RosterRow:
     locked: bool
     rank_current: int | None
     rank_preseason: int | None
+    rank_l14: int | None = None  # per-game rank over the last 14 days (Ranks view)
 
 
 @dataclass(frozen=True)

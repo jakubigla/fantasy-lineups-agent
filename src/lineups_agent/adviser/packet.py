@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from collections.abc import Mapping
 from datetime import datetime
 
 from lineups_agent.engine.notes import Note
@@ -12,14 +11,11 @@ __all__ = ["BUILD_HINT", "PacketItem", "build_packet", "packet_hash"]
 
 BUILD_HINT = "use h2h-advisor analyze_week for this league's build"
 
-# (league, page, plan, active notes, roto pace info or None[, BBM values or None])
-PacketItem = (
-    tuple[LeagueInfo, TeamPage, Plan, list[Note], dict | None]
-    | tuple[LeagueInfo, TeamPage, Plan, list[Note], dict | None, Mapping[str, float] | None]
-)
+# (league, page, plan, active notes, roto pace info or None)
+PacketItem = tuple[LeagueInfo, TeamPage, Plan, list[Note], dict | None]
 
 
-def _candidate(row: RosterRow, projected: Mapping[str, float] | None = None) -> dict:
+def _candidate(row: RosterRow) -> dict:
     out = {
         "id": row.yahoo_id,
         "name": row.name,
@@ -30,9 +26,8 @@ def _candidate(row: RosterRow, projected: Mapping[str, float] | None = None) -> 
         "rank_current": row.rank_current,
         "rank_preseason": row.rank_preseason,
     }
-    if projected and row.yahoo_id in projected:
-        # BBM projection for this date; rounded so small reloads keep the packet hash.
-        out["bbm_value"] = round(projected[row.yahoo_id], 2)
+    if row.rank_l14 is not None:  # roto Ranks view: per-game rank, last 14 days
+        out["rank_last14"] = row.rank_l14
     return out
 
 
@@ -49,7 +44,6 @@ def _league_part(
     plan: Plan,
     notes: list[Note],
     pace: dict | None,
-    projected: Mapping[str, float] | None = None,
 ) -> dict:
     if plan.choice is None:
         raise ValueError(f"plan for {league.league_id} has no choice point")
@@ -71,7 +65,7 @@ def _league_part(
         part["slot_types"] = list(plan.choice.slot_types)
     part.update(
         candidates=[
-            _candidate(rows[pid], projected)
+            _candidate(rows[pid])
             for pid in plan.choice.candidates
             if pid in rows
         ],

@@ -52,7 +52,7 @@ def _priority(
     """Forced-start players first, then ``first`` (in fallback order), then
     ``top`` players, then everyone else; ``top`` and everyone else each in
     ``priority`` order (unknown ids ignored), then the fallback order (current
-    rank, preseason rank, name; ``key`` replaces it, e.g. roto's BBM order)."""
+    rank, preseason rank, name; ``key`` replaces it, e.g. roto's form order)."""
     fallback = [r.yahoo_id for r in sorted(rows, key=key or _fallback_key)]
     order = [pid for pid in fallback if pid in forced]
     order += [pid for pid in fallback if pid in first and pid not in forced]
@@ -214,7 +214,7 @@ def _plan(
     ``priority`` (roto top-100). ``strict_pins``: the main assignment raises
     ValueError instead of dropping a BN pin (roto relaxes pace first).
     ``order_key`` replaces the fallback order (Yahoo rank) everywhere: roto
-    passes BBM's projection order for non-top players.
+    passes its form-rank order (season and last-14-days rank).
 
     ``bench_filter(row)`` decides which ``claude_bench`` ids are honoured; the
     default (H2H) honours only players named by an active ``bench`` or

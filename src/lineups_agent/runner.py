@@ -20,7 +20,6 @@ from selectolax.lexbor import LexborHTMLParser
 
 from lineups_agent.adviser.claude import AdviceAnswer, Adviser
 from lineups_agent.adviser.packet import build_packet, packet_hash
-from lineups_agent.bbm import BbmTimeout, DayProjections, ProjectionSource
 from lineups_agent.browser.session import (
     BrowserBusy,
     FetchFailed,
@@ -78,7 +77,6 @@ SETTINGS_KEY = "settings"
 CLAUDE_FAILS = 3  # fallbacks in a row before the "claude" alert
 CLAUDE_FAILING = "Claude keeps failing; using rules-only lineups"
 _EVENT_WINDOW = timedelta(days=7)
-BBM_PREGAME_MAX_AGE = timedelta(minutes=45)  # older BBM data is reloaded before a game
 # A save Yahoo did not keep is sent once more at most (this pass or a later one).
 REJECTED = "rejected"
 MAX_REJECTED = 2
@@ -371,7 +369,6 @@ class _Pass:
         alerts: AlertSink,
         cfg: Config,
         pregame: bool,
-        projections: ProjectionSource | None = None,
     ) -> None:
         self.session = session
         self.account = account
@@ -387,10 +384,6 @@ class _Pass:
         self.outcomes: list[LeagueOutcome] = []
         self.failed: set[str] = set()  # leagues skipped for the rest of the pass
         self.gp: dict[str, GamesPlayed] = {}
-        self.projections = projections
-        self.bbm: dict[date, DayProjections | None] = {}  # per fdate, this pass
-        self.bbm_alerted = False
-        self.bbm_dead = False  # a timeout: no more BBM calls this pass
 
     # -- driver ----------------------------------------------------------------
 
@@ -550,17 +543,16 @@ class _Pass:
         IL already sits in the slot of the player leaving it, who starts on BN. If
         that roster can't be planned (no room on BN), the real page is planned.
         """
-        projected = self._projected(t, page)
         view = self._view(t, page)
         if view is not page:
             try:
-                return self._plan_page(t, view, saved, answer, projected)
+                return self._plan_page(t, view, saved, answer)
             except ValueError:
                 self._log(
                     "il_swap_skipped",
                     {"league": t.league.league_id, "fdate": t.fdate.isoformat()},
                 )
-        return self._plan_page(t, page, saved, answer, projected)
+        return self._plan_page(t, page, saved, answer)
 
     def _view(self, t: _Target, page: TeamPage) -> TeamPage:
         """``swapped_view(page)``, or ``page`` once a swap save was rejected for
@@ -575,7 +567,6 @@ class _Pass:
         page: TeamPage,
         saved: Lineup | None,
         answer: AdviceAnswer | None,
-        projected: dict[str, float] | None,
     ) -> Plan:
         priority = list(answer.start_priority) if answer else None
         bench = list(answer.bench) if answer else []
@@ -604,7 +595,6 @@ class _Pass:
                 priority=priority,
                 claude_bench=bench,
                 pregame=t.pregame,
-                projected=projected,
             )
         except MissingRanks as exc:
             self._alert(
@@ -630,39 +620,6 @@ class _Pass:
             "slots": {s: [p, n, ahead[s]] for s, (p, n) in t.gp.items()},
         }
 
-    def _projected(self, t: _Target, page: TeamPage) -> dict[str, float] | None:
-        """BBM daily values of ``page``'s players (roto), or None to plan by rank."""
-        if t.league.scoring != "roto" or self.projections is None:
-            return None
-        if t.fdate not in self.bbm and self.bbm_dead:
-            self.bbm[t.fdate] = None
-        if t.fdate not in self.bbm:
-            max_age = BBM_PREGAME_MAX_AGE if t.pregame else None
-            try:
-                self.bbm[t.fdate] = self.projections.day(t.fdate, max_age)
-            except Exception as exc:  # noqa: BLE001 - BBM must never cost a lineup
-                self.bbm[t.fdate] = None
-                self.bbm_dead = self.bbm_dead or isinstance(exc, BbmTimeout)
-                self._log(
-                    "bbm_unavailable", {"fdate": t.fdate.isoformat(), "error": str(exc)}
-                )
-                if not self.bbm_alerted:
-                    self.bbm_alerted = True
-                    self._alert(
-                        f"bbm:{self.account}",
-                        "Basketball Monster unavailable",
-                        f"Roto lineups go by Yahoo rank for now: {exc}",
-                    )
-        day = self.bbm[t.fdate]
-        if day is None:
-            return None
-        try:
-            values = {r.yahoo_id: day.value_for(r) for r in page.rows}
-        except Exception as exc:  # noqa: BLE001 - odd BBM data: plan by rank
-            self._log("bbm_unavailable", {"fdate": t.fdate.isoformat(), "error": repr(exc)})
-            return None
-        return {pid: v for pid, v in values.items() if v is not None}
-
     # -- Claude ------------------------------------------------------------------
 
     def _advise(self, todo: Sequence[_Work], fdate: date) -> None:
@@ -681,7 +638,6 @@ class _Pass:
                     w.plan,
                     self.notes.active(fdate, w.target.league.league_id),
                     self._pace(w.target),
-                    self._projected(w.target, w.page),
                 )
                 for w in asking
             ],
@@ -1048,7 +1004,6 @@ def run_pass(
     cfg: Config,
     pregame: bool = False,
     only_leagues: set[str] | None = None,
-    projections: ProjectionSource | None = None,
 ) -> list[LeagueOutcome]:
     """One pass over ``leagues`` for ``fdates`` (first = today, the rest pre-set,
     rules-only). In shadow mode nothing is submitted.
@@ -1072,7 +1027,6 @@ def run_pass(
         alerts=alerts,
         cfg=cfg,
         pregame=pregame,
-        projections=projections,
     )
     result = "error"
     try:

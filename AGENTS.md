@@ -43,7 +43,7 @@ uv run lineups discover <account>              # save sanitized pages for parser
 - **Never run `lineups run-once --live-ok`, `lineups mode live` or `lineups install`** on the
   user's machine unless they ask. They write to Yahoo or change the running daemon.
 - No test touches a live site. Parsers are tested against saved fixtures in
-  `tests/fixtures/{yahoo,bbm}/`.
+  `tests/fixtures/yahoo/`.
 
 ## Map
 
@@ -54,7 +54,6 @@ uv run lineups discover <account>              # save sanitized pages for parser
 | `runner.py` | One pass for one account: fetch, plan, ask Claude once, validate, write, verify. |
 | `engine/` | Pure logic: `matching` (players to slots), `h2h` and `roto` planners, `eligibility`, `manual` (kept user changes), `notes`, `validate` (last check before a save). |
 | `adviser/` | The packet Claude sees and the headless `claude -p` call. Any failure returns `None` and the rules decide. |
-| `bbm.py` | Basketball Monster day projections, read through the h2h-advisor plugin's MCP server. |
 | `yahoo/urls.py`, `yahoo/parsers.py` | Yahoo URLs; HTML in, models out, no I/O. |
 | `browser/guard.py` + `guard_rules.toml` | **The write guard.** A pure decision for every outgoing request. Deny by default; one POST shape allowed. |
 | `browser/session.py`, `browser/login.py` | Guarded session per account profile, 4–9 s pacing, daily page cap; the plain login window. |

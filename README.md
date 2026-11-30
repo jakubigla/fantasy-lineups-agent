@@ -78,8 +78,8 @@ writes nothing until you tell it to go live.
 - **Yahoo Fantasy NBA**: one account for head-to-head leagues (`h2h`) and one for rotisserie
   leagues (`roto`), with daily lineups.
 - **Optional: [h2h-advisor](https://github.com/jakubigla/h2h-advisor).** When it is installed,
-  Claude can use its read-only tools for H2H builds, and roto leagues are ordered by Basketball
-  Monster daily projections. Without it, the agent uses Yahoo ranks.
+  Claude can use its read-only tools for H2H builds. Roto never needs it: players are ordered
+  by Yahoo's season and last-14-days per-game ranks.
 
 ## Shadow first
 
@@ -143,7 +143,7 @@ a 03:00 tip in Europe still belongs to the previous day.
     <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more players can play than there are slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
   </tr>
   <tr>
-    <td valign="top"><b>📊 H2H and roto</b><br><sub>H2H: every slot that can hold a player with a game holds one. Roto: top-100 players always start; players ranked below a floor sized by the league (0.75 × teams × active slots, never under 100) never move into a slot; the rest start while the games-played pace allows.</sub></td>
+    <td valign="top"><b>📊 H2H and roto</b><br><sub>H2H: every slot that can hold a player with a game holds one. Roto: top-100 players always start; the rest go by form (season and last-14-days rank), those below a floor sized by the league (0.75 × teams × active slots, never under 100) never move into a slot, and the others start while the games-played pace allows.</sub></td>
     <td valign="top"><b>✋ Respects your choices</b><br><sub>If you bench or start someone by hand, it keeps that for the day. It still fixes empty slots, players with no game and late scratches.</sub></td>
     <td valign="top"><b>👀 Shadow first</b><br><sub>Plans and reports without writing until you switch to live. Each save is re-read to confirm Yahoo kept it, and a cap on writes per league per day stops a runaway.</sub></td>
   </tr>

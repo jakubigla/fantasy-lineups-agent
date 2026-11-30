@@ -25,6 +25,7 @@ def make_row(
     locked: bool = False,
     rank: int | None = None,
     rank_preseason: int | None = None,
+    rank_l14: int | None = None,
 ) -> RosterRow:
     return RosterRow(
         yahoo_id=yahoo_id,
@@ -37,6 +38,7 @@ def make_row(
         locked=locked,
         rank_current=rank,
         rank_preseason=rank_preseason,
+        rank_l14=rank_l14,
     )
 
 
