@@ -1,0 +1,84 @@
+# The loop's merge approvals: posts `mise run loop:approvals merge`'s result as the
+# `loop:approvals` commit status on the PR head, which main's ruleset requires: pending while
+# it waits for CI's `check` or the owner's approved:merge on a high-risk PR, failure when a proof is
+# missing, success once every proof holds. It reruns when a label or the PR body changes and
+# when CI completes; a push removes approved:merge. On success on a ready PR with no auto-merge
+# request, and only with the App's token below, it turns auto-merge on, pinned to the head, so a PR
+# made ready by hand lands with no agent action; it never replaces a request `mise run loop:land` made. The job itself is named
+# `approvals`, so its own check run never stands in for the status.
+# It runs with the job's github.token unless the repo variable APPROVALS_APP_CLIENT_ID and the
+# secret APPROVALS_APP_PRIVATE_KEY name a GitHub App: then with that App's token, so a merge
+# this job makes starts main's push workflows and the merge queue's CI, which one made with
+# github.token does not. Without the App it posts the status only and loop:land lands the PR.
+name: Approvals
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+  # The verifier's verdict is a review: a new or dismissed one updates the status.
+  pull_request_review:
+    types: [submitted, dismissed]
+  # A green `check` updates the status without a new push. This runs main's copy of the
+  # workflow and checks out main, never the PR's code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [completed]
+  # The queue's commit gets success: a PR is queued only once its status was green.
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  # An event the job skips gets a group of its own, so it never cancels a run that posts the status.
+  group: >-
+      ${{ (github.event_name == 'merge_group'
+      || ((github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && !github.event.pull_request.draft && github.actor != 'dependabot[bot]')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'))
+      && format('approvals-{0}', github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || github.sha)
+      || format('approvals-skipped-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  approvals:
+    # A dependabot PR's own run has a read-only token; its status comes from the CI completion run.
+    if: >-
+      ${{ github.repository == 'jakubigla/fantasy-lineups-agent' && (github.event_name == 'merge_group'
+      || ((github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && !github.event.pull_request.draft && github.actor != 'dependabot[bot]')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # turns on auto-merge, or merges when nothing is pending
+      issues: write # adds risk:high to a PR the gate finds high risk
+      pull-requests: write # removes approved:merge on a push; turns on auto-merge
+      checks: read
+      actions: read # approvals.py reads each check run's workflow (checkSuite.workflowRun)
+      statuses: write # posts loop:approvals
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Optional: the App needs the same permissions as this job, on this repo.
+      - id: app
+        if: ${{ vars.APPROVALS_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.APPROVALS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.APPROVALS_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-actions: read
+          permission-statuses: write
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install_args: uv # approvals.py runs with uv run, which installs its PyYAML; gh is on the runner
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token != '' }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MISE_TASK_RUN_AUTO_INSTALL: "false"
+        run: mise run ci:approvals
