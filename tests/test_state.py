@@ -2,6 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from lineups_agent.models import Fills
 from lineups_agent.state import StateStore
 
 D1 = date(2026, 11, 26)
@@ -91,3 +92,16 @@ def test_page_counter_per_account_per_day(store):
     assert store.count("pages:h2h", D1) == 2
     today[0] = D2
     assert counter("h2h") == 1
+
+
+def test_latest_fills_on_or_before_the_date(store):
+    a = Fills(started=frozenset({"1"}), benched=frozenset({"2"}))
+    b = Fills(started=frozenset(), benched=frozenset({"3"}))
+    assert store.latest_fills("51006", D1) is None
+    store.save_fills("51006", D1, a)
+    store.save_fills("51006", D1 + timedelta(days=2), b)
+    assert store.latest_fills("51006", D1 - timedelta(days=1)) is None
+    assert store.latest_fills("51006", D1) == a
+    assert store.latest_fills("51006", D2) == a
+    assert store.latest_fills("51006", D1 + timedelta(days=5)) == b
+    assert store.latest_fills("other", D2) is None

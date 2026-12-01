@@ -321,6 +321,7 @@ def test_instructions_cover_the_rules():
         "top 100",
         "preseason rank in the first 3 weeks",
         "when he has a game",
+        "keep their slots",
     ):
         assert phrase in text, phrase
     assert "top-ranked" not in text

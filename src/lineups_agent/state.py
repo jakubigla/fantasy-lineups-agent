@@ -1,4 +1,5 @@
-"""SQLite state store: saved lineups, Claude answer cache, daily counters, event log, alert throttle."""
+"""SQLite state store: saved lineups, the agent's fills, Claude answer cache,
+daily counters, event log, alert throttle."""
 
 import json
 import sqlite3
@@ -7,7 +8,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from lineups_agent.models import Lineup
+from lineups_agent.models import Fills, Lineup
 from lineups_agent.paths import Account
 
 SCHEMA_VERSION = 1
@@ -16,6 +17,9 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lineups (
     league TEXT NOT NULL, fdate TEXT NOT NULL, lineup TEXT NOT NULL,
+    PRIMARY KEY (league, fdate));
+CREATE TABLE IF NOT EXISTS fills (
+    league TEXT NOT NULL, fdate TEXT NOT NULL, fills TEXT NOT NULL,
     PRIMARY KEY (league, fdate));
 CREATE TABLE IF NOT EXISTS answers (
     league TEXT NOT NULL, fdate TEXT NOT NULL, input_hash TEXT NOT NULL, answer TEXT NOT NULL,
@@ -76,6 +80,27 @@ class StateStore:
             (league, fdate.isoformat()),
         )
         return json.loads(row[0]) if row else None
+
+    def save_fills(self, league: str, fdate: date, fills: Fills) -> None:
+        body = {"started": sorted(fills.started), "benched": sorted(fills.benched)}
+        self._write(
+            "INSERT OR REPLACE INTO fills VALUES (?, ?, ?)",
+            (league, fdate.isoformat(), json.dumps(body)),
+        )
+
+    def latest_fills(self, league: str, fdate: date) -> Fills | None:
+        """The fills saved for ``fdate``, else for the latest date before it."""
+        row = self._one(
+            "SELECT fills FROM fills WHERE league=? AND fdate<=? "
+            "ORDER BY fdate DESC LIMIT 1",
+            (league, fdate.isoformat()),
+        )
+        if row is None:
+            return None
+        body = json.loads(row[0])
+        return Fills(
+            started=frozenset(body["started"]), benched=frozenset(body["benched"])
+        )
 
     def cache_answer(
         self, league: str, fdate: date, input_hash: str, answer_json: str

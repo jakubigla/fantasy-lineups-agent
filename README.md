@@ -140,11 +140,11 @@ a 03:00 tip in Europe still belongs to the previous day.
   <tr>
     <td width="33%" valign="top"><b>🛡️ Lineup moves only</b><br><sub>A request guard allows Yahoo reads and exactly one write: the roster form for your own team, with every field checked. Adds, drops, trades and claims are blocked before they leave the browser.</sub></td>
     <td width="33%" valign="top"><b>🌙 Late-scratch swaps</b><br><sub>Checks each game 60, 25 and 5 minutes before tip-off and swaps a ruled-out starter for a bench player whose game has not started.</sub></td>
-    <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more players can play than there are slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
+    <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more bench players can play than there are open slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
   </tr>
   <tr>
-    <td valign="top"><b>📊 H2H and roto</b><br><sub>H2H: every slot that can hold a player with a game holds one. Roto: top-100 players always start; the rest go by form (season and last-14-days rank), those below a floor sized by the league (0.75 × teams × active slots, never under 100) never move into a slot, and the others start while the games-played pace allows.</sub></td>
-    <td valign="top"><b>✋ Respects your choices</b><br><sub>If you bench or start someone by hand, it keeps that for the day. It still fixes empty slots, players with no game and late scratches.</sub></td>
+    <td valign="top"><b>📊 H2H and roto</b><br><sub>It never benches a starter who plays: it only fills slots left empty or held by a player with no game or ruled out. H2H: every such slot that a bench player with a game can take gets one. Roto: top-100 bench players fill first; the rest go by form (season and last-14-days rank), those below a floor sized by the league (0.75 × teams × active slots, never under 100) never fill a slot, and the others fill while the games-played pace allows.</sub></td>
+    <td valign="top"><b>✋ Respects your choices</b><br><sub>Your starters stay in. If you bench or start someone by hand, it keeps that for the day. When a starter it covered for can play again, he gets his slot back.</sub></td>
     <td valign="top"><b>👀 Shadow first</b><br><sub>Plans and reports without writing until you switch to live. Each save is re-read to confirm Yahoo kept it, and a cap on writes per league per day stops a runaway.</sub></td>
   </tr>
   <tr>

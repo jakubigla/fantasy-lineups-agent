@@ -45,18 +45,23 @@ def _priority(
     rows: Sequence[RosterRow],
     priority: Sequence[str] | None,
     forced: Collection[str],
-    first: Collection[str] = (),
+    first: Sequence[Collection[str]] = (),
     top: Collection[str] = (),
     key: OrderKey | None = None,
 ) -> list[str]:
-    """Forced-start players first, then ``first`` (in fallback order), then
-    ``top`` players, then everyone else; ``top`` and everyone else each in
-    ``priority`` order (unknown ids ignored), then the fallback order (current
-    rank, preseason rank, name; ``key`` replaces it, e.g. roto's form order)."""
+    """Forced-start players first, then each group of ``first`` in turn (each
+    in fallback order), then ``top`` players, then everyone else; ``top`` and
+    everyone else each in ``priority`` order (unknown ids ignored), then the
+    fallback order (current rank, preseason rank, name; ``key`` replaces it,
+    e.g. roto's form order)."""
     fallback = [r.yahoo_id for r in sorted(rows, key=key or _fallback_key)]
     order = [pid for pid in fallback if pid in forced]
-    order += [pid for pid in fallback if pid in first and pid not in forced]
     seen = set(order)
+    for group in first:
+        for pid in fallback:
+            if pid in group and pid not in seen:
+                seen.add(pid)
+                order.append(pid)
     known = set(fallback)
     for group in (top, known):
         for pid in (*(priority or ()), *fallback):
@@ -201,13 +206,22 @@ def _plan(
     top: Collection[str] = (),
     strict_pins: bool = False,
     order_key: OrderKey | None = None,
+    starters: Collection[str] | None = None,
 ) -> Plan:
     """Plan one league's lineup.
 
-    Priority: forced-start players, then must-start players (kept manual
-    starts; in pre-game also every starter who can still play), then
-    ``priority``, then the fallback order. Must-start players may be moved
-    to another slot to cover a scratch.
+    The agent fills slots; it never benches a starter who can play.
+    ``starters`` is the user's lineup (``engine.manual.user_starters``: the
+    agent's own earlier fills taken out, the starters it benched put back);
+    None means everyone active on the page. Each of them who can play
+    (protected) keeps an active place, though he may move to another slot to
+    cover someone. Bench notes and kept manual benches still sit them.
+
+    Priority: forced-start players, then the must-start players in this order:
+    kept manual starts, protected starters already active, protected starters
+    on BN (back from the agent's own cover, so only into a place a fill
+    holds), and in pre-game every other starter who can still play; then
+    ``priority``, then the fallback order.
 
     ``allowed_override`` replaces ``row.allowed_slots`` per player (roto pace).
     ``top`` players come right after the must-start players, ahead of
@@ -218,7 +232,8 @@ def _plan(
 
     ``bench_filter(row)`` decides which ``claude_bench`` ids are honoured; the
     default (H2H) honours only players named by an active ``bench`` or
-    ``guidance`` note. Players the user started by hand are never benched on
+    ``guidance`` note. A protected starter needs such a note whatever the
+    filter, and players the user started by hand are never benched on
     Claude's word.
 
     Last resort: an active place nobody else can fill (its starter is out, has
@@ -251,6 +266,12 @@ def _plan(
 
     kept = kept_choices(saved, current, can)
     playable = can - kept.benched
+    mine = (
+        {pid for pid, slot in current.items() if _is_active(slot)}
+        if starters is None
+        else set(starters)
+    )
+    protected = (mine & playable) - {r.yahoo_id for r in rows if r.locked}
 
     if bench_filter is None:
 
@@ -260,8 +281,12 @@ def _plan(
     advice_held = {
         pid
         for pid in claude_bench
-        if pid in playable and pid not in kept.started and bench_filter(by_id[pid])
+        if pid in playable
+        and pid not in kept.started
+        and bench_filter(by_id[pid])
+        and (pid not in protected or norm[pid] in advice_notes)
     }
+    protected -= advice_held
     playable -= advice_held
     held = note_held | kept.benched | advice_held
 
@@ -269,7 +294,12 @@ def _plan(
     staying = (
         {pid for pid in playable if _is_active(current[pid])} if pregame else set()
     )
-    must = kept.started | staying
+    must = (
+        kept.started,
+        {pid for pid in protected if _is_active(current[pid])},
+        protected,
+        staying,
+    )
     slot_fixed = {r.yahoo_id for r in rows if r.locked or r.slot in IL_SLOTS}
 
     def assign(
@@ -346,18 +376,22 @@ def _plan(
             trial_assign,
         )
     else:
+        keeps = kept.started | protected
+        keep_order = (kept.started, must[1], protected)
         candidates = tuple(
             pid
             for pid in fallback_order
-            if pid in playable and pid not in slot_fixed and pid not in kept.started
+            if pid in playable and pid not in slot_fixed and pid not in keeps
         )
         places = sum(n for slot, n in slot_counts.items() if _is_active(slot))
-        taken = sum(1 for pid in slot_fixed | kept.started if _is_active(lineup[pid]))
+        taken = sum(1 for pid in slot_fixed | keeps if _is_active(lineup[pid]))
         # A real choice: some benched candidate could start in a maximum
-        # assignment that keeps the forced and kept starts.
+        # assignment that keeps the forced, kept and protected starts.
         if places > taken and any(
             _is_active(
-                assign(_priority(rows, [pid], forced, kept.started, top=top, key=order_key))[pid]
+                assign(
+                    _priority(rows, [pid], forced, keep_order, top=top, key=order_key)
+                )[pid]
             )
             for pid in candidates
             if lineup[pid] == BENCH
@@ -388,5 +422,9 @@ def plan_h2h(
     priority: Sequence[str] | None = None,
     claude_bench: Sequence[str] = (),
     pregame: bool = False,
+    starters: Collection[str] | None = None,
 ) -> Plan:
-    return _plan(page, now, notes, today, saved, priority, claude_bench, pregame)
+    return _plan(
+        page, now, notes, today, saved, priority, claude_bench, pregame,
+        starters=starters,
+    )

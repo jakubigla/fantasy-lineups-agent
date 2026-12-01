@@ -36,6 +36,7 @@ from lineups_agent.engine.il_swaps import (
     illegal_resolved,
     swapped_view,
 )
+from lineups_agent.engine.manual import fills_for, user_starters
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.engine.roto import (
     FLOOR_RELAXED,
@@ -272,6 +273,7 @@ class _Work:
     target: _Target
     page: TeamPage
     saved: Lineup | None  # None in shadow mode
+    starters: frozenset[str]  # the user's lineup on the page (user_starters)
     plan: Plan
     answer: AdviceAnswer | None = None
     fallback_reason: str | None = None
@@ -527,7 +529,10 @@ class _Pass:
         # Shadow reads the real saved lineup (so a preview keeps the user's
         # choices) but never writes that key; see ``shadow:<league>`` below.
         saved = self.store.saved_lineup(lid, fdate)
-        return _Work(t, page, saved, self._plan(t, page, saved, None))
+        starters = user_starters(lineup_of(page), self.store.latest_fills(lid, fdate))
+        return _Work(
+            t, page, saved, starters, self._plan(t, page, saved, None, starters)
+        )
 
     def _plan(
         self,
@@ -535,9 +540,11 @@ class _Pass:
         page: TeamPage,
         saved: Lineup | None,
         answer: AdviceAnswer | None,
+        starters: frozenset[str],
     ) -> Plan:
         """Plan ``page``; ``kept`` comes from ``kept_choices(saved, lineup_of(page),
         playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too).
+        ``starters`` is the user's lineup the planner keeps (``user_starters``).
 
         The planners see ``self._view(t, page)``: an out player Yahoo lets go to
         IL already sits in the slot of the player leaving it, who starts on BN. If
@@ -546,13 +553,13 @@ class _Pass:
         view = self._view(t, page)
         if view is not page:
             try:
-                return self._plan_page(t, view, saved, answer)
+                return self._plan_page(t, view, saved, answer, starters)
             except ValueError:
                 self._log(
                     "il_swap_skipped",
                     {"league": t.league.league_id, "fdate": t.fdate.isoformat()},
                 )
-        return self._plan_page(t, page, saved, answer)
+        return self._plan_page(t, page, saved, answer, starters)
 
     def _view(self, t: _Target, page: TeamPage) -> TeamPage:
         """``swapped_view(page)``, or ``page`` once a swap save was rejected for
@@ -567,6 +574,7 @@ class _Pass:
         page: TeamPage,
         saved: Lineup | None,
         answer: AdviceAnswer | None,
+        starters: frozenset[str],
     ) -> Plan:
         priority = list(answer.start_priority) if answer else None
         bench = list(answer.bench) if answer else []
@@ -582,6 +590,7 @@ class _Pass:
                     priority=priority,
                     claude_bench=bench,
                     pregame=t.pregame,
+                    starters=starters,
                 )
             return plan_roto(
                 page,
@@ -595,6 +604,7 @@ class _Pass:
                 priority=priority,
                 claude_bench=bench,
                 pregame=t.pregame,
+                starters=starters,
             )
         except MissingRanks as exc:
             self._alert(
@@ -683,7 +693,7 @@ class _Pass:
             if w.answer is None:
                 continue
             try:
-                w.plan = self._plan(w.target, w.page, w.saved, w.answer)
+                w.plan = self._plan(w.target, w.page, w.saved, w.answer, w.starters)
                 w.fallback_reason = None
             except Exception as exc:  # noqa: BLE001 - keep the rules plan
                 self._log(
@@ -816,6 +826,7 @@ class _Pass:
                 )
         elif not moves:
             self._save(t, _baseline(plan.lineup, page, work.saved, plan.kept))
+            self._remember(t, work.starters, plan.lineup)
         else:
             written = self._write(work)
             wrote, problems = written.wrote, written.problems
@@ -856,6 +867,11 @@ class _Pass:
 
     def _save(self, t: _Target, lineup: Lineup) -> None:
         self.store.save_lineup(t.league.league_id, t.fdate, lineup)
+
+    def _remember(self, t: _Target, starters: frozenset[str], lineup: Lineup) -> None:
+        """Record the agent's own changes in ``lineup`` (on Yahoo now) against
+        the user's ``starters``, for this date and the dates after it."""
+        self.store.save_fills(t.league.league_id, t.fdate, fills_for(starters, lineup))
 
     def _response(self, t: _Target, html: str) -> TeamPage | None:
         """The page Yahoo returned after the POST, if it is a usable team page
@@ -926,6 +942,7 @@ class _Pass:
             )
             if verified:
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
+                self._remember(t, work.starters, plan.lineup)
                 return done(True, [])
             fresh = self._read(t)
             if _holds(page, plan.lineup, fresh):  # it landed after all
@@ -934,6 +951,7 @@ class _Pass:
                     {"league": lid, "fdate": fdate.isoformat(), "attempt": attempt},
                 )
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
+                self._remember(t, work.starters, plan.lineup)
                 return done(True, [])
             self.store.bump(rejected, fdate)  # sent and not kept: a rejection
             if any(m.to_slot in IL_SLOTS for m in diff(page, plan.lineup)):
@@ -941,13 +959,14 @@ class _Pass:
             saved = _agent_made(saved, page, plan.lineup, fresh)
             if saved is not None:
                 self._save(t, saved)
+            self._remember(t, work.starters, lineup_of(fresh))
             if failure is not None:
                 return done(False, [self._fetch_failed(league, fdate, failure)])
             if attempt == 2:
                 break
             if _illegal_blocks(fresh):
                 raise self._illegal(league)
-            fresh_plan = self._plan(t, fresh, saved, work.answer)
+            fresh_plan = self._plan(t, fresh, saved, work.answer, work.starters)
             problems = validate(fresh, fresh_plan.lineup)
             if problems:
                 self._invalid(t, problems)
@@ -956,6 +975,7 @@ class _Pass:
                 self._save(
                     t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept)
                 )
+                self._remember(t, work.starters, fresh_plan.lineup)
                 return done(True, [])
             page, plan = fresh, fresh_plan
         self._alert(

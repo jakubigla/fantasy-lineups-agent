@@ -101,11 +101,17 @@ def test_top100_always_starts_even_when_ahead(tmp_path):
     assert p.warnings == ()
 
 
-def test_non_top_benched_when_slot_ahead(tmp_path):
-    rows = [make_row("depth", UTIL, slot="Util", tip="02:00", rank=150)]
+def test_non_top_bench_player_cannot_fill_slot_ahead(tmp_path):
+    rows = [make_row("depth", UTIL, tip="02:00", rank=150)]
     p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD)
     assert p.lineup == {"depth": "BN"}
     assert p.choice is None
+
+
+def test_non_top_starter_keeps_slot_ahead_of_pace(tmp_path):
+    rows = [make_row("depth", UTIL, slot="Util", tip="02:00", rank=150)]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, AHEAD)
+    assert p.lineup == {"depth": "Util"}
 
 
 def test_on_pace_non_top_starts(tmp_path):
@@ -231,7 +237,7 @@ def test_unknown_season_start_uses_current_rank(tmp_path):
     # Preseason top, current non-top: with no season start the current rank
     # applies, so Claude's bench list is honoured for him.
     rows = [
-        make_row("riser", UTIL, slot="Util", tip="02:00", rank=150, rank_preseason=80),
+        make_row("riser", UTIL, tip="02:00", rank=150, rank_preseason=80),
         make_row("other", UTIL, tip="02:00", rank=160),
     ]
     p = plan(
@@ -279,8 +285,8 @@ def test_bench_note_beats_top(tmp_path):
 
 def test_claude_bench_only_for_non_top(tmp_path):
     rows = [
-        make_row("star", UTIL, slot="Util", tip="02:00", rank=5),
-        make_row("depth", UTIL, slot="Util", tip="02:00", rank=150),
+        make_row("star", UTIL, tip="02:00", rank=5),
+        make_row("depth", UTIL, tip="02:00", rank=150),
         make_row("spare", UTIL, tip="02:00", rank=160),
     ]
     p = plan(
@@ -301,14 +307,14 @@ def test_kept_manual_start_beats_pace(tmp_path):
 
 
 def test_pace_relaxed_when_bench_cannot_hold_everyone(tmp_path):
-    # Three non-top Util-only players, BN holds one: someone must stay in Util.
+    # Three non-top Util-only agent fills, BN holds one: someone must stay in Util.
     rows = [
         make_row(
             f"p{i}", UTIL, slot="Util" if i < 3 else "BN", tip="02:00", rank=100 + i
         )
         for i in range(1, 4)
     ]
-    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, AHEAD)
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, AHEAD, starters=set())
     assert sum(1 for s in p.lineup.values() if s == BENCH) == 1
     assert "pace_relaxed" in p.warnings
 
@@ -503,7 +509,7 @@ def test_kept_bench_is_not_a_margin_candidate(tmp_path):
 
 def test_form_rank_orders_non_top_players(tmp_path):
     rows = [
-        make_row("vet", UTIL, slot="Util", tip="02:00", rank=140, rank_l14=250),
+        make_row("vet", UTIL, tip="02:00", rank=140, rank_l14=250),
         make_row("hot", UTIL, tip="02:00", rank=160, rank_l14=90),
     ]
     p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
@@ -540,14 +546,14 @@ def test_preseason_weeks_ignore_last_14(tmp_path):
 
 
 def test_pace_relax_lifts_best_form_first(tmp_path):
-    # Three non-top Util-only players, BN holds two: pace must relax for one,
+    # Three non-top Util-only agent fills, BN holds two: pace must relax for one,
     # and it is the best in form, not the best by season rank.
     rows = [
         make_row("p1", UTIL, slot="Util", tip="02:00", rank=101, rank_l14=300),
         make_row("p2", UTIL, slot="Util", tip="02:00", rank=102, rank_l14=250),
         make_row("p3", UTIL, tip="02:00", rank=103, rank_l14=103),
     ]
-    p = plan(tmp_path, rows, {"Util": 2, "BN": 2}, AHEAD)
+    p = plan(tmp_path, rows, {"Util": 2, "BN": 2}, AHEAD, starters=set())
     assert starters(p.lineup) == {"p3"}
     assert "pace_relaxed" in p.warnings
 
@@ -618,21 +624,37 @@ def test_below_floor_hand_start_keeps_his_slot(tmp_path):
 
 
 @pytest.mark.parametrize("saved", [None, {"old": "Util"}])
-def test_below_floor_agent_start_goes_back_to_bench(tmp_path, saved):
-    # Started by the agent (or never seen by it): the floor applies.
+def test_below_floor_agent_fill_goes_back_to_bench(tmp_path, saved):
+    # The agent's own fill, not the user's starter: the floor applies.
     rows = [make_row("old", UTIL, slot="Util", tip="02:00", rank=266)]
-    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, saved=saved)
+    p = plan(
+        tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, saved=saved, starters=set()
+    )
     assert p.lineup == {"old": "BN"}
     assert "floor_sat:old:150" in p.warnings
 
 
-def test_benched_player_above_floor_replaces_below_floor_starter(tmp_path):
+def test_bench_player_above_floor_replaces_below_floor_agent_fill(tmp_path):
     rows = [
         make_row("trash", UTIL, slot="Util", tip="02:00", rank=266),
         make_row("good", UTIL, tip="02:00", rank=149),
     ]
-    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=league(teams=200))
+    p = plan(
+        tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=league(teams=200),
+        starters=set(),
+    )
     assert p.lineup == {"trash": "BN", "good": "Util"}
+
+
+def test_below_floor_starter_keeps_his_slot(tmp_path):
+    # A starter with a game is never benched, however low his rank.
+    rows = [
+        make_row("keegan", UTIL, slot="Util", tip="02:00", rank=221, rank_l14=230),
+        make_row("good", UTIL, tip="02:00", rank=149),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=league(teams=200))
+    assert p.lineup == {"keegan": "Util", "good": "BN"}
+    assert not any(w.startswith("floor_sat") for w in p.warnings)
 
 
 def test_below_floor_starter_cannot_move_to_another_slot(tmp_path):
@@ -707,6 +729,55 @@ def test_floor_relaxed_best_ranked_first_when_bench_is_full(tmp_path):
         make_row("c", UTIL, tip="02:00", rank=280),
     ]
     saved = {"a": "Util", "b": "Util", "c": BENCH}  # the agent's own starts
-    p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE, lg=BIG, saved=saved)
+    p = plan(
+        tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE, lg=BIG, saved=saved,
+        starters=set(),
+    )
     assert p.lineup == {"a": "Util", "c": "Util", "b": "BN"}
     assert p.warnings == ("floor_relaxed",)  # pace was never lifted
+
+
+# --- keep the user's starters ---------------------------------------------------
+
+
+def test_top_bench_player_does_not_displace_a_starter(tmp_path):
+    rows = [
+        make_row("depth", UTIL, slot="Util", tip="02:00", rank=150),
+        make_row("star", UTIL, tip="02:00", rank=5),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE)
+    assert p.lineup == {"depth": "Util", "star": "BN"}
+    assert p.choice is None
+
+
+def test_claude_bench_needs_a_note_for_a_starter(tmp_path):
+    rows = [
+        make_row("depth", UTIL, slot="Util", tip="02:00", rank=150),
+        make_row("spare", UTIL, tip="02:00", rank=160),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 1}, ON_PACE, claude_bench=["depth"])
+    assert p.lineup == {"depth": "Util", "spare": "BN"}
+
+
+FA_SLOTS = {"F": 1, "Util": 1, "BN": 2}
+F_AHEAD = {"F": (60, 82), "Util": (40, 82)}
+FU = ("F", "Util", "BN")
+
+
+def test_starter_does_not_move_into_slot_ahead_to_make_room(tmp_path):
+    rows = [
+        make_row("p", FU, slot="Util", tip="02:00", rank=150),
+        make_row("x", FU, tip="02:00", rank=160),
+    ]
+    p = plan(tmp_path, rows, FA_SLOTS, F_AHEAD)
+    assert p.lineup == {"p": "Util", "x": "BN"}
+
+
+def test_returning_starter_takes_slot_ahead_when_nothing_else_fits(tmp_path):
+    # The agent benched r (no game) and started f; r can play again.
+    rows = [
+        make_row("r", ("F", "BN"), tip="02:00", rank=150),
+        make_row("f", ("F", "BN"), slot="F", tip="02:00", rank=120),
+    ]
+    p = plan(tmp_path, rows, FA_SLOTS, F_AHEAD, starters={"r"})
+    assert p.lineup == {"r": "F", "f": "BN"}

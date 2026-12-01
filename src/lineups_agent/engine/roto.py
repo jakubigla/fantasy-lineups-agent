@@ -1,10 +1,11 @@
 """Roto lineup planner: H2H rules plus the top-100 rule, a rank floor sized by
 the league, and games-played pace.
 
-Top players (by Yahoo rank) are planned exactly like H2H. Players ranked below
-the floor never move into an active slot; other players may not take a slot
-whose type is ahead of the games-played pace. Both are per-player allowed-slot
-overrides on the shared H2H planner. Pure logic.
+As in H2H, a starter who can play is never benched; these rules only decide
+who fills an open slot. Top players (by Yahoo rank) fill first. Players ranked
+below the floor never move into an active slot; other players may not take a
+slot whose type is ahead of the games-played pace. Both are per-player
+allowed-slot overrides on the shared H2H planner. Pure logic.
 """
 
 import math
@@ -195,17 +196,24 @@ def plan_roto(
     priority: Sequence[str] | None = None,
     claude_bench: Sequence[str] = (),
     pregame: bool = False,
+    starters: Collection[str] | None = None,
 ) -> Plan:
     """Plan one roto league's lineup.
 
-    - Top players start like in H2H, ahead of every non-top player.
+    - The user's starters (``starters``, as in H2H; None: everyone active on
+      the page) and hand starts who can play keep an active slot: the rules
+      below only pick who fills an open one. Such a starter skips the floor; he
+      takes a slot that isn't ahead of pace, or keeps his own, whichever lets
+      more players play; another ahead slot only when that keeps more of the
+      user's starters playing.
+    - Top players fill open slots like in H2H, ahead of every non-top player.
     - Non-top players are ordered by ``form_rank`` (season and last-14-days
       per-game rank; the preseason rank in the preseason weeks).
     - Rank floor (``rank_floor``, sized by ``league.num_teams``): a player whose
       form rank is below it (or who has no rank) never moves into an active slot, and
-      plans after every player above it. Exempt: forced-start notes, and
-      hand starts (BN in ``saved``, active on Yahoo), who may keep their slot;
-      a below-floor player the agent started itself goes back to BN. Each one
+      plans after every player above it. Exempt: forced-start notes and the
+      user's starters; a below-floor player the agent started itself (not in
+      ``starters``) goes back to BN. Each one
       who sits while a slot is open (empty, or held by someone who can't play)
       gets a warning ``floor_sat:<id>:<floor>``, and each slot type he could
       have filled that is more than
@@ -264,6 +272,18 @@ def plan_roto(
             if r.yahoo_id not in top and (form is None or form > floor):
                 below.add(r.yahoo_id)
     order_key = _form_key(top, below, use_preseason)
+    current = {r.yahoo_id: r.slot for r in rows}
+    mine = (
+        {pid for pid, slot in current.items() if _is_active(slot)}
+        if starters is None
+        else set(starters)
+    )
+    if saved is not None:  # hand starts: BN when the agent saved, active now
+        mine |= {
+            pid
+            for pid, slot in current.items()
+            if _is_active(slot) and saved.get(pid) == BENCH
+        }
 
     warnings: list[str] = []
     ahead = _ahead_slots(page, league, gp, today, cfg.pace_tolerance)
@@ -275,6 +295,9 @@ def plan_roto(
     restricted: dict[str, tuple[str, ...]] = {}  # pace only
     floored: dict[str, tuple[str, ...]] = {}  # below the floor (maybe pace too)
     exempt: dict[str, tuple[str, ...]] = {}  # started: may keep the current slot
+    # The user's starters: off ahead slots if possible, else in their own.
+    guarded: dict[str, tuple[str, ...]] = {}
+    guarded_own: dict[str, tuple[str, ...]] = {}
     by_note: dict[str, tuple[str, ...]] = {}  # forced start: not restricted
     for r in sorted(rows, key=order_key):
         if (
@@ -288,14 +311,19 @@ def plan_roto(
         started = _is_active(r.slot) and (
             pregame or (saved is not None and saved.get(r.yahoo_id) == BENCH)
         )
+        if r.yahoo_id in mine:  # the floor never benches the user's starter
+            off = tuple(s for s in r.allowed_slots if s not in ahead)
+            if off != r.allowed_slots:
+                guarded[r.yahoo_id] = off
+                own = tuple(s for s in r.allowed_slots if s not in ahead or s == r.slot)
+                if own != r.allowed_slots:
+                    guarded_own[r.yahoo_id] = own
+            continue
         paced = tuple(
             s for s in r.allowed_slots if s not in ahead or (started and s == r.slot)
         )
-        # The floor keeps a hand start (BN when the agent saved, active on
-        # Yahoo now) in his slot; the agent's own earlier starts are not kept.
-        hand = _is_active(r.slot) and saved is not None and saved.get(r.yahoo_id) == BENCH
         allowed = (
-            tuple(s for s in paced if not _is_active(s) or (hand and s == r.slot))
+            tuple(s for s in paced if not _is_active(s))
             if r.yahoo_id in below
             else paced
         )
@@ -325,25 +353,49 @@ def plan_roto(
             top=top,
             strict_pins=strict,
             order_key=order_key,
+            starters=mine,
         )
+
+    able = {r.yahoo_id for r in rows if can_play(r, now, benched_by_note=False)}
+
+    def kept_on(plan: Plan) -> tuple[int, int]:
+        """(the user's starters playing, players playing)."""
+        on = {pid for pid in able if _is_active(plan.lineup[pid])}
+        return len(on & mine), len(on)
 
     def solve(prio: Sequence[str] | None, lift: Collection[str]) -> _Solved:
         """Plan with the pace restriction except for ``lift``, and the floor.
         If the lineup doesn't fit, lift the best-ranked pace restrictions one at
         a time, then the floor ones, with every BN pin kept; only with both
-        fully lifted may BN pins drop."""
+        fully lifted may BN pins drop. The user's starters stay off ahead slots
+        unless that benches one of them."""
         paced = [(k, v) for k, v in restricted.items() if k not in lift]
         items = paced + list(floored.items())
         attempts = [(n, True) for n in range(len(items) + 1)] + [(len(items), False)]
         for i, (lifted, strict) in enumerate(attempts):
             left = dict(items[lifted:])
-            override = {**exempt, **left}
-            try:
-                plan = run(prio, override, strict)
-            except ValueError:
+            # Off ahead slots, then in his own; the most players playing wins.
+            # Any slot only if that keeps more of the user's starters playing.
+            tiers = [guarded, guarded_own, {}] if guarded else [{}]
+            best: tuple[Plan, _Override] | None = None
+            for n, tier in enumerate(tiers):
+                override = {**exempt, **tier, **left}
+                try:
+                    plan = run(prio, override, strict)
+                except ValueError:
+                    continue
+                better = best is None or (
+                    kept_on(plan)[0] > kept_on(best[0])[0]
+                    if n == 2
+                    else kept_on(plan) > kept_on(best[0])
+                )
+                if better:
+                    best = (plan, override)
+            if best is None:
                 if i == len(attempts) - 1:
-                    raise
+                    raise ValueError(f"{page.league_id}: no lineup fits")
                 continue
+            plan, override = best
             return _Solved(
                 plan,
                 override,
