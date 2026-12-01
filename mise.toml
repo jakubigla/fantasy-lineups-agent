@@ -77,12 +77,12 @@ case "$mode" in
     ;;
   frozen)
     apm install --frozen --target "$agent_targets"
-    apm audit --ci --no-policy
+    apm audit --ci --no-policy --no-drift  # root skills/ is the plugin's product; apm's drift replay wants it deployed (apm 0.33.0)
     ;;
 esac
 apm compile --clean
 apm compile --validate
-apm audit --ci --no-policy
+apm audit --ci --no-policy --no-drift  # root skills/ is the plugin's product; apm's drift replay wants it deployed (apm 0.33.0)
 # Add native-output validation for every implemented coding agent here.
 if [ -f .mcp.json ]; then python3 -m json.tool .mcp.json >/dev/null; fi
 if [ -f .codex/config.toml ]; then python3 -c 'import tomllib; tomllib.load(open(".codex/config.toml", "rb"))'; fi

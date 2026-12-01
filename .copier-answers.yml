@@ -4,7 +4,7 @@ _commit: v0.12.1.post2
 _src_path: gh:jakubigla/project-templates
 agent_layer_mode: compiled
 author: Jakub Igla
-description: A new software/python project.
+description: "A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a small Claude Code plugin to talk to it. On Yahoo it only moves players between active slots and the bench on the user's own teams, plus one-for-one IL swaps."
 email: jakub.igla@gmail.com
 engineering_loop: true
 github_repository: jakubigla/fantasy-lineups-agent

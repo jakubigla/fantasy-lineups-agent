@@ -1,6 +1,6 @@
 name: fantasy-lineups-agent
 version: 0.1.0
-description: "A new software/python project."
+description: "A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a small Claude Code plugin to talk to it. On Yahoo it only moves players between active slots and the bench on the user's own teams, plus one-for-one IL swaps."
 author: "Jakub Igla"
 # Add each coding agent's APM mapping here. Claude Code and Codex are the
 # currently implemented and acceptance-tested integrations.

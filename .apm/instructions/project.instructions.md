@@ -5,7 +5,7 @@ applyTo: "**"
 
 # fantasy-lineups-agent
 
-A new software/python project.
+A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a small Claude Code plugin to talk to it. On Yahoo it only moves players between active slots and the bench on the user's own teams, plus one-for-one IL swaps.
 
 Replace this seed with durable project-wide coding agent instructions.
 
