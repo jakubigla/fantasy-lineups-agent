@@ -9,15 +9,30 @@ dependencies = ["playwright", "selectolax", "mcp"]
 lineups = "lineups_agent.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "pytest-cov>=7.1", "pytest-testmon>=2.2", "diff-cover>=10.3"]
 
 [build-system]
 requires = ["uv_build>=0.8,<0.12"]
 build-backend = "uv_build"
 
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP", "C4", "SIM"]
+ignore = ["E501"]  # line length is enforced by the formatter, not the linter
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B018"]
+
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 addopts = "-m 'not browser and not live'"
 markers = [
   "browser: needs a real browser session",
   "live: hits live services",
 ]
+
+[tool.coverage.run]
+source = ["src"]
