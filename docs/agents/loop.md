@@ -5,7 +5,7 @@ Replace each prompt with this project's fact; keep the headings.
 
 ## Owner
 
-Who owns this repository and answers the loop's questions (a GitHub handle).
+@jakubigla
 
 ## Proof on a branch
 
