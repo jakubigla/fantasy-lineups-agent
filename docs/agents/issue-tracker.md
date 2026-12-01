@@ -26,8 +26,14 @@ it. Uncomment an optional section to use it.
 
 ```yaml
 components:
-  area:src: the package under `src/`
-  area:tests: the tests under `tests/`
+  area:engine: the pure planning in `engine/` (matching, the H2H and roto planners, eligibility, kept user changes, notes, IL swaps, validate) and its tests
+  area:guard: the write guard (`browser/guard.py`, `guard_rules.toml`) and `tests/test_guard.py`
+  area:browser: the guarded Chrome session per account (`browser/session.py`), pacing and page cap, and the login window
+  area:yahoo: Yahoo URLs and parsers (`yahoo/`), `discover`, the fixtures in `tests/fixtures/yahoo/` and `scripts/sanitize_fixture.py`
+  area:adviser: the packet Claude sees and the headless `claude -p` call (`adviser/`)
+  area:daemon: the always-on loop and one pass (`daemon.py`, `scheduler.py`, `runner.py`), state, alerts, summaries and power (`state.py`, `notify.py`, `power.py`)
+  area:cli: the `lineups` commands (`cli.py`), the LaunchAgent install, `config.toml` loading and paths (`config.py`, `paths.py`)
+  area:plugin: the Claude Code plugin, meaning the MCP server (`chat_server.py`), `skills/lineups/` and `.claude-plugin/`
   area:tooling: mise tasks, git hooks, CI workflows and agent configuration
   area:docs: the README and the docs outside `docs/agents/`
 
@@ -52,6 +58,10 @@ board:
 
 ## Never on GitHub
 
-What must never appear in an issue, comment, commit message or PR, such as
-customer data, credentials or private figures, and what to write instead.
-"None" is an answer.
+Anything that identifies the owner's Yahoo leagues or accounts: real league or team ids,
+league, team or manager names, Yahoo account emails, cookies, crumbs, Chrome profile contents,
+or Yahoo pages that skipped `scripts/sanitize_fixture.py`. The same goes for raw lines from
+`agent.log`, `daemon.log`, the state DB, notes, summaries and `config.toml`, which hold all of
+these. Write `League N` / `Team N` and fake league ids, as the fixtures do, `h2h` / `roto` for
+the accounts, and `<data>` for the data directory. Quote a log line only once it has been
+redacted that way. NBA player names are public and may appear.

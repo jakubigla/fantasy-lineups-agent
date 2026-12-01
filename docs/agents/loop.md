@@ -9,16 +9,51 @@ Replace each prompt with this project's fact; keep the headings.
 
 ## Proof on a branch
 
-The commands that run this change where a person can see it working before
-review, and where the result is (a URL, a file, a command's output).
+The installed daemon runs the main checkout's code (the LaunchAgent is
+`uv run --directory <main checkout> lineups daemon`), never a worktree's, so a branch runs
+only through commands started from its worktree:
+
+- **A pass against Yahoo:** `uv run lineups run-once --account <h2h|roto>` from the
+  worktree. It is a shadow pass whatever the mode: it reads Yahoo through the guarded Chrome
+  on the owner's logged-in profile and writes nothing. It is up when it prints the table,
+  one row per league and date (`account league fdate moves kept problems advice mode`),
+  and exits 0. The log is `<data>/agent.log` (default
+  `~/.local/share/fantasy-lineups-agent/`), and `uv run lineups status` shows that run's
+  alerts. Never pass `--live-ok` and never run `lineups mode live`. The pass uses the same
+  state DB, daily Claude cap (20) and 400-page budget as the daemon, so run it once per
+  proof, not in a loop. `browser busy` means the daemon or a login window holds the profile:
+  try again in a few minutes. `needs login` is an owner step (`uv run lineups login <account>`).
+- **Engine, parser and guard changes** are proved on recorded data with their own test
+  files (`uv run pytest tests/<file> -q`): parsers against the sanitized pages in
+  `tests/fixtures/yahoo/`, the guard in `tests/test_guard.py`.
+- **The plugin:** `uv run lineups chat-serve` (MCP on stdio), or `claude --plugin-dir .` from
+  the worktree and then `/mcp`. Set `LINEUPS_AGENT_HOME` to a scratch dir first, so
+  `add_note` and `set_mode` don't change the owner's notes or mode.
+- **The LaunchAgent:** `uv run lineups install --dry-run` prints the plist and installs
+  nothing.
+- **After a change:** run `uv sync` once `pyproject.toml` or `uv.lock` changes. Once main has
+  pulled the merge, the daemon runs the new code only after a restart
+  (`launchctl kickstart -k gui/$(id -u)/com.fantasy-lineups-agent`), which the owner does
+  or asks for. Its first heartbeat comes after the first day pass, so `status` shows "not
+  running" for a few minutes.
 
 Keep this line: a demo goes on the PR through the `demo` skill's script; when it refuses, stop and report.
 
 ## Acceptance references
 
-What a new result is checked against, in order of preference: references the
-code did not produce, such as the owner's evidence, an external source, a
-recomputation or an invariant.
+1. **Yahoo itself:** the team page re-read after a save, or the lineup the owner sees in the
+   account's Chrome, and each player's own slot options and game status on the page just read.
+2. **The owner's evidence:** a lineup, a scratch or a choice the owner reports, given as
+   `League N` / `Team N`.
+3. **Recorded Yahoo pages:** the sanitized fixtures in `tests/fixtures/yahoo/`, which show
+   what Yahoo served, not what the parser expects.
+4. **Recomputation by hand** of the rules the README states: the roto floor
+   `max(top_n, 0.75 × teams × active slots)`, games-played pace, the T-60/T-25/T-5 check
+   times, the fantasy date in `America/Los_Angeles`.
+5. **Invariants:** a starter who plays is never benched; slot counts are unchanged; every
+   player sits only in a slot his own options allow; no locked player moves; IL never gains or
+   loses a player; shadow writes nothing; the guard lets out only the one own-team
+   `editroster` POST.
 
 ## Approvals
 
@@ -69,18 +104,45 @@ what it means to keep, such as `.github/rulesets/**`.
 
 ## Risk criteria
 
-Optional. What makes a change risky here beyond the `risk` rule, in words,
-which the verifier reads when it judges a change's risk.
+A change is high risk when it could weaken the promise that the only change made on Yahoo is
+an own-team lineup move, plus one-for-one IL swaps:
+
+- the guard (`browser/guard.py`, `guard_rules.toml`): a new host, a looser
+  `action_patterns` entry or `[lineup_post]` field, or any request that doesn't go through
+  the guarded session;
+- the write path (`browser/session.py`, `runner.py`, `engine/validate.py`,
+  `engine/il_swaps.py`): a save that can skip validation or the re-read, retry a rejected save
+  more than once, pass `writes_per_league_day`, move a locked player, change IL by a net
+  player, or write in shadow mode;
+- the planners (`engine/h2h`, `engine/roto`, `engine/manual`) deciding who *sits* rather than
+  who fills, or reading the user's starters differently;
+- how the mode is set (`set_mode`, `lineups mode`, `--live-ok`);
+- login handling: fetching a login host, filling credentials, or working around bot
+  detection;
+- a fixture or test data that skipped `scripts/sanitize_fixture.py`;
+- a scheduler, power or adviser change that could leave a lineup unset overnight, such as a
+  Claude call without its timeout, cap or rules fallback.
+
+A parser change that could read a page wrongly without raising is high risk too, since a
+misread page becomes a save.
 
 ## In use
 
-Who and what uses this project, and so how a finding is judged: by what a user
-or the pipeline hits in use, or also by what a hostile input could do.
+One person, the owner, on their own Mac: the daemon runs unattended as a LaunchAgent through
+the European night, on two Yahoo accounts (`h2h`, `roto`), and the plugin runs in their Claude
+Code sessions over stdio. There are no other users and no network listener. Judge a finding by
+what the overnight passes hit on real Yahoo pages, and by its cost: a lineup left unset or a
+wrong save costs points the owner finds only the next morning. Hostile input counts at one
+boundary: Yahoo's pages and Claude's answers are untrusted, and nothing in them may lead to a
+request beyond an own-team lineup save. A changed Yahoo layout is a core path: it must become
+an alert, never a crash or a write.
 
 ## Worktree
 
-The command that creates a worktree for a branch, and anything to run before
-removing one.
+`git worktree add .worktrees/<branch> -b <branch> <base>` from the main checkout
+(`.worktrees/` is gitignored), then `mise run setup:dev` in the new worktree (`uv sync` and the
+git hooks). Never run `lineups install` from a worktree, since the plist would point the daemon
+at it. Nothing needs to run before removing one.
 
 ## Ledger
 
@@ -88,4 +150,6 @@ The path of the file that lists known limitations, one line each.
 
 ## Verifier checklist
 
-The path of any checks the verifier runs beyond the gate, or "None".
+`.claude/agents/guard-reviewer.md`, for any change under `src/lineups_agent/browser/`,
+`runner.py`, `engine/validate.py` or `guard_rules.toml`: its five checks (guard bypass, rule
+loosening, write safety, login handling, data leaks).
