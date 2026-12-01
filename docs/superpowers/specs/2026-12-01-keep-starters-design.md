@@ -2,8 +2,8 @@
 
 ## Why
 
-On 2026-11-30 the roto rank floor benched Keegan Murray (healthy, with a game) in four leagues
-and left the slots open. The H2H planner does the same in a quieter way: every pass rebuilds the
+The roto rank floor benched a healthy starter with a game in several leagues and left the slots
+open. The H2H planner does the same in a quieter way: every pass rebuilds the
 whole lineup by Yahoo rank, so a starter with a game loses his slot to a better-ranked bench
 player. Yahoo rank knows nothing about a team's build, so those swaps can work against it.
 
@@ -42,19 +42,28 @@ the latest record on or before E:
     starters = (active on the page − record.started) ∪ (record.benched on BN on the page)
 
 and protects those who can play. After each save (or a pass with nothing to change) it records
-the new lineup against those starters. A user's own change still wins through `kept_choices`. A
-record never reaches a date before its own.
+the new lineup against those starters. A record never reaches a date before its own.
+
+Must-starts go in this order: kept manual starts, the user's starters already active, then the
+user's starters on BN coming back from the agent's cover, then (pre-game) every other active
+player who can play. So a returning starter only takes a place one of the agent's fills holds:
+a hand start, or the user's own pick in the fill's old slot, keeps it.
+
+On the first pass after the upgrade there is no record yet, so the lineup on Yahoo counts as the
+user's, fills included.
 
 ## Roto details
 
 - Protected starters skip the rank floor entirely.
-- Pace: a protected starter may keep his slot or take any slot type that isn't ahead of pace. Only
-  if that would bench one of them is the pace lifted for protected starters.
+- Pace: a protected starter takes a slot type that isn't ahead of pace, or keeps his own,
+  whichever lets more players play. He moves into another ahead slot only if that keeps more of
+  the user's starters playing.
 - Below-floor fills the agent made itself still go back to BN (unchanged).
 
 ## Not changed
 
-Guard, validate, IL swaps, the pre-game late-swap check (it already kept healthy starters), notes.
+Guard, validate, IL swaps and notes. The pre-game check still keeps every active player who can
+play, the agent's fills after the user's starters.
 
 ## Testing
 

@@ -647,7 +647,7 @@ def test_bench_player_above_floor_replaces_below_floor_agent_fill(tmp_path):
 
 
 def test_below_floor_starter_keeps_his_slot(tmp_path):
-    # Keegan Murray, 2026-11-30: a starter with a game is never benched.
+    # A starter with a game is never benched, however low his rank.
     rows = [
         make_row("keegan", UTIL, slot="Util", tip="02:00", rank=221, rank_l14=230),
         make_row("good", UTIL, tip="02:00", rank=149),

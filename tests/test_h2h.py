@@ -508,3 +508,43 @@ def test_claude_bench_needs_a_note_for_a_starter(tmp_path):
     ]
     p = plan(rows, {"Util": 1, "BN": 1}, store(tmp_path), claude_bench=["S"])
     assert p.lineup == {"S": "Util", "B": "BN"}
+
+
+def test_pregame_returning_starter_beats_the_agents_fill(tmp_path):
+    # R was out at the day pass, the agent started F; R is upgraded before tip.
+    rows = [
+        make_row("R", UTIL, slot="BN", tip="02:00", rank=200),
+        make_row("F", UTIL, slot="Util", tip="02:00", rank=50),
+    ]
+    p = plan_h2h(
+        make_page(rows, {"Util": 1, "BN": 1}), NOW, store(tmp_path), TODAY, None,
+        pregame=True, starters={"R"},
+    )
+    assert p.lineup == {"R": "Util", "F": "BN"}
+
+
+def test_hand_start_beats_a_returning_starter(tmp_path):
+    # The agent benched R (out) for F; the user then put G in for F by hand.
+    rows = [
+        make_row("R", UTIL, slot="BN", tip="02:00", rank=20),
+        make_row("F", UTIL, slot="BN", tip="02:00", rank=50),
+        make_row("G", UTIL, slot="Util", tip="02:00", rank=200),
+    ]
+    p = plan_h2h(
+        make_page(rows, {"Util": 1, "BN": 2}), NOW, store(tmp_path), TODAY,
+        {"R": "BN", "F": "Util", "G": "BN"}, starters={"G", "R"},
+    )
+    assert p.lineup == {"R": "BN", "F": "BN", "G": "Util"}
+
+
+def test_active_starter_beats_a_returning_starter(tmp_path):
+    # A carried-forward date: the user's own pick G holds F's old slot.
+    rows = [
+        make_row("R", UTIL, slot="BN", tip="02:00", rank=20),
+        make_row("G", UTIL, slot="Util", tip="02:00", rank=200),
+    ]
+    p = plan_h2h(
+        make_page(rows, {"Util": 1, "BN": 1}), NOW, store(tmp_path), TODAY, None,
+        starters={"G", "R"},
+    )
+    assert p.lineup == {"R": "BN", "G": "Util"}

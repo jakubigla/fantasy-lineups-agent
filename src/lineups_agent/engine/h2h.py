@@ -45,18 +45,23 @@ def _priority(
     rows: Sequence[RosterRow],
     priority: Sequence[str] | None,
     forced: Collection[str],
-    first: Collection[str] = (),
+    first: Sequence[Collection[str]] = (),
     top: Collection[str] = (),
     key: OrderKey | None = None,
 ) -> list[str]:
-    """Forced-start players first, then ``first`` (in fallback order), then
-    ``top`` players, then everyone else; ``top`` and everyone else each in
-    ``priority`` order (unknown ids ignored), then the fallback order (current
-    rank, preseason rank, name; ``key`` replaces it, e.g. roto's form order)."""
+    """Forced-start players first, then each group of ``first`` in turn (each
+    in fallback order), then ``top`` players, then everyone else; ``top`` and
+    everyone else each in ``priority`` order (unknown ids ignored), then the
+    fallback order (current rank, preseason rank, name; ``key`` replaces it,
+    e.g. roto's form order)."""
     fallback = [r.yahoo_id for r in sorted(rows, key=key or _fallback_key)]
     order = [pid for pid in fallback if pid in forced]
-    order += [pid for pid in fallback if pid in first and pid not in forced]
     seen = set(order)
+    for group in first:
+        for pid in fallback:
+            if pid in group and pid not in seen:
+                seen.add(pid)
+                order.append(pid)
     known = set(fallback)
     for group in (top, known):
         for pid in (*(priority or ()), *fallback):
@@ -212,9 +217,11 @@ def _plan(
     (protected) keeps an active place, though he may move to another slot to
     cover someone. Bench notes and kept manual benches still sit them.
 
-    Priority: forced-start players, then must-start players (protected
-    starters, kept manual starts; in pre-game also every starter who can still
-    play), then ``priority``, then the fallback order.
+    Priority: forced-start players, then the must-start players in this order:
+    kept manual starts, protected starters already active, protected starters
+    on BN (back from the agent's own cover, so only into a place a fill
+    holds), and in pre-game every other starter who can still play; then
+    ``priority``, then the fallback order.
 
     ``allowed_override`` replaces ``row.allowed_slots`` per player (roto pace).
     ``top`` players come right after the must-start players, ahead of
@@ -287,7 +294,12 @@ def _plan(
     staying = (
         {pid for pid in playable if _is_active(current[pid])} if pregame else set()
     )
-    must = kept.started | protected | staying
+    must = (
+        kept.started,
+        {pid for pid in protected if _is_active(current[pid])},
+        protected,
+        staying,
+    )
     slot_fixed = {r.yahoo_id for r in rows if r.locked or r.slot in IL_SLOTS}
 
     def assign(
@@ -365,6 +377,7 @@ def _plan(
         )
     else:
         keeps = kept.started | protected
+        keep_order = (kept.started, must[1], protected)
         candidates = tuple(
             pid
             for pid in fallback_order
@@ -376,7 +389,9 @@ def _plan(
         # assignment that keeps the forced, kept and protected starts.
         if places > taken and any(
             _is_active(
-                assign(_priority(rows, [pid], forced, keeps, top=top, key=order_key))[pid]
+                assign(
+                    _priority(rows, [pid], forced, keep_order, top=top, key=order_key)
+                )[pid]
             )
             for pid in candidates
             if lineup[pid] == BENCH
