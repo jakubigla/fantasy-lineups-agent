@@ -100,6 +100,8 @@ You set today's Yahoo Fantasy NBA starters. For each league in the packet below,
 order its candidates for the open active slots (start_priority, best first). \
 You only order starters and may suggest benching (bench); you never add, drop or \
 trade players.
+The players under "fixed" are the user's starters who play: they keep their \
+slots. Never suggest benching one unless the user's notes ask for it.
 H2H leagues: fill every slot that a candidate can fill. Pick by build fit: use the \
 h2h-advisor tools analyze_week (that league's build and punts) and get_projections \
 (today's projections) for that league.

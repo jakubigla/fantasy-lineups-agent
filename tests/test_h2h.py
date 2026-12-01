@@ -433,3 +433,78 @@ def test_note_benched_player_never_last_resort(tmp_path):
     )
     assert p.lineup["k"] == "BN"
     assert p.warnings == ()
+
+
+# --- keep the user's starters ---------------------------------------------------
+
+
+def test_healthy_starter_kept_over_better_ranked_bench_player(tmp_path):
+    rows = [
+        make_row("S", UTIL, slot="Util", tip="02:00", rank=200),
+        make_row("B", UTIL, slot="BN", tip="02:00", rank=50),
+    ]
+    p = plan(rows, {"Util": 1, "BN": 1}, store(tmp_path))
+    assert p.lineup == {"S": "Util", "B": "BN"}
+    assert p.choice is None
+
+
+def test_claude_priority_cannot_bench_a_starter(tmp_path):
+    rows = [
+        make_row("S", UTIL, slot="Util", tip="02:00", rank=200),
+        make_row("B", UTIL, slot="BN", tip="02:00", rank=50),
+    ]
+    p = plan(rows, {"Util": 1, "BN": 1}, store(tmp_path), priority=["B"])
+    assert p.lineup == {"S": "Util", "B": "BN"}
+
+
+def test_starter_without_game_replaced_by_best_bench_player(tmp_path):
+    rows = [
+        make_row("S", UTIL, slot="Util", tip=None, rank=5),
+        make_row("B1", UTIL, slot="BN", tip="02:00", rank=80),
+        make_row("B2", UTIL, slot="BN", tip="02:00", rank=40),
+    ]
+    p = plan(rows, {"Util": 1, "BN": 2}, store(tmp_path))
+    assert p.lineup == {"S": "BN", "B1": "BN", "B2": "Util"}
+
+
+def test_starter_moves_slot_to_let_a_bench_player_cover(tmp_path):
+    rows = [
+        make_row("A", ("PG", "SG", "BN"), slot="PG", tip="02:00", rank=90),
+        make_row("out", ("SG", "BN"), slot="SG", status="O", tip="02:00", rank=1),
+        make_row("C", ("PG", "BN"), slot="BN", tip="02:00", rank=50),
+    ]
+    p = plan(rows, {"PG": 1, "SG": 1, "BN": 1}, store(tmp_path))
+    assert p.lineup == {"A": "SG", "out": "BN", "C": "PG"}
+
+
+def test_overflow_candidates_are_bench_players_for_open_slots(tmp_path):
+    rows = [
+        make_row("S", UTIL, slot="Util", tip="02:00", rank=200),
+        make_row("B1", UTIL, slot="BN", tip="02:00", rank=50),
+        make_row("B2", UTIL, slot="BN", tip="02:00", rank=60),
+    ]
+    p = plan(rows, {"Util": 2, "BN": 2}, store(tmp_path))
+    assert p.lineup == {"S": "Util", "B1": "Util", "B2": "BN"}
+    assert p.choice == ChoicePoint("overflow", "L1", ("B1", "B2"), 1)
+
+
+def test_agent_fill_gives_the_slot_back_to_the_starter(tmp_path):
+    # The agent started F for R; R can play again, so R is the starter.
+    rows = [
+        make_row("R", UTIL, slot="BN", tip="02:00", rank=200),
+        make_row("F", UTIL, slot="Util", tip="02:00", rank=50),
+    ]
+    p = plan_h2h(
+        make_page(rows, {"Util": 1, "BN": 1}), NOW, store(tmp_path), TODAY, None,
+        starters={"R"},
+    )
+    assert p.lineup == {"R": "Util", "F": "BN"}
+
+
+def test_claude_bench_needs_a_note_for_a_starter(tmp_path):
+    rows = [
+        make_row("S", UTIL, slot="Util", tip="02:00", rank=200),
+        make_row("B", UTIL, slot="BN", tip="02:00", rank=50),
+    ]
+    p = plan(rows, {"Util": 1, "BN": 1}, store(tmp_path), claude_bench=["S"])
+    assert p.lineup == {"S": "Util", "B": "BN"}

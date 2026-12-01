@@ -3,8 +3,14 @@ from datetime import date
 from helpers import at, make_page, make_row
 
 from lineups_agent.engine.h2h import plan_h2h
-from lineups_agent.engine.manual import KeptChoices, kept_choices
+from lineups_agent.engine.manual import (
+    KeptChoices,
+    fills_for,
+    kept_choices,
+    user_starters,
+)
 from lineups_agent.engine.notes import NotesStore
+from lineups_agent.models import Fills
 
 NOW = at("00:00")
 TODAY = date(2026, 11, 26)
@@ -111,15 +117,15 @@ def test_manual_rule_still_fills_empty_slot(tmp_path):
     assert p.lineup == {"A": "BN", "B": "Util"}
 
 
-def test_no_saved_lineup_rules_apply_fully(tmp_path):
+def test_no_saved_lineup_keeps_nothing_and_the_starter_stays(tmp_path):
     rows = [
         make_row("A", UTIL, slot="BN", tip="02:00", rank=1),
         make_row("B", UTIL, slot="Util", tip="02:00", rank=50),
     ]
     p = plan(rows, {"Util": 1, "BN": 1}, None, tmp_path)
     assert p.kept == KeptChoices(frozenset(), frozenset())
-    assert p.lineup == {"A": "Util", "B": "BN"}
-    assert p.choice is not None and p.choice.kind == "overflow"
+    assert p.lineup == {"A": "BN", "B": "Util"}
+    assert p.choice is None
 
 
 def test_claude_cannot_bench_a_manual_start(tmp_path):
@@ -177,3 +183,25 @@ def test_manual_start_is_not_a_candidate(tmp_path):
     assert p.kept.started == {"B"} and p.kept.benched == {"C"}
     assert p.lineup == {"A": "Util", "B": "Util", "C": "BN"}
     assert p.choice is None  # C is kept on BN: only A is left to start
+
+
+# --- the user's starters -------------------------------------------------------
+
+
+def test_user_starters_without_fills_are_the_active_lineup():
+    current = {"A": "PG", "B": "BN", "C": "Util", "D": "IL"}
+    assert user_starters(current, None) == frozenset({"A", "C"})
+
+
+def test_user_starters_undo_the_agents_own_fills():
+    # The agent benched R for F; Yahoo still shows that. X was benched by the
+    # agent too but is gone from the roster; Y is active again by hand.
+    current = {"R": "BN", "F": "PG", "A": "Util", "Y": "C"}
+    fills = Fills(started=frozenset({"F"}), benched=frozenset({"R", "X", "Y"}))
+    assert user_starters(current, fills) == frozenset({"R", "A", "Y"})
+
+
+def test_fills_for_records_the_agents_changes():
+    lineup = {"R": "BN", "F": "PG", "A": "Util", "N": "BN", "I": "IL"}
+    fills = fills_for({"R", "A", "I"}, lineup)
+    assert fills == Fills(started=frozenset({"F"}), benched=frozenset({"R"}))

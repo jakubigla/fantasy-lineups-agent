@@ -12,6 +12,7 @@ __all__ = [
     "Account",
     "ChoiceKind",
     "ChoicePoint",
+    "Fills",
     "FormSnapshot",
     "Game",
     "ILSwap",
@@ -111,6 +112,14 @@ class KeptChoices:
 
     benched: frozenset[str]  # yahoo ids the user benched though they can play
     started: frozenset[str]  # yahoo ids the user started over the agent's bench
+
+
+@dataclass(frozen=True)
+class Fills:
+    """The agent's own changes to the user's lineup, as last saved for a date."""
+
+    started: frozenset[str]  # yahoo ids it moved into an active slot
+    benched: frozenset[str]  # yahoo ids of the user's starters it moved to BN
 
 
 @dataclass(frozen=True)
