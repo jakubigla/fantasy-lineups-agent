@@ -23,9 +23,7 @@ AHEAD = {"Util": (60, 82)}  # 0.73 > 0.5 + 0.03
 ON_PACE = {"Util": (40, 82)}  # 0.49
 
 
-def league(
-    start_days_ago=60, end_days_ahead=60, week=None, start=..., end=..., teams=None
-):
+def league(start_days_ago=60, end_days_ahead=60, week=None, start=..., end=..., teams=None):
     """Fraction 0.5 and week 9 by default; no rank floor unless ``teams``."""
     return LeagueInfo(
         league_id="L1",
@@ -309,9 +307,7 @@ def test_kept_manual_start_beats_pace(tmp_path):
 def test_pace_relaxed_when_bench_cannot_hold_everyone(tmp_path):
     # Three non-top Util-only agent fills, BN holds one: someone must stay in Util.
     rows = [
-        make_row(
-            f"p{i}", UTIL, slot="Util" if i < 3 else "BN", tip="02:00", rank=100 + i
-        )
+        make_row(f"p{i}", UTIL, slot="Util" if i < 3 else "BN", tip="02:00", rank=100 + i)
         for i in range(1, 4)
     ]
     p = plan(tmp_path, rows, {"Util": 2, "BN": 1}, AHEAD, starters=set())
@@ -426,8 +422,7 @@ def test_priority_without_roto_margin_keeps_pace(tmp_path):
 
 def test_roto_margin_open_slots_excludes_taken_places(tmp_path):
     rows = [make_row("t1", UTIL, slot="Util", tip="02:00", rank=10)] + [
-        make_row(x, UTIL, tip="02:00", rank=r)
-        for x, r in (("a", 120), ("b", 130), ("c", 140))
+        make_row(x, UTIL, tip="02:00", rank=r) for x, r in (("a", 120), ("b", 130), ("c", 140))
     ]
     p = plan(tmp_path, rows, {"Util": 2, "BN": 3}, AHEAD)
     assert p.choice is not None and p.choice.kind == "roto_margin"
@@ -627,9 +622,7 @@ def test_below_floor_hand_start_keeps_his_slot(tmp_path):
 def test_below_floor_agent_fill_goes_back_to_bench(tmp_path, saved):
     # The agent's own fill, not the user's starter: the floor applies.
     rows = [make_row("old", UTIL, slot="Util", tip="02:00", rank=266)]
-    p = plan(
-        tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, saved=saved, starters=set()
-    )
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, saved=saved, starters=set())
     assert p.lineup == {"old": "BN"}
     assert "floor_sat:old:150" in p.warnings
 
@@ -640,7 +633,11 @@ def test_bench_player_above_floor_replaces_below_floor_agent_fill(tmp_path):
         make_row("good", UTIL, tip="02:00", rank=149),
     ]
     p = plan(
-        tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=league(teams=200),
+        tmp_path,
+        rows,
+        {"Util": 1, "BN": 2},
+        ON_PACE,
+        lg=league(teams=200),
         starters=set(),
     )
     assert p.lineup == {"trash": "BN", "good": "Util"}
@@ -663,9 +660,7 @@ def test_below_floor_starter_cannot_move_to_another_slot(tmp_path):
         make_row("trash", ("PG", "Util", "BN"), slot="Util", tip="02:00", rank=266),
     ]
     saved = {"out": "PG", "trash": BENCH}  # trash: a hand start
-    p = plan(
-        tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, ON_PACE, lg=BIG, saved=saved
-    )
+    p = plan(tmp_path, rows, {"PG": 1, "Util": 1, "BN": 2}, ON_PACE, lg=BIG, saved=saved)
     assert p.lineup["trash"] == "Util"  # not moved over to cover PG
 
 
@@ -730,7 +725,12 @@ def test_floor_relaxed_best_ranked_first_when_bench_is_full(tmp_path):
     ]
     saved = {"a": "Util", "b": "Util", "c": BENCH}  # the agent's own starts
     p = plan(
-        tmp_path, rows, {"Util": 2, "BN": 1}, ON_PACE, lg=BIG, saved=saved,
+        tmp_path,
+        rows,
+        {"Util": 2, "BN": 1},
+        ON_PACE,
+        lg=BIG,
+        saved=saved,
         starters=set(),
     )
     assert p.lineup == {"a": "Util", "c": "Util", "b": "BN"}

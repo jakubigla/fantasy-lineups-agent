@@ -144,9 +144,7 @@ def _ahead_slots(
     fraction = season_fraction(today, league.season_start, league.season_end)
     pace = slot_pace(gp, fraction, tolerance)
     return frozenset(
-        s
-        for s, ahead in pace.items()
-        if ahead and s in page.slot_counts and _is_active(s)
+        s for s, ahead in pace.items() if ahead and s in page.slot_counts and _is_active(s)
     )
 
 
@@ -280,9 +278,7 @@ def plan_roto(
     )
     if saved is not None:  # hand starts: BN when the agent saved, active now
         mine |= {
-            pid
-            for pid, slot in current.items()
-            if _is_active(slot) and saved.get(pid) == BENCH
+            pid for pid, slot in current.items() if _is_active(slot) and saved.get(pid) == BENCH
         }
 
     warnings: list[str] = []
@@ -319,14 +315,8 @@ def plan_roto(
                 if own != r.allowed_slots:
                     guarded_own[r.yahoo_id] = own
             continue
-        paced = tuple(
-            s for s in r.allowed_slots if s not in ahead or (started and s == r.slot)
-        )
-        allowed = (
-            tuple(s for s in paced if not _is_active(s))
-            if r.yahoo_id in below
-            else paced
-        )
+        paced = tuple(s for s in r.allowed_slots if s not in ahead or (started and s == r.slot))
+        allowed = tuple(s for s in paced if not _is_active(s)) if r.yahoo_id in below else paced
         if allowed == r.allowed_slots:
             continue
         if norm[r.yahoo_id] in forced:

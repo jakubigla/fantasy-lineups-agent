@@ -1,5 +1,6 @@
 """Claude adviser: packet building, hashing, and the headless `claude -p` call."""
 
+import contextlib
 import json
 import os
 import signal
@@ -116,9 +117,7 @@ def _calls(tmp_path: Path) -> list[dict]:
 
 
 def _printing(tmp_path: Path, payload: dict, code: int = 0) -> Path:
-    return _write_fake(
-        tmp_path, f"print({json.dumps(json.dumps(payload))})\nsys.exit({code})\n"
-    )
+    return _write_fake(tmp_path, f"print({json.dumps(json.dumps(payload))})\nsys.exit({code})\n")
 
 
 def _result(structured: dict | None, **extra) -> dict:
@@ -133,9 +132,7 @@ H2H_DIR = "/plugins/h2h-advisor/0.1.0"
 UV = "/opt/homebrew/bin/uv"
 
 
-def _adviser(
-    store, tmp_path, exe: Path, cap: int = 20, h2h_dir: str | None = H2H_DIR
-) -> Adviser:
+def _adviser(store, tmp_path, exe: Path, cap: int = 20, h2h_dir: str | None = H2H_DIR) -> Adviser:
     cwd = tmp_path / "work"
     cfg = ClaudeConfig(
         model="claude-sonnet-5-5",
@@ -195,9 +192,7 @@ def test_parses_structured_answer(fake_claude, store, tmp_path):
     out = _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY)
 
     assert out == {
-        "L1": AdviceAnswer(
-            league_id="L1", start_priority=("p3", "p2"), bench=("p4",), reason="fit"
-        )
+        "L1": AdviceAnswer(league_id="L1", start_priority=("p3", "p2"), bench=("p4",), reason="fit")
     }
     assert store.count("claude", TODAY) == 1
     ok = store.events(SINCE, ["claude_ok"])
@@ -212,9 +207,7 @@ def test_falls_back_to_result_string_without_structured_output(store, tmp_path):
         "is_error": False,
         "result": json.dumps(_answer(_entry())),
     }
-    out = _adviser(store, tmp_path, _printing(tmp_path, payload)).advise(
-        _packet(), 180, TODAY
-    )
+    out = _adviser(store, tmp_path, _printing(tmp_path, payload)).advise(_packet(), 180, TODAY)
     assert out is not None and out["L1"].start_priority == ("p3",)
 
 
@@ -295,9 +288,7 @@ def test_without_h2h_advisor_no_mcp_server_is_loaded(fake_claude, store, tmp_pat
     assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
     head, _ = _argv_prompt(argv)
     assert head == INSTRUCTIONS + "\n" + NO_H2H_ADVISOR
-    assert (
-        NO_H2H_ADVISOR == "h2h-advisor is unavailable; decide from ranks and statuses."
-    )
+    assert NO_H2H_ADVISOR == "h2h-advisor is unavailable; decide from ranks and statuses."
 
 
 def test_executable_comes_from_config(store, tmp_path):
@@ -447,10 +438,8 @@ def test_timeout_reap_does_not_hang_on_escaped_grandchild(store, tmp_path):
         elapsed = time.monotonic() - started
     finally:
         if pid_file.exists():
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
     assert out is None
     assert elapsed < 1 + 15 + 3
     assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
@@ -524,9 +513,7 @@ def test_answer_with_unknown_ids_is_filtered(fake_claude, store, tmp_path):
 
     # p1 is fixed (not a candidate); duplicates and unknown ids drop; L2 absent.
     assert out == {
-        "L1": AdviceAnswer(
-            "L1", start_priority=("p3", "p2"), bench=("p4",), reason="fit"
-        )
+        "L1": AdviceAnswer("L1", start_priority=("p3", "p2"), bench=("p4",), reason="fit")
     }
 
 
@@ -574,9 +561,7 @@ def test_build_packet_contents():
 def test_build_packet_skips_plans_without_choice():
     league, page, plan, notes, pace = _item()
     plan = Plan(plan.league_id, plan.lineup, None, plan.kept, ())
-    assert (
-        build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"] == []
-    )
+    assert build_packet([(league, page, plan, notes, pace)], at("12:00"))["leagues"] == []
 
 
 def test_packet_hash_ignores_timestamps():
@@ -584,9 +569,7 @@ def test_packet_hash_ignores_timestamps():
     b = build_packet([_item()], at("20:00"))
     assert a != b  # generated_at differs
     assert packet_hash(a["leagues"][0]) == packet_hash(b["leagues"][0])
-    assert packet_hash({**a["leagues"][0], "generated_at": "x"}) == packet_hash(
-        a["leagues"][0]
-    )
+    assert packet_hash({**a["leagues"][0], "generated_at": "x"}) == packet_hash(a["leagues"][0])
 
     changed = dict(a["leagues"][0], open_slots=2)
     assert packet_hash(changed) != packet_hash(a["leagues"][0])
@@ -624,9 +607,7 @@ def test_build_packet_carries_last_14_rank_when_known():
     assert all("rank_last14" not in c for c in part["candidates"][1:])
 
 
-def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(
-    store, tmp_path
-):
+def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(store, tmp_path):
     import threading
 
     marker = tmp_path / "got-sigterm"
@@ -642,9 +623,7 @@ def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(
     adviser = _adviser(store, tmp_path, exe)
     adviser.terminate_running()  # idle: nothing to stop, no error
     result: list = []
-    worker = threading.Thread(
-        target=lambda: result.append(adviser.advise(_packet(), 60, TODAY))
-    )
+    worker = threading.Thread(target=lambda: result.append(adviser.advise(_packet(), 60, TODAY)))
     started = time.monotonic()
     worker.start()
     deadline = time.monotonic() + 10

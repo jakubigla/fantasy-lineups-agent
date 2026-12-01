@@ -41,9 +41,7 @@ def test_on_ac_power_unknown_counts_as_ac():
     """No battery line (desktop) or a failing pmset must not raise a battery alert."""
     assert on_ac_power(runner=FakeRun("")) is True
     assert on_ac_power(runner=FakeRun(exc=FileNotFoundError("pmset"))) is True
-    assert (
-        on_ac_power(runner=FakeRun(exc=subprocess.TimeoutExpired("pmset", 10))) is True
-    )
+    assert on_ac_power(runner=FakeRun(exc=subprocess.TimeoutExpired("pmset", 10))) is True
 
 
 class FakeProc:

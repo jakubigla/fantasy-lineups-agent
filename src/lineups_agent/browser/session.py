@@ -253,9 +253,7 @@ def is_login_url(url: str, rules: GuardRules) -> bool:
     return host in rules.hosts.login
 
 
-def detect_auth_problem(
-    final_url: str, html: str, rules: GuardRules | None = None
-) -> str | None:
+def detect_auth_problem(final_url: str, html: str, rules: GuardRules | None = None) -> str | None:
     """Why this page shows we are not (usably) logged in, or None if it looks fine."""
     rules = rules or GuardRules.load()
     if is_login_url(final_url, rules):
@@ -365,9 +363,7 @@ class BrowserSession:
             }
             if self._proxy is not None:
                 options["proxy"] = self._proxy
-            context = playwright.chromium.launch_persistent_context(
-                str(profile), **options
-            )
+            context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             # Before any navigation, so it applies to every document from here on.
             context.add_init_script(NO_SHARED_WORKER_JS)
@@ -484,9 +480,7 @@ class BrowserSession:
         finally:
             self._report_block("GET", url, "popup closed")
 
-    def _report_block(
-        self, method: str, url: str, reason: str, alarming: bool = False
-    ) -> None:
+    def _report_block(self, method: str, url: str, reason: str, alarming: bool = False) -> None:
         """Runs inside Playwright callbacks: no I/O beyond the log line here."""
         level = logging.WARNING if alarming else logging.DEBUG
         log.log(level, "blocked %s %s (%s): %s", method, url, self._account, reason)
@@ -521,9 +515,7 @@ class BrowserSession:
                 raise NeedsLogin(self._account, LOGIN_REASON) from exc
             if "ERR_BLOCKED_BY_CLIENT" in str(exc):
                 raise FetchFailed(self._account, "navigation blocked by guard") from exc
-            raise FetchFailed(
-                self._account, f"navigation error: {_first_line(exc)}"
-            ) from exc
+            raise FetchFailed(self._account, f"navigation error: {_first_line(exc)}") from exc
 
     def _check_redirects(self, response: Any) -> None:
         hops = []
@@ -599,9 +591,7 @@ class BrowserSession:
             il_players = il_player_slots(loaded.html, strict=True)
         except MissingRoster as exc:
             raise FetchFailed(self._account, str(exc)) from exc
-        problem = il_swap_problem(
-            ((n, v) for n, v in fields if DIGITS.fullmatch(n)), il_players
-        )
+        problem = il_swap_problem(((n, v) for n, v in fields if DIGITS.fullmatch(n)), il_players)
         if problem is not None:
             raise ValueError(f"lineup fields: {problem}")
         named = {name for name, _ in fields}
@@ -625,9 +615,7 @@ class BrowserSession:
                     self._page.evaluate(SET_FIELD_JS, [LINEUP_FORM, name, value])
             outgoing = self._page.evaluate(FORM_DATA_JS, LINEUP_FORM)
         except PlaywrightError as exc:
-            raise FetchFailed(
-                self._account, f"lineup field: {_first_line(exc)}"
-            ) from exc
+            raise FetchFailed(self._account, f"lineup field: {_first_line(exc)}") from exc
         # What the browser would send must be exactly what was asked for: every
         # select requested, nothing else, no duplicates.
         if outgoing is None or sorted(map(tuple, outgoing)) != sorted(fields):

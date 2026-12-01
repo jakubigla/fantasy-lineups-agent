@@ -1,0 +1,38 @@
+---
+applyTo: "**"
+description: What fantasy-lineups-agent is (the daemon and the plugin) and where its code lives
+---
+
+# What this is
+
+Users install fantasy-lineups-agent through `README.md`. These instructions are for changing it.
+
+A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a small Claude Code plugin to
+talk to it:
+
+- **The daemon** (`lineups daemon`, installed as a LaunchAgent by `lineups install`) runs day
+  passes and pre-game checks, plans each lineup with pure rules, asks `claude -p` only at choice
+  points, and saves lineups through a guarded headless Chrome (Playwright) on one dedicated
+  profile per Yahoo account (`h2h`, `roto`).
+- **The plugin**: an MCP server (`src/lineups_agent/chat_server.py`, declared under
+  `mcpServers` in `.claude-plugin/plugin.json`) and the `skills/lineups/` skill. There is no root
+  `.mcp.json`: Claude Code would also load it as a project server here, where
+  `${CLAUDE_PLUGIN_ROOT}` is unset, and it fails. It reads and writes only local files (notes, mode, state,
+  summaries) and never touches Yahoo.
+
+## Map
+
+| Path | What lives there |
+|---|---|
+| `cli.py` | `lineups` entry point: login, discover, chat-serve, run-once, daemon, status, mode, notes, install. |
+| `daemon.py`, `scheduler.py` | The always-on loop and when to run: day passes, pre-game checks, the night summary, `caffeinate`. |
+| `runner.py` | One pass for one account: fetch, plan, ask Claude once, validate, write, verify. |
+| `engine/` | Pure logic: `matching` (players to slots), `h2h` and `roto` planners, `eligibility`, `manual` (kept user changes), `notes`, `validate` (last check before a save). |
+| `adviser/` | The packet Claude sees and the headless `claude -p` call. Any failure returns `None` and the rules decide. |
+| `yahoo/urls.py`, `yahoo/parsers.py` | Yahoo URLs; HTML in, models out, no I/O. |
+| `browser/guard.py` + `guard_rules.toml` | **The write guard.** A pure decision for every outgoing request. Deny by default; one POST shape allowed. |
+| `browser/session.py`, `browser/login.py` | Guarded session per account profile, 4–9 s pacing, daily page cap; the plain login window. |
+| `state.py`, `notify.py`, `power.py` | SQLite state (saved lineups, Claude cache, counters, events, alert throttle); alerts and summaries; `pmset`/`caffeinate`. |
+| `chat_server.py`, `skills/lineups/` | The plugin: MCP tools and the chat skill. |
+| `config.py`, `paths.py` | `config.toml` loading; every path hangs off `paths.home()` (`LINEUPS_AGENT_HOME`). |
+| `scripts/sanitize_fixture.py` | Strips scripts, tokens, emails and league, team and manager names from a saved page before it becomes a fixture. |

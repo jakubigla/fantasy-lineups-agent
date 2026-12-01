@@ -45,9 +45,7 @@ class Caffeinate:
     still prevents idle sleep on battery.
     """
 
-    def __init__(
-        self, popen: Callable[..., subprocess.Popen] = subprocess.Popen
-    ) -> None:
+    def __init__(self, popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> None:
         self._popen = popen
         self._proc: subprocess.Popen | None = None
 

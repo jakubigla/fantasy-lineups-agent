@@ -55,10 +55,7 @@ def test_team_page_rows():
         "BN": 3,
         "IL": 1,
     }
-    assert (
-        dict(p.form.hidden)["crumb"] == "X"
-        and dict(p.form.hidden)["date"] == "2026-11-25"
-    )
+    assert dict(p.form.hidden)["crumb"] == "X" and dict(p.form.hidden)["date"] == "2026-11-25"
     assert [k for k, _ in p.form.hidden] == [
         "date",
         "stat1",
@@ -73,9 +70,7 @@ def test_game_time_after_midnight_is_next_local_day():
     p = page51006()
     assert row(p, "6057").game.tip == datetime(2026, 11, 26, 4, 0, tzinfo=WARSAW)
     assert row(p, "5294").game.tip == datetime(2026, 11, 25, 23, 0, tzinfo=WARSAW)
-    assert (
-        row(p, "6057").game.opponent == "SAC" and row(p, "6616").game.opponent == "@HOU"
-    )
+    assert row(p, "6057").game.opponent == "SAC" and row(p, "6616").game.opponent == "@HOU"
 
 
 def test_team_page_basics_57007():
@@ -143,9 +138,7 @@ def test_urls():
     assert urls.settings("51006").endswith("/nba/51006/settings")
     # Ranks view (stat1=K) carries the per-game Season rank (docs/discovery.md)
     assert urls.team("51006", "9").endswith("/nba/51006/9?stat1=K")
-    assert urls.team("51006", "9", date(2026, 11, 26)).endswith(
-        "/9?date=2026-11-26&stat1=K"
-    )
+    assert urls.team("51006", "9", date(2026, 11, 26)).endswith("/9?date=2026-11-26&stat1=K")
 
 
 def test_empty_slot_is_skipped_but_counted():
@@ -258,9 +251,7 @@ def test_league_list_empty_raises():
 @pytest.mark.parametrize("league_id", sorted(H2H_LEAGUES))
 def test_settings_live_h2h(league_id):
     team_id, name, slots = H2H_LEAGUES[league_id]
-    info = parse_settings(
-        live("h2h", f"settings_{league_id}.html"), league_id, team_id, "h2h"
-    )
+    info = parse_settings(live("h2h", f"settings_{league_id}.html"), league_id, team_id, "h2h")
     assert (info.league_id, info.team_id, info.name, info.account) == (
         league_id,
         team_id,
@@ -278,9 +269,7 @@ def test_settings_live_h2h(league_id):
 @pytest.mark.parametrize("league_id", sorted(ROTO_LEAGUES))
 def test_settings_live_roto(league_id):
     team_id, name, slots = ROTO_LEAGUES[league_id]
-    info = parse_settings(
-        live("roto", f"settings_{league_id}.html"), league_id, team_id, "roto"
-    )
+    info = parse_settings(live("roto", f"settings_{league_id}.html"), league_id, team_id, "roto")
     assert (info.league_id, info.team_id, info.name, info.account) == (
         league_id,
         team_id,
@@ -319,9 +308,7 @@ def test_settings_unknown_deadline_raises():
 
 
 def test_settings_unknown_scoring_raises():
-    html = live("roto", "settings_1801.html").replace(
-        "<b>Rotisserie</b>", "<b>Points</b>"
-    )
+    html = live("roto", "settings_1801.html").replace("<b>Rotisserie</b>", "<b>Points</b>")
     assert html != live("roto", "settings_1801.html")
     with pytest.raises(ParseError):
         parse_settings(html, "1801", "12", "roto")
@@ -444,9 +431,7 @@ def test_average_stats_group_without_season_raises():
 
 
 def test_default_view_live_has_no_current_rank():
-    p = parse_team_page(
-        live("roto", "team_1801.html"), "1801", "12", date(2026, 11, 26), WARSAW
-    )
+    p = parse_team_page(live("roto", "team_1801.html"), "1801", "12", date(2026, 11, 26), WARSAW)
     assert all(r.rank_current is None and r.rank_l14 is None for r in p.rows)
     assert row(p, "6420").rank_preseason == 40
 
@@ -500,7 +485,5 @@ def test_broken_team_page_detection():
     assert is_broken_team_page(live("roto", "error_report_iframe.html"))
     assert not is_broken_team_page(live("roto", "team_1801.html"))
     assert not is_broken_team_page(live("h2h", "team_51006_season.html"))
-    no_form = live("roto", "team_1801.html").replace(
-        'id="roster-edit-form"', 'id="something-else"'
-    )
+    no_form = live("roto", "team_1801.html").replace('id="roster-edit-form"', 'id="something-else"')
     assert is_broken_team_page(no_form)

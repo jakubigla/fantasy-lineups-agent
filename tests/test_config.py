@@ -39,11 +39,7 @@ def test_overrides_and_skip(tmp_path):
         'mode = "live"\n[claude]\nmodel = "claude-opus-5-5"\n[league."51006"]\nskip = true\n'
     )
     c = load_config(p)
-    assert (
-        c.mode == "live"
-        and c.claude.model == "claude-opus-5-5"
-        and c.skip_leagues == {"51006"}
-    )
+    assert c.mode == "live" and c.claude.model == "claude-opus-5-5" and c.skip_leagues == {"51006"}
 
 
 def test_day_passes_parsed_from_strings(tmp_path):
@@ -77,8 +73,7 @@ def test_set_mode_replaces_existing_line(tmp_path):
 def test_paths_follow_home_env(tmp_path, monkeypatch):
     monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
     assert (
-        paths.profile_dir("roto")
-        == tmp_path / ".local/share/fantasy-lineups-agent/profiles/roto"
+        paths.profile_dir("roto") == tmp_path / ".local/share/fantasy-lineups-agent/profiles/roto"
     )
 
 

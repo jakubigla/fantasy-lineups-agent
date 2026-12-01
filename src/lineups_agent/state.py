@@ -52,9 +52,7 @@ class StateStore:
         with self._lock:
             self._db.executescript(_SCHEMA)
             if self._db.execute("SELECT 1 FROM schema_version").fetchone() is None:
-                self._db.execute(
-                    "INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,)
-                )
+                self._db.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
 
     def close(self) -> None:
         with self._lock:
@@ -91,20 +89,15 @@ class StateStore:
     def latest_fills(self, league: str, fdate: date) -> Fills | None:
         """The fills saved for ``fdate``, else for the latest date before it."""
         row = self._one(
-            "SELECT fills FROM fills WHERE league=? AND fdate<=? "
-            "ORDER BY fdate DESC LIMIT 1",
+            "SELECT fills FROM fills WHERE league=? AND fdate<=? ORDER BY fdate DESC LIMIT 1",
             (league, fdate.isoformat()),
         )
         if row is None:
             return None
         body = json.loads(row[0])
-        return Fills(
-            started=frozenset(body["started"]), benched=frozenset(body["benched"])
-        )
+        return Fills(started=frozenset(body["started"]), benched=frozenset(body["benched"]))
 
-    def cache_answer(
-        self, league: str, fdate: date, input_hash: str, answer_json: str
-    ) -> None:
+    def cache_answer(self, league: str, fdate: date, input_hash: str, answer_json: str) -> None:
         self._write(
             "INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?)",
             (league, fdate.isoformat(), input_hash, answer_json),
@@ -168,22 +161,16 @@ class StateStore:
             for k, a, p in rows
         ]
 
-    def alert_allowed(
-        self, key: str, now: datetime, every: timedelta = timedelta(hours=6)
-    ) -> bool:
+    def alert_allowed(self, key: str, now: datetime, every: timedelta = timedelta(hours=6)) -> bool:
         now = _aware(now)
         ts = now.timestamp()
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                row = self._db.execute(
-                    "SELECT last_ts FROM alerts WHERE key=?", (key,)
-                ).fetchone()
+                row = self._db.execute("SELECT last_ts FROM alerts WHERE key=?", (key,)).fetchone()
                 allowed = row is None or ts - row[0] >= every.total_seconds()
                 if allowed:
-                    self._db.execute(
-                        "INSERT OR REPLACE INTO alerts VALUES (?, ?)", (key, ts)
-                    )
+                    self._db.execute("INSERT OR REPLACE INTO alerts VALUES (?, ?)", (key, ts))
                 self._db.execute("COMMIT")
             except BaseException:
                 self._db.execute("ROLLBACK")

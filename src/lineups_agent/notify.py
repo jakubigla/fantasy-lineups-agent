@@ -19,9 +19,7 @@ def notify(title: str, body: str, runner=subprocess.run) -> None:
     """Show a macOS notification. Never raises: a failed notification must not hurt the daemon."""
     script = f"display notification {_quote(body)} with title {_quote(title)}"
     try:
-        runner(
-            ["osascript", "-e", script], check=False, timeout=10, capture_output=True
-        )
+        runner(["osascript", "-e", script], check=False, timeout=10, capture_output=True)
     except Exception as exc:  # noqa: BLE001
         print(f"notification failed: {exc}", file=sys.stderr)
 
@@ -37,9 +35,7 @@ def notifies(key: str) -> bool:
 
 
 class Alerts:
-    def __init__(
-        self, store: StateStore, notifier: Callable[[str, str], None] = notify
-    ) -> None:
+    def __init__(self, store: StateStore, notifier: Callable[[str, str], None] = notify) -> None:
         self._store = store
         self._notifier = notifier
 
@@ -88,11 +84,7 @@ def _league_section(item: dict) -> list[str]:
 
 def write_summary(outcomes_by_league: list[dict], night: date, out_dir: Path) -> Path:
     items = outcomes_by_league
-    saved = sum(
-        1
-        for i in items
-        if not i.get("shadow") and (i.get("moves") or i.get("late_swaps"))
-    )
+    saved = sum(1 for i in items if not i.get("shadow") and (i.get("moves") or i.get("late_swaps")))
     unsaved = sum(1 for i in items if i.get("not_saved"))
     late = sum(len(i.get("late_swaps", [])) for i in items)
     problems = sum(len(i.get("problems", [])) for i in items)

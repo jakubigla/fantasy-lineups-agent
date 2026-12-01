@@ -137,8 +137,9 @@ def test_claude_cannot_bench_a_manual_start(tmp_path):
         make_row("C", UTIL, slot="BN", tip="02:00", rank=2),
     ]
     saved = {"X": "Util", "B": "BN", "C": "BN"}
-    p = plan_h2h(make_page(rows, {"Util": 1, "BN": 2}), NOW, notes, TODAY, saved,
-                 claude_bench=["B"])
+    p = plan_h2h(
+        make_page(rows, {"Util": 1, "BN": 2}), NOW, notes, TODAY, saved, claude_bench=["B"]
+    )
     assert p.lineup["B"] == "Util"
     assert p.notes_applied == ()
 
@@ -164,8 +165,7 @@ def test_manual_start_moves_to_cover_scratch_day_pass(tmp_path):
 
 
 def test_manual_start_moves_to_cover_scratch_pregame(tmp_path):
-    p = plan(_chain_rows(), {"C": 1, "Util": 1, "BN": 2}, CHAIN_SAVED, tmp_path,
-             pregame=True)
+    p = plan(_chain_rows(), {"C": 1, "Util": 1, "BN": 2}, CHAIN_SAVED, tmp_path, pregame=True)
     assert p.kept.started == {"big"}
     assert p.lineup == {"wemby": "BN", "big": "C", "wing": "Util", "x": "BN"}
     assert p.choice is None

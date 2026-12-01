@@ -1,6 +1,6 @@
 ---
+argument-hint: <h2h|roto> [L:T ...] [fixture-dir]
 description: Turn live Yahoo pages into sanitized parser test fixtures
-argument-hint: "<h2h|roto> [L:T ...] [fixture-dir]"
 ---
 
 Make parser fixtures from: `$ARGUMENTS`

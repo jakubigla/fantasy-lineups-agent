@@ -62,8 +62,7 @@ HIDDEN_FIELDS = [
 
 def row(pos: str, player_id: str, options: tuple[str, ...]) -> str:
     opts = "".join(
-        f'<option value="{o}"{" selected" if o == pos else ""}>{o}</option>'
-        for o in options
+        f'<option value="{o}"{" selected" if o == pos else ""}>{o}</option>' for o in options
     )
     return (
         f'<tr><td class="pos"><div><span class="pos-label" data-pos="{pos}">{pos}'
@@ -138,9 +137,7 @@ def test_disable_session_restore_keeps_other_prefs(tmp_path):
 
 def test_detect_auth_problem():
     assert detect_auth_problem("https://login.yahoo.com/?done=x", "") is not None
-    assert (
-        detect_auth_problem(TEAM_URL, "<p>Please verify you are human</p>") == "captcha"
-    )
+    assert detect_auth_problem(TEAM_URL, "<p>Please verify you are human</p>") == "captcha"
     assert detect_auth_problem(TEAM_URL, "<html>roster</html>") is None
 
 
@@ -354,9 +351,7 @@ def proxy():
     httpd.server_close()
 
 
-def open_session(
-    stub: Stub, proxy: dict, blocks: list | None = None, **kwargs
-) -> BrowserSession:
+def open_session(stub: Stub, proxy: dict, blocks: list | None = None, **kwargs) -> BrowserSession:
     def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
         if blocks is not None:
             blocks.append((method, url, reason))
@@ -498,9 +493,7 @@ def test_submit_lineup_refuses_unbalanced_il_swap(home, proxy):
 def test_il_player_post_blocked(home, proxy):
     # Moving an IL player to BN is a well-formed save in every other respect, so
     # only the IL ids read from the loaded page can stop this POST.
-    page = team_page(
-        row("PG", "6057", ("PG", "Util", "BN")), row("IL", "5660", ("IL", "BN"))
-    )
+    page = team_page(row("PG", "6057", ("PG", "Util", "BN")), row("IL", "5660", ("IL", "BN")))
     stub = Stub({TEAM_URL: html(page), ("POST", SAVE_URL): html("ok")})
     blocks: list = []
     with open_session(stub, proxy, blocks) as session:
@@ -600,9 +593,7 @@ def test_second_session_on_profile_is_busy(home, proxy):
 
 @pytest.mark.browser
 def test_popup_is_closed(home, proxy):
-    opener = (
-        "<!doctype html><html><body><script>window.open('/nba');</script></body></html>"
-    )
+    opener = "<!doctype html><html><body><script>window.open('/nba');</script></body></html>"
     stub = Stub({TEAM_URL: html(opener), f"{BASE}/nba": html("popup")})
     blocks: list = []
     with open_session(stub, proxy, blocks) as session:

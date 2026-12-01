@@ -301,9 +301,7 @@ class Daemon:
             self._log("wake", {"slept_s": round(slept)})
             log.info("slept %.0f s: catch-up day pass", slept)
             self._day_pass("wake")
-        if self._cfg.schedule.day_passes and not any(
-            e.kind == "day_pass" for e in self._events
-        ):
+        if self._cfg.schedule.day_passes and not any(e.kind == "day_pass" for e in self._events):
             self._replan(self._now(), full=True)  # e.g. a crash before the re-plan
         self._run_due()
 
@@ -340,11 +338,7 @@ class Daemon:
         group = [first]
         if first[1].kind == "pregame":
             key = (first[1].account, first[1].tip)
-            group = [
-                d
-                for d in due
-                if d[1].kind == "pregame" and (d[1].account, d[1].tip) == key
-            ]
+            group = [d for d in due if d[1].kind == "pregame" and (d[1].account, d[1].tip) == key]
         for _, event, retry in group:
             if retry is None:
                 self._events.remove(event)
@@ -390,9 +384,7 @@ class Daemon:
 
     def _fdates(self, now: datetime) -> list[date]:
         fd = fantasy_date(now, self._cfg.fantasy_day_tz)
-        return [
-            fd + timedelta(days=i) for i in range(self._cfg.schedule.presets_days + 1)
-        ]
+        return [fd + timedelta(days=i) for i in range(self._cfg.schedule.presets_days + 1)]
 
     def _day_pass(
         self,
@@ -531,27 +523,20 @@ class Daemon:
             self._alert(
                 f"budget:{account}",
                 "Yahoo page budget spent",
-                f"The {account} account used its daily page budget; "
-                "lineups wait until tomorrow.",
+                f"The {account} account used its daily page budget; lineups wait until tomorrow.",
             )
         except FetchFailed as exc:
             self._log("leagues_failed", {"account": account, "error": str(exc)})
-            self._alert(
-                f"fetch:{account}:home", "Yahoo page failed", f"{account} home: {exc}"
-            )
+            self._alert(f"fetch:{account}:home", "Yahoo page failed", f"{account} home: {exc}")
         except ParseError as exc:
             self._log("leagues_failed", {"account": account, "error": str(exc)})
-            self._alert(
-                f"parse:{account}:home", "Yahoo page changed", f"{account} home: {exc}"
-            )
+            self._alert(f"parse:{account}:home", "Yahoo page changed", f"{account} home: {exc}")
         return None
 
     def _flush_blocks(self, account: Account) -> None:
         flush_blocks(self.blocks, account, self._log, self._alert)
 
-    def _busy(
-        self, account: Account, event: Event, attempt: int, now: datetime
-    ) -> None:
+    def _busy(self, account: Account, event: Event, attempt: int, now: datetime) -> None:
         self._log("browser_busy", {"account": account, "attempt": attempt + 1})
         if attempt + 1 > MAX_BUSY_RETRIES:
             self._log("retry_gave_up", {"account": account, "kind": event.kind})
@@ -587,9 +572,7 @@ class Daemon:
         session.set_own_teams(frozenset((lg.league_id, lg.team_id) for lg in leagues))
         return leagues
 
-    def _set_tips(
-        self, account: Account, outcomes: list[LeagueOutcome], fdate: date
-    ) -> None:
+    def _set_tips(self, account: Account, outcomes: list[LeagueOutcome], fdate: date) -> None:
         """Tips of ``fdate`` from pages read now. A league whose page was not read
         (``tips is None``) or that has no outcome keeps its earlier tips; only a
         page read with no games clears them. Tips of earlier dates are dropped."""
@@ -616,9 +599,7 @@ class Daemon:
         if full:
             new = [e for e in new if not (e.kind == "day_pass" and e.at <= now)]
         carry = {"pregame", "summary"} if full else {"pregame", "summary", "day_pass"}
-        merged = new + [
-            e for e in self._events if e.at <= now and e.kind in carry and e not in new
-        ]
+        merged = new + [e for e in self._events if e.at <= now and e.kind in carry and e not in new]
         self._ran = {k: v for k, v in self._ran.items() if k[1] > now - _RAN_KEEP}
         self._events = sorted(
             (e for e in merged if not self._already_ran(e)),
@@ -649,9 +630,7 @@ class Daemon:
         """Start the night when the plan holds its summary; end it when it was missed.
         Hold caffeinate only on a night with games."""
         now = self._now()
-        nights = {
-            night_of(e.at, self._cfg) for e in self._events if e.kind == "summary"
-        }
+        nights = {night_of(e.at, self._cfg) for e in self._events if e.kind == "summary"}
         tonight = night_of(now, self._cfg)
         if self._night is None and tonight in nights and tonight != self._summarised:
             self._night, self._night_fdate = tonight, fdate
@@ -662,9 +641,7 @@ class Daemon:
             self._caffeinate.release()
             return
         self._night_games = any(
-            d == self._night_fdate
-            for entries in self._tips.values()
-            for d, _ in entries
+            d == self._night_fdate for entries in self._tips.values() for d, _ in entries
         )
         if self._night_games:
             self._caffeinate.hold()
@@ -694,13 +671,8 @@ class Daemon:
             moves = sum(len(i["moves"]) + len(i["late_swaps"]) for i in items)
             unsaved = sum(len(i["not_saved"]) for i in items)
             problems = sum(len(i["problems"]) for i in items)
-            line = (
-                f"{len(items)} leagues, {moves} moves, {unsaved} not saved, "
-                f"{problems} problems"
-            )
-            self._log(
-                "summary", {"night": night.isoformat(), "path": str(path), "line": line}
-            )
+            line = f"{len(items)} leagues, {moves} moves, {unsaved} not saved, {problems} problems"
+            self._log("summary", {"night": night.isoformat(), "path": str(path), "line": line})
         finally:
             # A failed write must not keep the Mac awake or the night open.
             self._summarised, self._night = night, None
@@ -793,12 +765,8 @@ class Daemon:
 def configure_logging() -> logging.Handler:
     path = paths.log_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(
-        path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
-    )
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    )
+    handler = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.addHandler(handler)
     root.setLevel(logging.INFO)
@@ -813,9 +781,7 @@ def main() -> int:
     notes = NotesStore(paths.notes_file())
     alerts = Alerts(store)
     adviser = Adviser(cfg.claude, store)
-    sessions = make_session_factory(
-        lambda: daemon.cfg.limits, store, lambda: daemon.blocks
-    )
+    sessions = make_session_factory(lambda: daemon.cfg.limits, store, lambda: daemon.blocks)
 
     daemon = Daemon(
         cfg,

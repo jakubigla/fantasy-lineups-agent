@@ -42,7 +42,9 @@ def test_tonight_resolves_to_fantasy_date(monkeypatch):
     monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 11, 27, 2, 0, tzinfo=UTC))
     r = cs.add_note("bench", "rest", player="A B", until="tonight")
     assert r["note"]["until"] == "2026-11-26"
-    assert cs.add_note("bench", "rest", player="A B", until="today")["note"]["until"] == "2026-11-26"
+    assert (
+        cs.add_note("bench", "rest", player="A B", until="today")["note"]["until"] == "2026-11-26"
+    )
 
 
 def test_until_iso_and_default(monkeypatch):
@@ -73,7 +75,11 @@ def test_status_with_events():
         {"key": "fetch:1", "title": "F", "body": "timeout", "sent": True, "notified": False},
         now,
     )
-    st.log("alert", {"key": "old", "title": "Old", "body": "b", "sent": True}, now - timedelta(hours=30))
+    st.log(
+        "alert",
+        {"key": "old", "title": "Old", "body": "b", "sent": True},
+        now - timedelta(hours=30),
+    )
     for _ in range(3):
         st.bump("claude", cs.fantasy_date(now, "America/Los_Angeles"))
     st.close()
@@ -119,7 +125,5 @@ def test_import_does_not_load_browser():
         "bad=[m for m in sys.modules if m.startswith('lineups_agent.browser') or m.startswith('playwright')];"
         "print(bad); sys.exit(1 if bad else 0)"
     )
-    r = subprocess.run(
-        [sys.executable, "-c", code], check=False, capture_output=True, text=True
-    )
+    r = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr

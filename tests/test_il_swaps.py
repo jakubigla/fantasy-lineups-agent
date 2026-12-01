@@ -68,15 +68,11 @@ def test_locked_rows_never_swap():
 
 
 def test_pairing_order():
-    bench_out = make_row(
-        "b", ("PG", "BN", "IL"), slot="BN", status="O", tip="20:00", rank=1
-    )
+    bench_out = make_row("b", ("PG", "BN", "IL"), slot="BN", status="O", tip="20:00", rank=1)
     active_out = make_row(
         "u", ("PG", "Util", "BN", "IL"), slot="Util", status="O", tip="20:00", rank=50
     )
-    assert find_swaps(page(bench_out, active_out, allen())) == (
-        ILSwap("u", "allen", "IL"),
-    )
+    assert find_swaps(page(bench_out, active_out, allen())) == (ILSwap("u", "allen", "IL"),)
     second_il = make_row("ben", ("SG", "BN", "IL"), slot="IL", tip="20:00", rank=70)
     counts = COUNTS | {"IL": 2}
     swaps = find_swaps(make_page((bench_out, active_out, allen(), second_il), counts))

@@ -1,6 +1,7 @@
 ---
-description: Cut a tagged GitHub release of fantasy-lineups-agent (version bump PR, tag, release notes)
-argument-hint: "[patch|minor|major|X.Y.Z]"
+argument-hint: '[patch|minor|major|X.Y.Z]'
+description: Cut a tagged GitHub release of fantasy-lineups-agent (version bump PR,
+  tag, release notes)
 ---
 
 Cut a release of fantasy-lineups-agent. Bump: `$ARGUMENTS`. If it's empty, choose one from the commits since the last tag: `minor` if any are `feat`, otherwise `patch`.

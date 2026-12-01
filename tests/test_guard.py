@@ -26,8 +26,17 @@ def test_static_asset_get_allowed():
     assert decide(get("https://s.yimg.com/a/x.css"), R, OWN).allowed
 
 
-@pytest.mark.parametrize("path", ["/nba/51006/9/dropplayer", "/nba/51006/players?addplayer=1",
-    "/nba/51006/proposetrade", "/nba/51006/9/editroster", "/nba/51006/startactiveplayers", "/nba/51006/9?crumb=abc"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/nba/51006/9/dropplayer",
+        "/nba/51006/players?addplayer=1",
+        "/nba/51006/proposetrade",
+        "/nba/51006/9/editroster",
+        "/nba/51006/startactiveplayers",
+        "/nba/51006/9?crumb=abc",
+    ],
+)
 def test_get_action_pages_denied(path):
     assert not decide(get(BASE + path), R, OWN).allowed
 
@@ -42,35 +51,58 @@ def test_lineup_post_other_team_denied():
     assert not decide(post("/nba/51006/3/editroster", body), R, OWN).allowed
 
 
-@pytest.mark.parametrize("body", ["date=2026-11-26&crumb=X&6057=IL", "date=2026-11-26&crumb=X&6057=IL%2B",
-    "date=2026-11-26&crumb=X&drop=6057", "date=tomorrow&crumb=X&6057=BN", "date=2026-11-26&crumb=X&6057=Util&add=1"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "date=2026-11-26&crumb=X&6057=IL",
+        "date=2026-11-26&crumb=X&6057=IL%2B",
+        "date=2026-11-26&crumb=X&drop=6057",
+        "date=tomorrow&crumb=X&6057=BN",
+        "date=2026-11-26&crumb=X&6057=Util&add=1",
+    ],
+)
 def test_lineup_post_bad_body_denied(body):
     assert not decide(post("/nba/51006/9/editroster", body), R, OWN).allowed
 
 
-@pytest.mark.parametrize("body", [
-    "date=2026-11-26&date=2026-11-27&crumb=X&6057=BN",
-    "date=2026-11-26&crumb=X&6057=BN&6057=Util",
-    "date=2026-11-26&crumb=X&6057",
-    "", None,
-    "crumb=X&6057=BN",
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "date=2026-11-26&date=2026-11-27&crumb=X&6057=BN",
+        "date=2026-11-26&crumb=X&6057=BN&6057=Util",
+        "date=2026-11-26&crumb=X&6057",
+        "",
+        None,
+        "crumb=X&6057=BN",
+    ],
+)
 def test_lineup_post_malformed_denied(body):
     assert not decide(post("/nba/51006/9/editroster", body), R, OWN).allowed
 
 
-@pytest.mark.parametrize("path", ["/nba/51006/9/editroster/", "/nba/51006/9/editroster?x=1",
-    "/nba/51006/9/%65ditroster/x", "/nba/51006/9/editroster/../3/editroster"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/nba/51006/9/editroster/",
+        "/nba/51006/9/editroster?x=1",
+        "/nba/51006/9/%65ditroster/x",
+        "/nba/51006/9/editroster/../3/editroster",
+    ],
+)
 def test_lineup_post_wrong_path_denied(path):
     assert not decide(post(path, "date=2026-11-26&crumb=X&6057=BN"), R, OWN).allowed
 
 
 def test_non_navigation_post_denied():
-    assert not decide(post("/nba/51006/9/editroster", "date=2026-11-26&crumb=X", nav=False), R, OWN).allowed
+    assert not decide(
+        post("/nba/51006/9/editroster", "date=2026-11-26&crumb=X", nav=False), R, OWN
+    ).allowed
 
 
 def test_post_to_static_host_and_other_methods_denied():
-    assert not decide(RequestInfo("POST", "https://s.yimg.com/x", "document", True, "a=b"), R, OWN).allowed
+    assert not decide(
+        RequestInfo("POST", "https://s.yimg.com/x", "document", True, "a=b"), R, OWN
+    ).allowed
     for m in ("PUT", "DELETE", "PATCH", ""):
         assert not decide(RequestInfo(m, BASE + "/nba/51006/9", "xhr", False), R, OWN).allowed
 
@@ -83,7 +115,9 @@ def test_foreign_and_login_hosts_denied():
 
 def test_host_trailing_dot_and_case_and_port():
     assert decide(get("https://BASKETBALL.fantasysports.yahoo.com./nba/51006/9"), R, OWN).allowed
-    assert not decide(get("https://basketball.fantasysports.yahoo.com:8443/nba/51006/9"), R, OWN).allowed
+    assert not decide(
+        get("https://basketball.fantasysports.yahoo.com:8443/nba/51006/9"), R, OWN
+    ).allowed
     assert not decide(get("http://user@basketball.fantasysports.yahoo.com/nba"), R, OWN).allowed
 
 
@@ -101,15 +135,18 @@ def test_il_player_field_denied():
     assert not v.allowed
 
 
-@pytest.mark.parametrize("body", [
-    "--b\r\nContent-Disposition: form-data; name=date\r\n\r\n2026-11-26\r\n--b--",
-    "date=2026-11-26&crumb=X;6057=IL",
-    "date=2026-11-26&crumb=X%0D%0Ax&6057=BN",
-    "date=2026-11-26&crumb=X&6057=BN&stat1=a%0Ab",
-    "date=2026-11-26&crumb=X&jsubmit=Save%0A",
-    "date=2026-11-26&crumb=X&ret=http%3A%2F%2Fevil.com",
-    "date=2026-11-26&crumb=",
-])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "--b\r\nContent-Disposition: form-data; name=date\r\n\r\n2026-11-26\r\n--b--",
+        "date=2026-11-26&crumb=X;6057=IL",
+        "date=2026-11-26&crumb=X%0D%0Ax&6057=BN",
+        "date=2026-11-26&crumb=X&6057=BN&stat1=a%0Ab",
+        "date=2026-11-26&crumb=X&jsubmit=Save%0A",
+        "date=2026-11-26&crumb=X&ret=http%3A%2F%2Fevil.com",
+        "date=2026-11-26&crumb=",
+    ],
+)
 def test_lineup_post_bad_values_denied(body):
     assert not decide(post("/nba/51006/9/editroster", body), R, OWN).allowed
 
@@ -118,34 +155,63 @@ def test_lineup_post_ret_ok():
     assert decide(post("/nba/51006/9/editroster", GOOD + "&ret=%2Fnba%2F51006%2F9"), R, OWN).allowed
 
 
-@pytest.mark.parametrize("headers", [{}, {"Content-Type": "multipart/form-data; boundary=b"},
-    {"Content-Type": "text/plain"}])
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Content-Type": "multipart/form-data; boundary=b"}, {"Content-Type": "text/plain"}],
+)
 def test_lineup_post_wrong_content_type_denied(headers):
     req = RequestInfo("POST", BASE + "/nba/51006/9/editroster", "document", True, GOOD, headers)
     assert not decide(req, R, OWN).allowed
 
 
 def test_content_type_header_case_insensitive():
-    req = RequestInfo("POST", BASE + "/nba/51006/9/editroster", "document", True, GOOD,
-                      {"content-type": "Application/X-WWW-Form-Urlencoded; charset=UTF-8"})
+    req = RequestInfo(
+        "POST",
+        BASE + "/nba/51006/9/editroster",
+        "document",
+        True,
+        GOOD,
+        {"content-type": "Application/X-WWW-Form-Urlencoded; charset=UTF-8"},
+    )
     assert decide(req, R, OWN).allowed
 
 
-@pytest.mark.parametrize("path", ["/nba/51006/9/editwaiverclaim", "/nba/51006/9/pendingtransactions",
-    "/nba/51006/9/canceltransaction", "/nba/51006/players?waiver=1", "/nba/51006/9?action=claim"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/nba/51006/9/editwaiverclaim",
+        "/nba/51006/9/pendingtransactions",
+        "/nba/51006/9/canceltransaction",
+        "/nba/51006/players?waiver=1",
+        "/nba/51006/9?action=claim",
+    ],
+)
 def test_more_action_pages_denied(path):
     assert not decide(get(BASE + path), R, OWN).allowed
 
 
-@pytest.mark.parametrize("path", ["/nba", "/nba/51006/settings",
-    "/nba/51006/9?date=2026-11-26&stat1=S_AS_2026", "/nba/51006/matchup"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/nba",
+        "/nba/51006/settings",
+        "/nba/51006/9?date=2026-11-26&stat1=S_AS_2026",
+        "/nba/51006/matchup",
+    ],
+)
 def test_normal_pages_allowed(path):
     assert decide(get(BASE + path), R, OWN).allowed
 
 
 def test_plain_http_denied():
-    req = RequestInfo("POST", "http://basketball.fantasysports.yahoo.com/nba/51006/9/editroster",
-                      "document", True, GOOD, FORM)
+    req = RequestInfo(
+        "POST",
+        "http://basketball.fantasysports.yahoo.com/nba/51006/9/editroster",
+        "document",
+        True,
+        GOOD,
+        FORM,
+    )
     assert not decide(req, R, OWN).allowed
     assert not decide(get("http://basketball.fantasysports.yahoo.com/nba/51006/9"), R, OWN).allowed
     assert not decide(get("http://s.yimg.com/a.css"), R, OWN).allowed
@@ -159,8 +225,14 @@ def test_leading_zero_player_field_denied():
 
 
 def test_content_type_exact_media_type():
-    req = RequestInfo("POST", BASE + "/nba/51006/9/editroster", "document", True, GOOD,
-                      {"Content-Type": "application/x-www-form-urlencodedXYZ"})
+    req = RequestInfo(
+        "POST",
+        BASE + "/nba/51006/9/editroster",
+        "document",
+        True,
+        GOOD,
+        {"Content-Type": "application/x-www-form-urlencodedXYZ"},
+    )
     assert not decide(req, R, OWN).allowed
 
 
@@ -218,28 +290,35 @@ def test_forbidden_attempts_are_alarming(req, top):
 # --- empty-slot placeholders: Yahoo's form carries "0_<slot>=<slot>" per empty slot --
 
 
-@pytest.mark.parametrize("extra", ["&0_Util=Util", "&0_SF=SF", "&0_Util=Util&0_Util=Util", "&0_C=C&0_PG=PG"])
+@pytest.mark.parametrize(
+    "extra", ["&0_Util=Util", "&0_SF=SF", "&0_Util=Util&0_Util=Util", "&0_C=C&0_PG=PG"]
+)
 def test_empty_slot_placeholders_allowed(extra):
     assert decide(post("/nba/51006/9/editroster", GOOD + extra), R, OWN).allowed
 
 
-@pytest.mark.parametrize("extra", [
-    "&0_Util=BN",        # value must equal the slot
-    "&0_Util=C",
-    "&0_BN=BN",          # only active slots are ever empty placeholders
-    "&0_IL=IL",
-    "&0_Util=Util%0A",
-    "&00_Util=Util",
-    "&0_util=Util",
-    "&0_Util",
-    "&0_drop=drop",
-])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "&0_Util=BN",  # value must equal the slot
+        "&0_Util=C",
+        "&0_BN=BN",  # only active slots are ever empty placeholders
+        "&0_IL=IL",
+        "&0_Util=Util%0A",
+        "&00_Util=Util",
+        "&0_util=Util",
+        "&0_Util",
+        "&0_drop=drop",
+    ],
+)
 def test_bad_placeholders_denied(extra):
     assert not decide(post("/nba/51006/9/editroster", GOOD + extra), R, OWN).allowed
 
 
 def test_duplicates_still_denied_outside_placeholders():
-    assert not decide(post("/nba/51006/9/editroster", GOOD + "&0_Util=Util&6057=BN"), R, OWN).allowed
+    assert not decide(
+        post("/nba/51006/9/editroster", GOOD + "&0_Util=Util&6057=BN"), R, OWN
+    ).allowed
 
 
 # --- IL swaps: an out player into IL only as one leaves it, one for one --------
@@ -264,23 +343,26 @@ def test_two_balanced_swaps_allowed():
     assert v.allowed, v.reason
 
 
-@pytest.mark.parametrize(("body", "il_players"), [
-    ("6057=IL", {}),                                 # in, nobody out
-    ("5660=BN", {"5660": "IL"}),                     # out, nobody in
-    ("5660=IL", {"5660": "IL"}),                     # an IL player valued IL
-    ("5660=IL%2B&6057=IL", {"5660": "IL"}),          # IL player moved to IL+
-    ("6057=IL&5660=BN", {"5660": "IL+"}),            # wrong type
-    ("6057=IL&6058=IL&5660=BN", {"5660": "IL"}),     # two in, one out
-    ("6057=IL%2B&5660=BN", {"5660": "IL"}),          # IL+ in for an IL leaver
-    ("6057=IL&5660=DROP", {"5660": "IL"}),           # leaver's value not a slot
-    ("6057=il&5660=BN", {"5660": "IL"}),             # case matters
-    ("6057=IL&5660=BN&5661=BN", {"5660": "IL", "5661": "IL"}),  # two out, one in
-    ("6057=IL+&5660=BN", {"5660": "IL+"}),           # raw + decodes to a space
-    ("6057=IL%252B&5660=BN", {"5660": "IL+"}),       # double-encoded
-    ("6057=%20IL&5660=BN", {"5660": "IL"}),          # whitespace
-    ("6057=Il%2B&5660=BN", {"5660": "IL+"}),         # case
-    ("6057=IL&5660=BN&0_IL=IL", {"5660": "IL"}),     # IL placeholder
-    ("6057=IL&5660=BN&5660=BN", {"5660": "IL"}),     # duplicate leaver
-])
+@pytest.mark.parametrize(
+    ("body", "il_players"),
+    [
+        ("6057=IL", {}),  # in, nobody out
+        ("5660=BN", {"5660": "IL"}),  # out, nobody in
+        ("5660=IL", {"5660": "IL"}),  # an IL player valued IL
+        ("5660=IL%2B&6057=IL", {"5660": "IL"}),  # IL player moved to IL+
+        ("6057=IL&5660=BN", {"5660": "IL+"}),  # wrong type
+        ("6057=IL&6058=IL&5660=BN", {"5660": "IL"}),  # two in, one out
+        ("6057=IL%2B&5660=BN", {"5660": "IL"}),  # IL+ in for an IL leaver
+        ("6057=IL&5660=DROP", {"5660": "IL"}),  # leaver's value not a slot
+        ("6057=il&5660=BN", {"5660": "IL"}),  # case matters
+        ("6057=IL&5660=BN&5661=BN", {"5660": "IL", "5661": "IL"}),  # two out, one in
+        ("6057=IL+&5660=BN", {"5660": "IL+"}),  # raw + decodes to a space
+        ("6057=IL%252B&5660=BN", {"5660": "IL+"}),  # double-encoded
+        ("6057=%20IL&5660=BN", {"5660": "IL"}),  # whitespace
+        ("6057=Il%2B&5660=BN", {"5660": "IL+"}),  # case
+        ("6057=IL&5660=BN&0_IL=IL", {"5660": "IL"}),  # IL placeholder
+        ("6057=IL&5660=BN&5660=BN", {"5660": "IL"}),  # duplicate leaver
+    ],
+)
 def test_unbalanced_il_swaps_denied(body, il_players):
     assert not decide(post(SWAP, D + body), R, OWN, il_players=il_players).allowed
