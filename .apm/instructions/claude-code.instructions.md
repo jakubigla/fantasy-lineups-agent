@@ -1,6 +1,9 @@
-@AGENTS.md
+---
+applyTo: "**"
+description: Claude Code project tooling, the edit hook, and trying the plugin from this checkout
+---
 
-## Claude Code
+# Claude Code
 
 - Project tooling lives in `.claude/`:
   - `/release [patch|minor|major]` cuts a tagged GitHub release.
