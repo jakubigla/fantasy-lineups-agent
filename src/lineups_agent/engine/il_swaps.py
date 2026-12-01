@@ -43,11 +43,7 @@ def find_swaps(page: TeamPage) -> tuple[ILSwap, ...]:
     swaps: list[ILSwap] = []
     for il in (r for r in page.rows if _leaves_il(r)):
         partner = next(
-            (
-                r
-                for r in out_rows
-                if r.yahoo_id not in used and il.slot in r.allowed_slots
-            ),
+            (r for r in out_rows if r.yahoo_id not in used and il.slot in r.allowed_slots),
             None,
         )
         if partner is not None:
@@ -63,10 +59,7 @@ def swapped_view(page: TeamPage) -> TeamPage:
     if not swaps:
         return page
     slot = {s.out_id: s.slot for s in swaps} | {s.il_id: BENCH for s in swaps}
-    rows = tuple(
-        replace(r, slot=slot[r.yahoo_id]) if r.yahoo_id in slot else r
-        for r in page.rows
-    )
+    rows = tuple(replace(r, slot=slot[r.yahoo_id]) if r.yahoo_id in slot else r for r in page.rows)
     return replace(page, rows=rows)
 
 

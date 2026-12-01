@@ -32,9 +32,7 @@ def _candidate(row: RosterRow) -> dict:
 
 
 def _note_text(note: Note) -> str:
-    parts = (
-        [note.kind, note.player, note.text] if note.player else [note.kind, note.text]
-    )
+    parts = [note.kind, note.player, note.text] if note.player else [note.kind, note.text]
     return ": ".join(parts)
 
 
@@ -64,11 +62,7 @@ def _league_part(
     if plan.choice.slot_types:  # roto_margin: the slot types ahead of pace
         part["slot_types"] = list(plan.choice.slot_types)
     part.update(
-        candidates=[
-            _candidate(rows[pid])
-            for pid in plan.choice.candidates
-            if pid in rows
-        ],
+        candidates=[_candidate(rows[pid]) for pid in plan.choice.candidates if pid in rows],
         fixed=[
             {"id": pid, "name": rows[pid].name if pid in rows else pid, "slot": slot}
             for pid, slot in plan.lineup.items()
@@ -86,9 +80,7 @@ def build_packet(items: list[PacketItem], now: datetime) -> dict:
     """One packet for all leagues; plans without a choice point are skipped."""
     return {
         "generated_at": now.isoformat(),
-        "leagues": [
-            _league_part(*item) for item in items if item[2].choice is not None
-        ],
+        "leagues": [_league_part(*item) for item in items if item[2].choice is not None],
     }
 
 

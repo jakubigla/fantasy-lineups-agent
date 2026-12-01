@@ -119,8 +119,14 @@ def _outcome(wrote, shadow):
     from lineups_agent.models import KeptChoices
 
     return LeagueOutcome(
-        "57007", date(2026, 11, 27), [Move("1", "Danny Wolf", "BN", "PG")],
-        KeptChoices(frozenset(), frozenset()), False, "cap", wrote, shadow,
+        "57007",
+        date(2026, 11, 27),
+        [Move("1", "Danny Wolf", "BN", "PG")],
+        KeptChoices(frozenset(), frozenset()),
+        False,
+        "cap",
+        wrote,
+        shadow,
     )
 
 
@@ -179,8 +185,14 @@ def _outcome(shadow):
     from lineups_agent.models import KeptChoices
 
     return LeagueOutcome(
-        "57007", date(2026, 11, 27), [Move("1", "Danny Wolf", "BN", "PG")],
-        KeptChoices(frozenset(), frozenset()), False, "cap", False, shadow,
+        "57007",
+        date(2026, 11, 27),
+        [Move("1", "Danny Wolf", "BN", "PG")],
+        KeptChoices(frozenset(), frozenset()),
+        False,
+        "cap",
+        False,
+        shadow,
     )
 
 
@@ -198,7 +210,8 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(cli, "_sessions", sessions)
     monkeypatch.setattr(
-        cli.runner, "load_leagues",
+        cli.runner,
+        "load_leagues",
         lambda *a, **k: [SimpleNamespace(league_id="57007", name="Main")],
     )
 

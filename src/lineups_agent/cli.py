@@ -110,8 +110,14 @@ def _row(account: str, o: Any, name: str) -> list[str]:
     kept = len(o.kept.benched) + len(o.kept.started)
     ai = "claude" if o.used_claude else f"fallback ({o.fallback_reason or 'rules'})"
     return [
-        account, name, o.fdate.isoformat(), moves, str(kept),
-        "; ".join(o.problems) or "-", ai, "shadow" if o.shadow else "LIVE",
+        account,
+        name,
+        o.fdate.isoformat(),
+        moves,
+        str(kept),
+        "; ".join(o.problems) or "-",
+        ai,
+        "shadow" if o.shadow else "LIVE",
     ]
 
 
@@ -120,7 +126,7 @@ def _print_table(rows: list[list[str]]) -> None:
     table = [head, *rows]
     widths = [max(len(r[i]) for r in table) for i in range(len(head))]
     for r in table:
-        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths, strict=False)).rstrip())
 
 
 _PASS_PROBLEMS = {
@@ -139,9 +145,7 @@ def _pass_problem(store: StateStore, account: Account, since: datetime) -> str |
     ]
     if not results or results[-1] == "ok":
         return None
-    return _PASS_PROBLEMS.get(results[-1], f"pass ended with {results[-1]}").format(
-        a=account
-    )
+    return _PASS_PROBLEMS.get(results[-1], f"pass ended with {results[-1]}").format(a=account)
 
 
 def _run_once(args: argparse.Namespace) -> int:
@@ -183,8 +187,16 @@ def _run_once(args: argparse.Namespace) -> int:
                     )
                     names = {lg.league_id: lg.name for lg in leagues}
                     outcomes = runner.run_pass(
-                        session, account, leagues, fdates, now,
-                        store=store, notes=notes, adviser=adviser, alerts=alerts, cfg=cfg,
+                        session,
+                        account,
+                        leagues,
+                        fdates,
+                        now,
+                        store=store,
+                        notes=notes,
+                        adviser=adviser,
+                        alerts=alerts,
+                        cfg=cfg,
                     )
             except NeedsLogin:
                 print(f"{account}: {_PASS_PROBLEMS['needs_login'].format(a=account)}")
@@ -253,7 +265,10 @@ def _status() -> int:
         return 1
     print(f"mode:    {r['mode']}")
     d = r["daemon"]
-    print("daemon:  " + (f"running (heartbeat {d['heartbeat_age_s']}s ago)" if isinstance(d, dict) else d))
+    print(
+        "daemon:  "
+        + (f"running (heartbeat {d['heartbeat_age_s']}s ago)" if isinstance(d, dict) else d)
+    )
     for acct, v in r["logins"].items():
         print(f"login {acct}: " + (f"{v['result']} at {v['at']}" if v else "no pass yet"))
     print(f"claude:  {r['claude']['used_today']}/{r['claude']['cap']} calls today")

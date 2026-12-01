@@ -30,9 +30,7 @@ _ACCOUNT_NAME = re.compile(
     r'(<h2 class="_yb_\w+">)(?:<span[^>]*>[^<]*</span>)+(<div class="_yb_\w+">'
     r"user@example\.invalid</div>)"
 )
-_EMAIL = re.compile(
-    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"
-)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
 _SAFE_EMAIL = "user@example.invalid"
 _COOKIE = re.compile(r"set-cookie|document\.cookie", re.IGNORECASE)
 

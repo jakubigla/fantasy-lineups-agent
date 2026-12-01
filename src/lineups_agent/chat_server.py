@@ -118,7 +118,7 @@ def status() -> dict:
                 daemon: Any = {"state": "running", "heartbeat_age_s": age}
             else:
                 daemon = "not running"
-            logins: dict[str, Any] = {a: None for a in ACCOUNTS}
+            logins: dict[str, Any] = dict.fromkeys(ACCOUNTS)
             for e in store.events(now - timedelta(days=7), ["pass"]):
                 acct = e["payload"].get("account")
                 logins[acct] = {

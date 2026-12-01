@@ -99,9 +99,7 @@ def best_assignment(
 
     active = sorted(s for s in slot_counts if s != BENCH and s not in IL_SLOTS)
     used = {s: sum(1 for v in pinned.values() if v == s) for s in active}
-    instances: list[_Instance] = [
-        (s, i) for s in active for i in range(slot_counts[s] - used[s])
-    ]
+    instances: list[_Instance] = [(s, i) for s in active for i in range(slot_counts[s] - used[s])]
     free = [r for r in _order(rows, priority) if r.yahoo_id not in pinned]
     # Try a player's current slot first so nobody moves without a reason.
     edges: dict[str, list[_Instance]] = {
@@ -135,11 +133,7 @@ def best_assignment(
     idle = [r for r in free if r.yahoo_id not in playing]
     for r in idle:
         spot = next(
-            (
-                inst
-                for inst in edges[r.yahoo_id]
-                if inst[0] == r.slot and inst not in owner
-            ),
+            (inst for inst in edges[r.yahoo_id] if inst[0] == r.slot and inst not in owner),
             None,
         )
         if spot is not None:
@@ -217,9 +211,7 @@ def _place(
             return 0
         tip = r.game.tip
         return sum(
-            1
-            for b in bench
-            if b.game is not None and b.game.tip > tip and slot in allowed(b)
+            1 for b in bench if b.game is not None and b.game.tip > tip and slot in allowed(b)
         )
 
     places = sorted(lineup[r.yahoo_id] for r in starters)

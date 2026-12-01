@@ -110,10 +110,6 @@ def plan_events(now: datetime, tips: Tips, cfg: Config) -> list[Event]:
         events.append(Event(at, "summary", None, frozenset(), fdate))
     else:
         at = _next_wall(now, SUMMARY_FALLBACK, tz)
-        events.append(
-            Event(
-                at, "summary", None, frozenset(), fantasy_date(at, cfg.fantasy_day_tz)
-            )
-        )
+        events.append(Event(at, "summary", None, frozenset(), fantasy_date(at, cfg.fantasy_day_tz)))
 
     return sorted((e for e in events if e.at > now), key=_sort_key)

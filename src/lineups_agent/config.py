@@ -116,9 +116,7 @@ def load_config(path: Path | None = None) -> Config:
 
     schedule_raw = dict(raw.get("schedule", {}))
     if "day_passes" in schedule_raw:
-        schedule_raw["day_passes"] = [
-            _parse_time(t) for t in schedule_raw["day_passes"]
-        ]
+        schedule_raw["day_passes"] = [_parse_time(t) for t in schedule_raw["day_passes"]]
 
     local_tz = raw.get("local_tz", "Europe/Warsaw")
     try:
@@ -126,11 +124,7 @@ def load_config(path: Path | None = None) -> Config:
     except (ZoneInfoNotFoundError, ValueError, TypeError) as e:
         raise ValueError(f"unknown local_tz {local_tz!r}") from e
 
-    skip = {
-        str(league_id)
-        for league_id, opts in raw.get("league", {}).items()
-        if opts.get("skip")
-    }
+    skip = {str(league_id) for league_id, opts in raw.get("league", {}).items() if opts.get("skip")}
     return Config(
         mode=mode,
         fantasy_day_tz=raw.get("fantasy_day_tz", "America/Los_Angeles"),

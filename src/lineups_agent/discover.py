@@ -101,9 +101,7 @@ def discover(
         team_clean = save(f"team_{league}.html", team_page.html)
         save(
             f"team_{league}_tomorrow.html",
-            session.fetch(
-                f"{BASE}/nba/{league}/{team}?date={tomorrow.isoformat()}"
-            ).html,
+            session.fetch(f"{BASE}/nba/{league}/{team}?date={tomorrow.isoformat()}").html,
         )
         save(
             f"team_{league}_season.html",

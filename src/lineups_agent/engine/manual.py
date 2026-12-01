@@ -29,16 +29,12 @@ def fills_for(starters: Collection[str], lineup: Lineup) -> Fills:
     """The agent's changes in ``lineup`` against the user's ``starters``."""
     mine = set(starters)
     return Fills(
-        started=frozenset(
-            pid for pid, slot in lineup.items() if _active(slot) and pid not in mine
-        ),
+        started=frozenset(pid for pid, slot in lineup.items() if _active(slot) and pid not in mine),
         benched=frozenset(pid for pid in mine if lineup.get(pid) == BENCH),
     )
 
 
-def kept_choices(
-    saved: Lineup | None, current: Lineup, playable: AbstractSet[str]
-) -> KeptChoices:
+def kept_choices(saved: Lineup | None, current: Lineup, playable: AbstractSet[str]) -> KeptChoices:
     """Compare the lineup the agent last saved with Yahoo's current one.
 
     ``benched``: active in ``saved``, ``BN`` in ``current``, and can play.

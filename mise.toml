@@ -125,6 +125,8 @@ fnox exec --non-interactive --if-missing error -- codex
 # APM owns these trees and hash-tracks every file it deploys, so a fix there is drift that
 # fails `mise run check:agents`: the fixing lint: tasks skip them. The secret scanners still read them.
 APM_MANAGED = '^(\.agents|\.claude|\.codex|\.github/instructions)/|(^|/)AGENTS\.md$|/CLAUDE\.md$'
+# The whitespace fixers also skip tests/fixtures/: saved pages kept byte for byte as the parsers' test data.
+LINT_TEXT_FIX_SKIP = '^(\.agents|\.claude|\.codex|\.github/instructions)/|(^|/)AGENTS\.md$|/CLAUDE\.md$|^tests/fixtures/'
 
 # The merge checks: every check: task but check:all is a part, and CI runs each as its own
 # job named after it (mise run ci:parts). Add a part here and CI runs it; give it a path
@@ -172,11 +174,11 @@ fi
 # ones) it lints those, given none the whole repo. scripts/files-or-repo picks the files.
 [tasks."lint:eof"]
 description = "Ends each text file with exactly one newline; fixes in place."
-run = 'scripts/files-or-repo --text --skip "${APM_MANAGED:-}" end-of-file-fixer --'
+run = 'scripts/files-or-repo --text --skip "${LINT_TEXT_FIX_SKIP:-}" end-of-file-fixer --'
 
 [tasks."lint:whitespace"]
 description = "Strips trailing whitespace; fixes in place."
-run = 'scripts/files-or-repo --text --skip "${APM_MANAGED:-}" trailing-whitespace-fixer --'
+run = 'scripts/files-or-repo --text --skip "${LINT_TEXT_FIX_SKIP:-}" trailing-whitespace-fixer --'
 
 [tasks."lint:yaml"]
 description = "Fails on a YAML file that doesn't parse."

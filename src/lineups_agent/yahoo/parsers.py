@@ -21,16 +21,13 @@ from lineups_agent.models import (
     TeamPage,
 )
 
-_ROSTER_ILLEGAL = re.compile(
-    r"roster is (currently )?illegal|exceeds the maximum", re.IGNORECASE
-)
+_ROSTER_ILLEGAL = re.compile(r"roster is (currently )?illegal|exceeds the maximum", re.IGNORECASE)
 _LEAGUE_HREF = re.compile(r"/nba/(\d+)")
 _TEAM_HREF = re.compile(r"/nba/(\d+)/(\d+)")
 _MONTHS = {
     m: i
     for i, m in enumerate(
-        ("jan", "feb", "mar", "apr", "may", "jun")
-        + ("jul", "aug", "sep", "oct", "nov", "dec"),
+        ("jan", "feb", "mar", "apr", "may", "jun") + ("jul", "aug", "sep", "oct", "nov", "dec"),
         start=1,
     )
 }
@@ -70,9 +67,7 @@ def parse_league_list(html: str, account: Account) -> list[tuple[str, str, str]]
     league link ``/nba/<L>``.
     """
     page = f"home[{account}]"
-    teams = _need(
-        LexborHTMLParser(html).css_first("#gamehome-teams"), page, "#gamehome-teams"
-    )
+    teams = _need(LexborHTMLParser(html).css_first("#gamehome-teams"), page, "#gamehome-teams")
     leagues: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for entry in [*_h2h_leagues(teams, page), *_roto_leagues(teams, page)]:
@@ -88,16 +83,12 @@ def _h2h_leagues(teams: LexborNode, page: str) -> list[tuple[str, str, str]]:
     leagues: list[tuple[str, str, str]] = []
     for heading in teams.css("h3"):
         link = heading.css_first("a")
-        match = _LEAGUE_HREF.fullmatch(
-            (link.attributes.get("href") or "") if link else ""
-        )
+        match = _LEAGUE_HREF.fullmatch((link.attributes.get("href") or "") if link else "")
         if link is None or match is None:
             continue  # section heading, not a league
         league_id = match.group(1)
         item = _next_item(heading)
-        target = _need(item, page, f"team row of league {league_id}").attributes.get(
-            "data-target"
-        )
+        target = _need(item, page, f"team row of league {league_id}").attributes.get("data-target")
         mine = re.search(r"[?&]mid1=(\d+)", target or "")
         if mine is None:
             raise ParseError(page, f"league {league_id}: no mid1 in the matchup link")
@@ -152,9 +143,7 @@ def _next_item(heading: LexborNode) -> LexborNode | None:
 # --- settings ---------------------------------------------------------------
 
 
-def parse_settings(
-    html: str, league_id: str, team_id: str, account: Account
-) -> LeagueInfo:
+def parse_settings(html: str, league_id: str, team_id: str, account: Account) -> LeagueInfo:
     """League settings from ``/nba/{L}/settings`` (``table#settings-table``)."""
     page = f"settings {league_id}"
     table = _need(
@@ -378,9 +367,7 @@ def parse_team_page(
         counts[slot] = counts.get(slot, 0) + 1
         if tr.css_first(".emptyplayer") is not None:
             continue  # unfilled slot: counted, but nobody to move
-        parsed.append(
-            _parse_row(tr, page, page_date, local_tz, rank_cur, rank_pre, rank_l14)
-        )
+        parsed.append(_parse_row(tr, page, page_date, local_tz, rank_cur, rank_pre, rank_l14))
     rows = tuple(parsed)
     return TeamPage(
         league_id=league_id,
@@ -491,11 +478,7 @@ def _parse_row(
     # A started game locks the row too: Yahoo never lets that player move.
     game, started = _parse_game(tr, name, page, page_date, local_tz)
     select = None if started else tr.css_first("td.edit select")
-    allowed = (
-        tuple(o.attributes.get("value") or "" for o in select.css("option"))
-        if select
-        else ()
-    )
+    allowed = tuple(o.attributes.get("value") or "" for o in select.css("option")) if select else ()
     status_node = tr.css_first("span.ysf-player-status")
     status = _norm(status_node.text()) if status_node else ""
     cells = tr.css("td")

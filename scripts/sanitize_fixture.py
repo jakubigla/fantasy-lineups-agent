@@ -109,9 +109,7 @@ PLACEHOLDER = re.compile(r"(League|Team|Manager) ([1-9]\d*)")
 # Yahoo league home `/nba/<league>` and team `/nba/<league>/<team>` (no query: with
 # one it is a stat tab of the team page) or `/nba/<league>/<team>/team?...`.
 YAHOO_LEAGUE_HREF = re.compile(r"^(?:https?://[^/]+)?/nba/\d+/?$")
-YAHOO_TEAM_HREF = re.compile(
-    r"^(?:https?://[^/]+)?/nba/\d+/\d+(?:/?|/team(?:[?#].*)?)$"
-)
+YAHOO_TEAM_HREF = re.compile(r"^(?:https?://[^/]+)?/nba/\d+/\d+(?:/?|/team(?:[?#].*)?)$")
 YAHOO_TITLE = re.compile(r"^(.+?) - (.+?) \| Fantasy Basketball\b")
 YAHOO_CUSTOM_URL = re.compile(r"(fantasysports\.yahoo\.com/league/)[\w.-]+")
 # BBM league switch option: "_1. <name>  (Yahoo!)" or "3. <name>  (Yahoo!)".
@@ -360,8 +358,7 @@ def sanitize(
             slug_map[slug] = managers.slug(slug, paired)
 
     protected = " ".join(
-        node.text(separator=" ", strip=True)
-        for node in tree.css(PROTECTED_TEXT_SELECTORS)
+        node.text(separator=" ", strip=True) for node in tree.css(PROTECTED_TEXT_SELECTORS)
     )
     patterns: dict[str, re.Pattern[str]] = {}
     for name in names:

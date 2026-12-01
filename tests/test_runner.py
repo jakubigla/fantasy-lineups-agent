@@ -43,9 +43,7 @@ def fixture(account: str, name: str) -> str:
 
 
 def settings(account: str, league: str, team: str) -> LeagueInfo:
-    return parse_settings(
-        fixture(account, f"settings_{league}.html"), league, team, account
-    )
+    return parse_settings(fixture(account, f"settings_{league}.html"), league, team, account)
 
 
 H2H_51006 = settings("h2h", "51006", "9")
@@ -74,9 +72,7 @@ def with_lineup(html: str, lineup: dict[str, str]) -> str:
 
 def h2h_51006_html() -> str:
     """51006 tomorrow with Johnson (has a game) benched for Carter (no game)."""
-    return with_lineup(
-        fixture("h2h", "team_51006_tomorrow.html"), {JOHNSON: "BN", CARTER: "Util"}
-    )
+    return with_lineup(fixture("h2h", "team_51006_tomorrow.html"), {JOHNSON: "BN", CARTER: "Util"})
 
 
 WEMBY, SUGGS = "10094", "6516"  # 57007: Util with a game / BN without one
@@ -85,9 +81,7 @@ WEMBY, SUGGS = "10094", "6516"  # 57007: Util with a game / BN without one
 def h2h_57007_html(day: date = FDATE) -> str:
     """57007 with Wembanyama benched for Suggs (no game): five bench players
     with games for four open places, so Claude has a choice."""
-    html = with_lineup(
-        fixture("h2h", "team_57007_tomorrow.html"), {WEMBY: "BN", SUGGS: "Util"}
-    )
+    html = with_lineup(fixture("h2h", "team_57007_tomorrow.html"), {WEMBY: "BN", SUGGS: "Util"})
     return html.replace(FDATE.isoformat(), day.isoformat())
 
 
@@ -322,9 +316,7 @@ def test_live_writes_and_verifies(store, notes, alerts):
     assert len(session.submitted) == 1
     assert o.wrote and not o.shadow and o.problems == [] and o.moves
     saved = store.saved_lineup("83009", FDATE)
-    after = lineup_of(
-        parse_team_page(session.pages[url(ROTO_83009)], "83009", "5", FDATE, TZ)
-    )
+    after = lineup_of(parse_team_page(session.pages[url(ROTO_83009)], "83009", "5", FDATE, TZ))
     assert saved == after
     assert store.count("writes:83009", FDATE) == 1
     assert alerts.keys == []
@@ -510,9 +502,7 @@ def test_broken_page_retried_once(store, notes, alerts):
 def test_broken_page_twice_skips_league_and_alerts(store, notes, alerts):
     broken = fixture("roto", "error_report_iframe.html")
     other = replace(ROTO_83009, league_id="L2")
-    session = FakeSession(
-        {url(ROTO_83009): broken, url(other): roto_83009_html()}, respond="apply"
-    )
+    session = FakeSession({url(ROTO_83009): broken, url(other): roto_83009_html()}, respond="apply")
     out = run(session, [ROTO_83009, other], store, notes, alerts, SHADOW)
     assert session.fetched.count(url(ROTO_83009)) == 2
     assert "fetch:83009" in alerts.keys
@@ -545,9 +535,7 @@ def test_fetch_failed_skips_only_that_league(store, notes, alerts):
 
 
 def test_browser_busy_stops_pass(store, notes, alerts):
-    session = FakeSession(
-        {url(H2H_51006): BrowserBusy(), url(H2H_57007): h2h_57007_html()}
-    )
+    session = FakeSession({url(H2H_51006): BrowserBusy(), url(H2H_57007): h2h_57007_html()})
     out = run(session, [H2H_51006, H2H_57007], store, notes, alerts, SHADOW)
     assert out == []
     assert url(H2H_57007) not in session.fetched
@@ -610,9 +598,7 @@ def margin_page(league_id: str = "R1") -> TeamPage:
     return make_page(rows, {"PG": 1, "Util": 1, "BN": 3}, league_id, "1", day=FDATE)
 
 
-def test_roto_games_played_parse_error_warns_pace_unknown(
-    store, notes, alerts, synthetic
-):
+def test_roto_games_played_parse_error_warns_pace_unknown(store, notes, alerts, synthetic):
     league = roto_league()
     session = FakeSession({url(league): synthetic.add(margin_page())})
     run(session, [league], store, notes, alerts, SHADOW)
@@ -648,15 +634,15 @@ def test_floor_sit_on_pace_goes_to_summary_only(store, notes, alerts, synthetic)
     session = FakeSession({url(league): synthetic.add(page, {"Util": (40, 82)})})
     o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
     sat = [p for p in o.problems if p.startswith(("sat ", "Util "))]
-    assert sat == [o.problems[0]] and o.problems[0].endswith("trash (266). Add a start note to play one")
+    assert sat == [o.problems[0]] and o.problems[0].endswith(
+        "trash (266). Add a start note to play one"
+    )
     assert not any(k.startswith("pace:") for k in alerts.keys)
 
 
 def test_missing_ranks_keeps_lineup_and_alerts(store, notes, alerts):
     # The default-view page has no current-rank column.
-    session = FakeSession(
-        {url(ROTO_83009): fixture("roto", "team_83009_tomorrow.html")}
-    )
+    session = FakeSession({url(ROTO_83009): fixture("roto", "team_83009_tomorrow.html")})
     o = only(run(session, [ROTO_83009], store, notes, alerts), "83009")
     assert session.submitted == []
     assert "ranks:83009" in alerts.keys
@@ -711,9 +697,7 @@ def test_kept_manual_bench_live(store, notes, alerts, synthetic):
     assert alerts.keys == []
 
 
-def test_shadow_keeps_user_choice_from_real_saved_lineup(
-    store, notes, alerts, synthetic
-):
+def test_shadow_keeps_user_choice_from_real_saved_lineup(store, notes, alerts, synthetic):
     league = syn_league()
     store.save_lineup("L1", FDATE, {"a": "PG", "b": "BN"})
     session = FakeSession({url(league): synthetic.add(swap_page("BN", "PG"))})
@@ -766,9 +750,7 @@ def test_il_and_locked_rows_never_posted(store, notes, alerts):
     assert names[:5] == ["date", "stat1", "stat2", "crumb", "jsubmit"]
 
 
-def test_mismatch_then_fresh_plan_already_in_place_counts_as_saved(
-    store, notes, alerts
-):
+def test_mismatch_then_fresh_plan_already_in_place_counts_as_saved(store, notes, alerts):
     # Yahoo's response shows the old lineup, but a fresh read shows the save landed.
     session = FakeSession({url(H2H_51006): h2h_51006_html()})
     stale = h2h_51006_html()
@@ -786,9 +768,7 @@ def test_mismatch_then_fresh_plan_already_in_place_counts_as_saved(
 
 
 def test_only_leagues_filters(store, notes, alerts):
-    session = FakeSession(
-        {url(H2H_51006): h2h_51006_html(), url(H2H_57007): h2h_57007_html()}
-    )
+    session = FakeSession({url(H2H_51006): h2h_51006_html(), url(H2H_57007): h2h_57007_html()})
     out = run(
         session,
         [H2H_51006, H2H_57007],
@@ -874,9 +854,7 @@ def test_landed_save_with_stale_response_stores_the_submitted_lineup(
     assert alerts.keys == []
 
 
-def test_fetch_failed_after_post_that_landed_counts_as_written(
-    store, notes, alerts, synthetic
-):
+def test_fetch_failed_after_post_that_landed_counts_as_written(store, notes, alerts, synthetic):
     league = syn_league()
     store.save_lineup("L1", FDATE, {"a": "BN", "b": "PG"})
     before = synthetic.add(swap_page("BN", "PG", b_status="O"))
@@ -985,9 +963,7 @@ def test_bench_memory_survives_status_flicker(store, notes, alerts, synthetic):
     # Item 7: the user benched a for b; a is O for a while, then healthy again.
     league = syn_league()
     store.save_lineup("L1", FDATE, {"a": "PG", "b": "BN"})
-    session = FakeSession(
-        {url(league): synthetic.add(swap_page("BN", "PG", a_status="O"))}
-    )
+    session = FakeSession({url(league): synthetic.add(swap_page("BN", "PG", a_status="O"))})
     run(session, [league], store, notes, alerts)
     assert store.saved_lineup("L1", FDATE) == {"a": "PG", "b": "BN"}
     session.pages[url(league)] = synthetic.add(swap_page("BN", "PG"))
@@ -996,15 +972,14 @@ def test_bench_memory_survives_status_flicker(store, notes, alerts, synthetic):
     assert session.submitted == [] and o.moves == []
 
 
-def test_response_for_another_date_is_not_a_verified_save(
-    store, notes, alerts, synthetic
-):
+def test_response_for_another_date_is_not_a_verified_save(store, notes, alerts, synthetic):
     # Item 9: the response shows the lineup, but for 11-28; Yahoo kept nothing.
     league = syn_league()
     before = synthetic.add(swap_page("BN", "PG", b_status="O"))
     other_day = synthetic.add(
         replace(
-            swap_page("PG", "BN", b_status="O"), form=FormSnapshot("x", (("date", NEXT.isoformat()),))
+            swap_page("PG", "BN", b_status="O"),
+            form=FormSnapshot("x", (("date", NEXT.isoformat()),)),
         )
     )
     full = synthetic.add(swap_page("PG", "BN", b_status="O"))
@@ -1030,9 +1005,7 @@ def test_value_error_from_submit_skips_only_that_league(store, notes, alerts):
                 raise ValueError("lineup fields name IL / IL+ players: ['1']")
             return super().submit_lineup(page_url, fields)
 
-    session = Refusing(
-        {url(H2H_51006): h2h_51006_html(), url(ROTO_83009): roto_83009_html()}
-    )
+    session = Refusing({url(H2H_51006): h2h_51006_html(), url(ROTO_83009): roto_83009_html()})
     out = run(session, [H2H_51006, ROTO_83009], store, notes, alerts)
     assert "error:51006" in alerts.keys
     assert only(out, "51006").problems and not only(out, "51006").wrote
@@ -1041,9 +1014,7 @@ def test_value_error_from_submit_skips_only_that_league(store, notes, alerts):
     assert events(store, "pass")[-1]["result"] == "ok"
 
 
-def test_value_error_from_planner_skips_only_that_league(
-    store, notes, alerts, monkeypatch
-):
+def test_value_error_from_planner_skips_only_that_league(store, notes, alerts, monkeypatch):
     real = runner.plan_h2h
 
     def plan(page, *args, **kw):
@@ -1052,9 +1023,7 @@ def test_value_error_from_planner_skips_only_that_league(
         return real(page, *args, **kw)
 
     monkeypatch.setattr(runner, "plan_h2h", plan)
-    session = FakeSession(
-        {url(H2H_51006): h2h_51006_html(), url(H2H_57007): h2h_57007_html()}
-    )
+    session = FakeSession({url(H2H_51006): h2h_51006_html(), url(H2H_57007): h2h_57007_html()})
     out = run(session, [H2H_51006, H2H_57007], store, notes, alerts, SHADOW)
     assert "error:51006" in alerts.keys
     assert only(out, "57007").problems == []
@@ -1084,9 +1053,7 @@ def test_kept_override_alerts(store, notes, alerts, synthetic):
     def page(s_slot, k_slot):
         return form_page(
             [
-                make_row(
-                    "s", ("PG", "BN"), slot=s_slot, status="O", tip="20:00", rank=5
-                ),
+                make_row("s", ("PG", "BN"), slot=s_slot, status="O", tip="20:00", rank=5),
                 make_row("k", ("PG", "BN"), slot=k_slot, tip="20:00", rank=20),
             ],
             {"PG": 1, "BN": 2},
@@ -1107,9 +1074,7 @@ def test_kept_override_alerts(store, notes, alerts, synthetic):
 def test_no_replacement_is_a_problem(store, notes, alerts, synthetic):
     league = syn_league()
     rows = [make_row("s", ("PG", "BN"), slot="PG", status="O", tip="20:00", rank=5)]
-    session = FakeSession(
-        {url(league): synthetic.add(form_page(rows, {"PG": 1, "BN": 1}))}
-    )
+    session = FakeSession({url(league): synthetic.add(form_page(rows, {"PG": 1, "BN": 1}))})
     o = only(run(session, [league], store, notes, alerts, SHADOW), "L1")
     assert o.problems == ["no replacement for s"]
     assert "unfilled:L1" in alerts.keys
@@ -1149,9 +1114,7 @@ def kxo_page(k: str, x: str, o: str, o_status=None) -> TeamPage:
     )
 
 
-def test_hand_start_moved_to_another_slot_is_remembered(
-    store, notes, alerts, synthetic
-):
+def test_hand_start_moved_to_another_slot_is_remembered(store, notes, alerts, synthetic):
     # Item 1: the user starts k in PG by hand; o in Util is then ruled Out.
     league = syn_league()
     store.save_lineup("L1", FDATE, {"k": "BN", "x": "BN", "o": "Util"})
@@ -1210,9 +1173,7 @@ def test_warnings_come_from_the_plan_submitted_last(store, notes, alerts, synthe
     def page(a_status, b, c):
         return form_page(
             [
-                make_row(
-                    "a", ("PG", "BN"), slot="PG", status=a_status, tip="20:00", rank=10
-                ),
+                make_row("a", ("PG", "BN"), slot="PG", status=a_status, tip="20:00", rank=10),
                 make_row("b", ("SG", "BN"), slot=b, tip="20:00", rank=20),
                 make_row("c", ("SG", "BN"), slot=c, rank=30),  # no game
             ],
@@ -1242,8 +1203,7 @@ def test_advise_error_falls_back_to_rules(store, notes, alerts, monkeypatch):
     assert not o.used_claude and o.fallback_reason == "exit" and o.problems == []
     page = parse_team_page(h2h_57007_html(), "57007", "6", FDATE, TZ)
     assert (
-        store.saved_lineup("shadow:57007", FDATE)
-        == plan_h2h(page, NOW, notes, FDATE, None).lineup
+        store.saved_lineup("shadow:57007", FDATE) == plan_h2h(page, NOW, notes, FDATE, None).lineup
     )
     (fb,) = events(store, "claude_fallback")
     assert fb["reason"] == "exit" and "packet bug" in fb["detail"]
@@ -1297,7 +1257,8 @@ def test_il_swap_written_and_verified(store, notes, alerts, synthetic):
     assert "unfilled:L1" not in alerts.keys
     assert store.saved_lineup("L1", FDATE) == {"cade": "IL", "x": "PG", "allen": "Util"}
     assert {(m.name, m.from_slot, m.to_slot) for m in o.moves} == {
-        ("cade", "Util", "IL"), ("allen", "IL", "Util")
+        ("cade", "Util", "IL"),
+        ("allen", "IL", "Util"),
     }
 
 
@@ -1401,18 +1362,14 @@ def fill_page(r_slot: str, f_slot: str, r_tip, day: date = FDATE) -> TeamPage:
     return form_page(rows, {"PG": 1, "BN": 2}, day=day)
 
 
-def test_better_ranked_bench_player_never_replaces_a_starter(
-    store, notes, alerts, synthetic
-):
+def test_better_ranked_bench_player_never_replaces_a_starter(store, notes, alerts, synthetic):
     league = syn_league()
     session = FakeSession({url(league): synthetic.add(fill_page("PG", "BN", "20:00"))})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert session.submitted == [] and o.moves == []
 
 
-def test_agent_fill_undone_when_the_starter_plays_again(
-    store, notes, alerts, synthetic
-):
+def test_agent_fill_undone_when_the_starter_plays_again(store, notes, alerts, synthetic):
     # FDATE: r has no game, so the agent starts f. NEXT: Yahoo carried that
     # lineup forward, and r plays: r is the user's starter, so he comes back.
     league = syn_league()
@@ -1436,9 +1393,7 @@ def test_agent_fill_undone_when_the_starter_plays_again(
     assert store.latest_fills("L1", FDATE).started == frozenset({"f"})  # its own date
 
 
-def test_without_fills_the_carried_lineup_is_the_users(
-    store, notes, alerts, synthetic
-):
+def test_without_fills_the_carried_lineup_is_the_users(store, notes, alerts, synthetic):
     # No record: the agent can't tell f was its fill, so it leaves the lineup.
     league = syn_league()
     session = SynSession(url(league), synthetic.add(fill_page("BN", "PG", "20:00")))
@@ -1446,9 +1401,7 @@ def test_without_fills_the_carried_lineup_is_the_users(
     assert session.submitted == [] and o.moves == []
 
 
-def test_lineup_left_as_it_is_is_recorded_as_the_users(
-    store, notes, alerts, synthetic
-):
+def test_lineup_left_as_it_is_is_recorded_as_the_users(store, notes, alerts, synthetic):
     league = syn_league()
     session = FakeSession({url(league): synthetic.add(fill_page("PG", "BN", "20:00"))})
     run(session, [league], store, notes, alerts)

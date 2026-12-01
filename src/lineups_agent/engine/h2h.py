@@ -93,11 +93,7 @@ def _bench_held(
     the matching, which may keep them active to respect BN capacity.
     """
     movable = sorted(
-        (
-            r
-            for r in rows
-            if r.yahoo_id in held and not r.locked and r.slot not in IL_SLOTS
-        ),
+        (r for r in rows if r.yahoo_id in held and not r.locked and r.slot not in IL_SLOTS),
         key=key or _fallback_key,
     )
     cap = slot_counts.get(BENCH)
@@ -148,9 +144,7 @@ def _late_swap(
         trial = trial_assign(keep | {pid})
         return all(_is_active(trial[p]) for p in keep | {pid})
 
-    eligible = [
-        pid for pid in order if current[pid] == BENCH and pid in playable and fits(pid)
-    ]
+    eligible = [pid for pid in order if current[pid] == BENCH and pid in playable and fits(pid)]
     if len(eligible) < 2 or all(_is_active(fallback[pid]) for pid in eligible):
         return None
     return ChoicePoint(
@@ -291,9 +285,7 @@ def _plan(
     held = note_held | kept.benched | advice_held
 
     forced = {r.yahoo_id for r in rows if norm[r.yahoo_id] in start_notes}
-    staying = (
-        {pid for pid in playable if _is_active(current[pid])} if pregame else set()
-    )
+    staying = {pid for pid in playable if _is_active(current[pid])} if pregame else set()
     must = (
         kept.started,
         {pid for pid in protected if _is_active(current[pid])},
@@ -310,9 +302,7 @@ def _plan(
     ) -> Lineup:
         """best_assignment with held players pinned to BN; a pin that makes the
         plan infeasible is dropped, lowest priority first."""
-        pins = _bench_held(
-            rows, held if hold is None else hold, slot_counts, key=order_key
-        )
+        pins = _bench_held(rows, held if hold is None else hold, slot_counts, key=order_key)
         while True:
             try:
                 return best_assignment(
@@ -389,9 +379,7 @@ def _plan(
         # assignment that keeps the forced, kept and protected starts.
         if places > taken and any(
             _is_active(
-                assign(
-                    _priority(rows, [pid], forced, keep_order, top=top, key=order_key)
-                )[pid]
+                assign(_priority(rows, [pid], forced, keep_order, top=top, key=order_key))[pid]
             )
             for pid in candidates
             if lineup[pid] == BENCH
@@ -425,6 +413,13 @@ def plan_h2h(
     starters: Collection[str] | None = None,
 ) -> Plan:
     return _plan(
-        page, now, notes, today, saved, priority, claude_bench, pregame,
+        page,
+        now,
+        notes,
+        today,
+        saved,
+        priority,
+        claude_bench,
+        pregame,
         starters=starters,
     )

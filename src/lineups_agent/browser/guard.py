@@ -87,14 +87,10 @@ class GuardRules:
         if not patterns:
             raise ValueError("yahoo action_patterns must not be empty")
         return cls(
-            hosts=HostRules(
-                yahoo=_lower_set(hosts["yahoo"]), login=_lower_set(hosts["login"])
-            ),
+            hosts=HostRules(yahoo=_lower_set(hosts["yahoo"]), login=_lower_set(hosts["login"])),
             action_patterns=patterns,
             post_host=post["host"].lower(),
-            post_fields={
-                name: re.compile(rx, re.ASCII) for name, rx in post["fields"].items()
-            },
+            post_fields={name: re.compile(rx, re.ASCII) for name, rx in post["fields"].items()},
         )
 
 
@@ -259,9 +255,7 @@ def _decide_post(
         return _deny("POST path is not a lineup save")
     if (match.group(1), match.group(2)) not in own_teams:
         return _deny("POST for a team that is not ours")
-    content_type = next(
-        (v for k, v in req.headers.items() if k.lower() == "content-type"), ""
-    )
+    content_type = next((v for k, v in req.headers.items() if k.lower() == "content-type"), "")
     if content_type.split(";")[0].strip().lower() != FORM_CONTENT_TYPE:
         return _deny("lineup POST is not application/x-www-form-urlencoded")
     return _check_lineup_body(req.post_data, rules, il_players)
@@ -295,9 +289,7 @@ def _check_lineup_body(
             if name.startswith("0"):
                 return _deny(f"player id with leading zero ({name})")
             if value not in SLOT_VALUES | SWAP_SLOT_VALUES:
-                return _deny(
-                    f"lineup POST slot '{value}' not allowed for player {name}"
-                )
+                return _deny(f"lineup POST slot '{value}' not allowed for player {name}")
         elif name not in rules.post_fields:
             return _deny(f"lineup POST field '{name}' not allowed")
         elif not rules.post_fields[name].fullmatch(value):
@@ -319,9 +311,7 @@ def _check_lineup_body(
     return _allow("lineup save for own team")
 
 
-def il_swap_problem(
-    pairs: Iterable[tuple[str, str]], il_players: Mapping[str, str]
-) -> str | None:
+def il_swap_problem(pairs: Iterable[tuple[str, str]], il_players: Mapping[str, str]) -> str | None:
     """Why (player id, slot) ``pairs`` are not balanced IL swaps, or None.
 
     ``il_players`` maps each player in IL / IL+ on the page about to be saved to
@@ -345,8 +335,5 @@ def il_swap_problem(
             moving_in[value] += 1
     for slot in sorted(SWAP_SLOT_VALUES):
         if moving_in[slot] != leaving[slot]:
-            return (
-                f"IL swap unbalanced for {slot}: "
-                f"{moving_in[slot]} in, {leaving[slot]} out"
-            )
+            return f"IL swap unbalanced for {slot}: {moving_in[slot]} in, {leaving[slot]} out"
     return None

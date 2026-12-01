@@ -24,8 +24,7 @@ def validate(page: TeamPage, lineup: Lineup) -> list[str]:
     if page.form is None:
         problems.append("page has no lineup form")
     applied = [
-        lineup.get(s.out_id) == s.slot and lineup.get(s.il_id) not in IL_SLOTS
-        for s in swaps
+        lineup.get(s.out_id) == s.slot and lineup.get(s.il_id) not in IL_SLOTS for s in swaps
     ]
     if page.roster_illegal and not (illegal_resolved(page) and all(applied)):
         problems.append("roster is illegal on Yahoo")

@@ -30,7 +30,7 @@ def store(tmp_path):
 
 def test_notify_escapes_applescript_quotes():
     r = FakeRunner()
-    notify('He said "out"', 'a\\b\nc', runner=r)
+    notify('He said "out"', "a\\b\nc", runner=r)
     cmd, kwargs = r.calls[0]
     assert cmd[:2] == ["osascript", "-e"]
     assert cmd[2] == 'display notification "a\\\\b c" with title "He said \\"out\\""'
@@ -55,15 +55,27 @@ def test_alert_deduped_within_six_hours(store):
     logged = store.events(T0 - timedelta(hours=1), ["alert"])
     assert [e["payload"]["sent"] for e in logged] == [True, False, True, True]
     assert logged[0]["payload"] == {
-        "key": "login:h2h", "title": "Login", "body": "needed", "sent": True, "notified": True
+        "key": "login:h2h",
+        "title": "Login",
+        "body": "needed",
+        "sent": True,
+        "notified": True,
     }
 
 
 def test_only_actionable_alerts_notify(store):
     sent = []
     alerts = Alerts(store, notifier=lambda t, b: sent.append(t))
-    for key in ("fetch:1", "unfilled:1:x", "claude", "save_failed:1", "login:h2h",
-                "guard:roto", "crash", "battery"):
+    for key in (
+        "fetch:1",
+        "unfilled:1:x",
+        "claude",
+        "save_failed:1",
+        "login:h2h",
+        "guard:roto",
+        "crash",
+        "battery",
+    ):
         assert alerts.alert(key, key, "body", T0) is True
     assert sent == ["login:h2h", "guard:roto", "crash", "battery"]
     logged = {e["payload"]["key"]: e["payload"] for e in store.events(T0, ["alert"])}
@@ -99,8 +111,12 @@ def test_write_summary(tmp_path):
             kept_manual=["Curry"],
         ),
         _item(
-            league_name="Roto", account="roto", used_claude=False, fallback_reason="timeout",
-            problems=["a", "b"], shadow=True,
+            league_name="Roto",
+            account="roto",
+            used_claude=False,
+            fallback_reason="timeout",
+            problems=["a", "b"],
+            shadow=True,
         ),
     ]
     path = write_summary(items, date(2026, 11, 26), out)

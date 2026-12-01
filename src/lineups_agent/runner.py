@@ -89,9 +89,7 @@ T = TypeVar("T")
 
 class Session(Protocol):
     def fetch(self, url: str) -> PageResult: ...
-    def submit_lineup(
-        self, page_url: str, fields: list[tuple[str, str]]
-    ) -> PageResult: ...
+    def submit_lineup(self, page_url: str, fields: list[tuple[str, str]]) -> PageResult: ...
     def set_own_teams(self, teams: frozenset[tuple[str, str]]) -> None: ...
 
 
@@ -243,10 +241,7 @@ def _answer_from_json(league_id: str, text: str) -> AdviceAnswer:
 
 
 def _moves_json(moves: Sequence[Move]) -> list[dict]:
-    return [
-        {"id": m.yahoo_id, "name": m.name, "from": m.from_slot, "to": m.to_slot}
-        for m in moves
-    ]
+    return [{"id": m.yahoo_id, "name": m.name, "from": m.from_slot, "to": m.to_slot} for m in moves]
 
 
 class _Skip(Exception):
@@ -287,9 +282,7 @@ class _Written:
     plan: Plan
 
 
-def _baseline(
-    lineup: Lineup, page: TeamPage, saved: Lineup | None, kept: KeptChoices
-) -> Lineup:
+def _baseline(lineup: Lineup, page: TeamPage, saved: Lineup | None, kept: KeptChoices) -> Lineup:
     """The lineup to remember as the agent's for this date.
 
     - Kept manual choices (``kept.benched | kept.started``) keep their saved
@@ -427,9 +420,7 @@ class _Pass:
         self._alert(f"fetch:{lid}", "Yahoo page failed", f"{league.name}: {exc}")
         return f"fetch failed: {exc}"
 
-    def _guarded(
-        self, league: LeagueInfo, fdate: date, step: Callable[[], T]
-    ) -> T | None:
+    def _guarded(self, league: LeagueInfo, fdate: date, step: Callable[[], T]) -> T | None:
         """Run one league step; per-league failures become an outcome.
 
         Login, page budget and a busy browser stop the whole pass.
@@ -486,9 +477,7 @@ class _Pass:
         page = parse_team_page(html, league.league_id, league.team_id, t.fdate, self.tz)
         shown = _shown_date(page)
         if shown is not None and shown != t.fdate.isoformat():
-            raise ParseError(
-                f"team {league.league_id}", f"page is for {shown}, not {t.fdate}"
-            )
+            raise ParseError(f"team {league.league_id}", f"page is for {shown}, not {t.fdate}")
         return page
 
     def _read(self, t: _Target) -> TeamPage:
@@ -530,9 +519,7 @@ class _Pass:
         # choices) but never writes that key; see ``shadow:<league>`` below.
         saved = self.store.saved_lineup(lid, fdate)
         starters = user_starters(lineup_of(page), self.store.latest_fills(lid, fdate))
-        return _Work(
-            t, page, saved, starters, self._plan(t, page, saved, None, starters)
-        )
+        return _Work(t, page, saved, starters, self._plan(t, page, saved, None, starters))
 
     def _plan(
         self,
@@ -668,9 +655,7 @@ class _Pass:
                 w.fallback_reason = "no_adviser"
         elif uncached:
             timeout = (
-                self.cfg.claude.pregame_timeout_s
-                if self.pregame
-                else self.cfg.claude.day_timeout_s
+                self.cfg.claude.pregame_timeout_s if self.pregame else self.cfg.claude.day_timeout_s
             )
             ask = {**packet, "leagues": [part for _, part, _ in uncached]}
             answers = self.adviser.advise(ask, timeout, self.now.date())
@@ -731,9 +716,7 @@ class _Pass:
 
     def _check_claude_failing(self) -> None:
         last = self._recent(["claude_ok", "claude_fallback"])[-CLAUDE_FAILS:]
-        if len(last) == CLAUDE_FAILS and all(
-            e["kind"] == "claude_fallback" for e in last
-        ):
+        if len(last) == CLAUDE_FAILS and all(e["kind"] == "claude_fallback" for e in last):
             self._alert("claude", "Claude keeps failing", CLAUDE_FAILING)
 
     # -- validate, write, verify -------------------------------------------------------
@@ -782,9 +765,7 @@ class _Pass:
         problems = [
             f"no replacement for {r.name}"
             for r in page.rows
-            if not r.locked
-            and r.status in OUT_STATUSES
-            and _is_active(plan.lineup.get(r.yahoo_id))
+            if not r.locked and r.status in OUT_STATUSES and _is_active(plan.lineup.get(r.yahoo_id))
         ]
         if problems:
             self._alert(
@@ -848,9 +829,7 @@ class _Pass:
                 tips=_tips(work.page),
                 names={r.yahoo_id: r.name for r in page.rows if r.yahoo_id in hand},
                 overridden=frozenset(
-                    w.split(":", 1)[1]
-                    for w in plan.warnings
-                    if w.startswith(f"{KEPT_OVERRIDE}:")
+                    w.split(":", 1)[1] for w in plan.warnings if w.startswith(f"{KEPT_OVERRIDE}:")
                 ),
             )
         )
@@ -861,9 +840,7 @@ class _Pass:
             "lineup_invalid",
             {"league": lid, "fdate": t.fdate.isoformat(), "problems": list(problems)},
         )
-        self._alert(
-            f"invalid:{lid}", "Lineup not saved", f"{t.league.name}: {problems[0]}"
-        )
+        self._alert(f"invalid:{lid}", "Lineup not saved", f"{t.league.name}: {problems[0]}")
 
     def _save(self, t: _Target, lineup: Lineup) -> None:
         self.store.save_lineup(t.league.league_id, t.fdate, lineup)
@@ -915,16 +892,12 @@ class _Pass:
                     f"{league.name}: Yahoo rejected this lineup for {fdate} twice; "
                     "not sending it again.",
                 )
-                return done(
-                    False, [f"same lineup rejected twice for {fdate}; not sent again"]
-                )
+                return done(False, [f"same lineup rejected twice for {fdate}; not sent again"])
             self.store.bump(counter, fdate)
             sent = (page, plan)
             failure: FetchFailed | None = None
             try:
-                result = self.session.submit_lineup(
-                    t.url, form_fields(page, plan.lineup)
-                )
+                result = self.session.submit_lineup(t.url, form_fields(page, plan.lineup))
                 response = self._response(t, result.html)
             except FetchFailed as exc:  # the POST may still have gone out
                 failure, response = exc, None
@@ -972,9 +945,7 @@ class _Pass:
                 self._invalid(t, problems)
                 return done(False, problems)
             if not diff(fresh, fresh_plan.lineup):  # what landed is enough
-                self._save(
-                    t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept)
-                )
+                self._save(t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept))
                 self._remember(t, work.starters, fresh_plan.lineup)
                 return done(True, [])
             page, plan = fresh, fresh_plan

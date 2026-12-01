@@ -14,9 +14,7 @@ FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
 
 def page51006() -> TeamPage:
     html = (FIX / "team_51006.html").read_text()
-    return parse_team_page(
-        html, "51006", "9", date(2026, 11, 25), ZoneInfo("Europe/Warsaw")
-    )
+    return parse_team_page(html, "51006", "9", date(2026, 11, 25), ZoneInfo("Europe/Warsaw"))
 
 
 def test_valid_noop():
@@ -64,9 +62,7 @@ def test_over_capacity():
 
 def test_unchanged_slot_not_in_allowed_is_fine():
     p = page51006()
-    rows = tuple(
-        replace(r, allowed_slots=("BN",)) if r.yahoo_id == "6057" else r for r in p.rows
-    )
+    rows = tuple(replace(r, allowed_slots=("BN",)) if r.yahoo_id == "6057" else r for r in p.rows)
     p = replace(p, rows=rows)
     assert validate(p, lineup_of(p)) == []
 
@@ -130,8 +126,14 @@ SWAP_COUNTS = {"PG": 1, "Util": 1, "BN": 2, "IL": 1}
 
 def swap_page(cade_status="O", extra=(), counts=SWAP_COUNTS, **kw) -> TeamPage:
     rows = [
-        make_row("cade", ("PG", "Util", "BN", "IL"), slot="Util", status=cade_status,
-                 tip="20:00", rank=10),
+        make_row(
+            "cade",
+            ("PG", "Util", "BN", "IL"),
+            slot="Util",
+            status=cade_status,
+            tip="20:00",
+            rank=10,
+        ),
         make_row("x", ("PG", "Util", "BN"), slot="PG", tip="20:00", rank=20),
         make_row("allen", ("PG", "Util", "BN", "IL"), slot="IL", tip="20:00", rank=5),
         *extra,

@@ -41,9 +41,7 @@ def test_overflow_choice_point(tmp_path):
 
 def test_overflow_in_pregame_is_late_swap(tmp_path):
     p = plan(twelve(), TEN, store(tmp_path), pregame=True)
-    assert p.choice == ChoicePoint(
-        "late_swap", "L1", tuple(f"p{i:02d}" for i in range(1, 13)), 10
-    )
+    assert p.choice == ChoicePoint("late_swap", "L1", tuple(f"p{i:02d}" for i in range(1, 13)), 10)
 
 
 def test_no_overflow_no_choice(tmp_path):
@@ -67,8 +65,12 @@ def test_pregame_scratch_single_candidate_no_choice(tmp_path):
     p = plan(rows, {"PG": 1, "C": 1, "Util": 1, "BN": 3}, store(tmp_path), pregame=True)
     assert p.choice is None
     assert p.lineup == {
-        "wemby": "BN", "guard": "PG", "util": "Util", "backup": "C",
-        "pgx": "BN", "idle": "BN",
+        "wemby": "BN",
+        "guard": "PG",
+        "util": "Util",
+        "backup": "C",
+        "pgx": "BN",
+        "idle": "BN",
     }
 
 
@@ -76,10 +78,10 @@ def test_pregame_no_needed_change_no_choice(tmp_path):
     # 12 can play for 10 places, but every starter can still play: the day
     # pass decision stands, even with better-ranked players on the bench.
     slots = ["PG", "SG", "G", "SF", "PF", "F", "C", "C", "Util", "Util"]
-    rows = [make_row("p01", ALL, tip="02:00", rank=1),
-            make_row("p02", ALL, tip="02:00", rank=2)]
-    rows += [make_row(f"p{i:02d}", ALL, slot=slots[i - 3], tip="02:00", rank=i)
-             for i in range(3, 13)]
+    rows = [make_row("p01", ALL, tip="02:00", rank=1), make_row("p02", ALL, tip="02:00", rank=2)]
+    rows += [
+        make_row(f"p{i:02d}", ALL, slot=slots[i - 3], tip="02:00", rank=i) for i in range(3, 13)
+    ]
     p = plan(rows, TEN, store(tmp_path), pregame=True)
     assert p.choice is None
     assert p.lineup == {r.yahoo_id: r.slot for r in rows}
@@ -123,8 +125,9 @@ def test_pregame_given_priority_keeps_healthy_starters(tmp_path):
         make_row("c1", ("C", "Util", "BN"), slot="BN", tip="03:30", rank=10),
         make_row("c2", ("C", "Util", "BN"), slot="BN", tip="03:30", rank=20),
     ]
-    p = plan(rows, {"C": 1, "Util": 1, "BN": 2}, store(tmp_path), pregame=True,
-             priority=["c2", "c1"])
+    p = plan(
+        rows, {"C": 1, "Util": 1, "BN": 2}, store(tmp_path), pregame=True, priority=["c2", "c1"]
+    )
     assert starters(p.lineup) == {"u1", "c2"}
 
 
@@ -192,8 +195,10 @@ def test_bench_note_for_non_playing_player_not_applied(tmp_path):
 def test_forced_start_note_first(tmp_path):
     notes = store(tmp_path)
     n = notes.add("start", "C", None, "start C", TODAY)
-    rows = [make_row(i, UTIL, slot="BN", tip="02:00", rank=r)
-            for i, r in (("A", 1), ("B", 2), ("C", 3), ("D", 4))]
+    rows = [
+        make_row(i, UTIL, slot="BN", tip="02:00", rank=r)
+        for i, r in (("A", 1), ("B", 2), ("C", 3), ("D", 4))
+    ]
     p = plan(rows, {"Util": 2, "BN": 4}, notes, priority=["B", "A", "D", "C"])
     assert starters(p.lineup) == {"B", "C"}
     assert p.notes_applied == (str(n.id),)
@@ -203,8 +208,9 @@ def test_forced_start_note_first(tmp_path):
 def test_forced_start_filling_the_only_place_is_no_choice(tmp_path):
     notes = store(tmp_path)
     notes.add("start", "C", None, "start C", TODAY)
-    rows = [make_row(i, UTIL, slot="BN", tip="02:00", rank=r)
-            for i, r in (("A", 1), ("B", 2), ("C", 3))]
+    rows = [
+        make_row(i, UTIL, slot="BN", tip="02:00", rank=r) for i, r in (("A", 1), ("B", 2), ("C", 3))
+    ]
     p = plan(rows, {"Util": 1, "BN": 3}, notes)
     assert p.lineup == {"A": "BN", "B": "BN", "C": "Util"}
     assert p.choice is None
@@ -213,16 +219,16 @@ def test_forced_start_filling_the_only_place_is_no_choice(tmp_path):
 def test_forced_start_already_starting_not_applied(tmp_path):
     notes = store(tmp_path)
     notes.add("start", "A", None, "start A", TODAY)
-    rows = [make_row(i, UTIL, slot="BN", tip="02:00", rank=r)
-            for i, r in (("A", 1), ("B", 2))]
+    rows = [make_row(i, UTIL, slot="BN", tip="02:00", rank=r) for i, r in (("A", 1), ("B", 2))]
     p = plan(rows, {"Util": 1, "BN": 2}, notes)
     assert p.lineup == {"A": "Util", "B": "BN"}
     assert p.notes_applied == ()
 
 
 def test_given_priority_used_and_unknown_ids_ignored(tmp_path):
-    rows = [make_row(i, UTIL, slot="BN", tip="02:00", rank=r)
-            for i, r in (("A", 1), ("B", 2), ("C", 3))]
+    rows = [
+        make_row(i, UTIL, slot="BN", tip="02:00", rank=r) for i, r in (("A", 1), ("B", 2), ("C", 3))
+    ]
     p = plan(rows, {"Util": 1, "BN": 3}, store(tmp_path), priority=["ghost", "C"])
     assert p.lineup == {"A": "BN", "B": "BN", "C": "Util"}
 
@@ -428,9 +434,7 @@ def test_kept_bench_best_one_only(tmp_path):
 def test_note_benched_player_never_last_resort(tmp_path):
     notes = store(tmp_path)
     notes.add("bench", "k", None, "rest k", TODAY)
-    p = plan_h2h(
-        make_page(_scratch_rows(), {"PG": 1, "BN": 2}), NOW, notes, TODAY, None
-    )
+    p = plan_h2h(make_page(_scratch_rows(), {"PG": 1, "BN": 2}), NOW, notes, TODAY, None)
     assert p.lineup["k"] == "BN"
     assert p.warnings == ()
 
@@ -495,7 +499,11 @@ def test_agent_fill_gives_the_slot_back_to_the_starter(tmp_path):
         make_row("F", UTIL, slot="Util", tip="02:00", rank=50),
     ]
     p = plan_h2h(
-        make_page(rows, {"Util": 1, "BN": 1}), NOW, store(tmp_path), TODAY, None,
+        make_page(rows, {"Util": 1, "BN": 1}),
+        NOW,
+        store(tmp_path),
+        TODAY,
+        None,
         starters={"R"},
     )
     assert p.lineup == {"R": "Util", "F": "BN"}
@@ -517,8 +525,13 @@ def test_pregame_returning_starter_beats_the_agents_fill(tmp_path):
         make_row("F", UTIL, slot="Util", tip="02:00", rank=50),
     ]
     p = plan_h2h(
-        make_page(rows, {"Util": 1, "BN": 1}), NOW, store(tmp_path), TODAY, None,
-        pregame=True, starters={"R"},
+        make_page(rows, {"Util": 1, "BN": 1}),
+        NOW,
+        store(tmp_path),
+        TODAY,
+        None,
+        pregame=True,
+        starters={"R"},
     )
     assert p.lineup == {"R": "Util", "F": "BN"}
 
@@ -531,8 +544,12 @@ def test_hand_start_beats_a_returning_starter(tmp_path):
         make_row("G", UTIL, slot="Util", tip="02:00", rank=200),
     ]
     p = plan_h2h(
-        make_page(rows, {"Util": 1, "BN": 2}), NOW, store(tmp_path), TODAY,
-        {"R": "BN", "F": "Util", "G": "BN"}, starters={"G", "R"},
+        make_page(rows, {"Util": 1, "BN": 2}),
+        NOW,
+        store(tmp_path),
+        TODAY,
+        {"R": "BN", "F": "Util", "G": "BN"},
+        starters={"G", "R"},
     )
     assert p.lineup == {"R": "BN", "F": "BN", "G": "Util"}
 
@@ -544,7 +561,11 @@ def test_active_starter_beats_a_returning_starter(tmp_path):
         make_row("G", UTIL, slot="Util", tip="02:00", rank=200),
     ]
     p = plan_h2h(
-        make_page(rows, {"Util": 1, "BN": 1}), NOW, store(tmp_path), TODAY, None,
+        make_page(rows, {"Util": 1, "BN": 1}),
+        NOW,
+        store(tmp_path),
+        TODAY,
+        None,
         starters={"G", "R"},
     )
     assert p.lineup == {"R": "BN", "G": "Util"}

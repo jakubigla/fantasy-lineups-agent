@@ -144,9 +144,7 @@ def _is_ids(value: object) -> bool:
 
 
 def _parse_answers(structured: object) -> list[dict]:
-    if not isinstance(structured, dict) or not isinstance(
-        structured.get("leagues"), list
-    ):
+    if not isinstance(structured, dict) or not isinstance(structured.get("leagues"), list):
         raise _Fallback("schema", "missing 'leagues' list")
     entries = structured["leagues"]
     for e in entries:
@@ -246,9 +244,7 @@ class Adviser:
             ",".join(DISALLOWED_TOOLS),
         ]
 
-    def advise(
-        self, packet: dict, timeout_s: int, today: date
-    ) -> dict[str, AdviceAnswer] | None:
+    def advise(self, packet: dict, timeout_s: int, today: date) -> dict[str, AdviceAnswer] | None:
         """Ask Claude to order each league's candidates; None means use the rules.
 
         Never raises: every failure is logged as ``claude_fallback``.
@@ -258,14 +254,10 @@ class Adviser:
         except _Fallback as fb:
             self._log("claude_fallback", {"reason": fb.reason, "detail": fb.detail})
         except Exception as e:  # noqa: BLE001 - any failure means "use the rules"
-            self._log(
-                "claude_fallback", {"reason": "exit", "detail": repr(e)[:_DETAIL_MAX]}
-            )
+            self._log("claude_fallback", {"reason": "exit", "detail": repr(e)[:_DETAIL_MAX]})
         return None
 
-    def _advise(
-        self, packet: dict, timeout_s: int, today: date
-    ) -> dict[str, AdviceAnswer]:
+    def _advise(self, packet: dict, timeout_s: int, today: date) -> dict[str, AdviceAnswer]:
         leagues = {lp["league_id"]: lp for lp in packet.get("leagues", [])}
         if not leagues:
             return {}
