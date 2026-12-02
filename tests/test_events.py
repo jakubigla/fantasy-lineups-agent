@@ -458,7 +458,7 @@ def test_any_character_a_name_cannot_hold_separates_two_names(between):
         ("De’Aaron Fox’s minutes are up", "De'Aaron Fox"),
         ("Out - P.J. Washington", "P.J. Washington"),
         ("Jaren Jackson Jr. + Ja Morant", "Jaren Jackson Jr."),
-        ("Nikola Jokić (wrist) > questionable", "Nikola Jokić"),
+        ("Kasparas Jakuc\u030cionis (wrist) > questionable", "Kasparas Jakučionis"),
         ("Cole\tAnthony starts", "Cole Anthony"),
     ],
 )
