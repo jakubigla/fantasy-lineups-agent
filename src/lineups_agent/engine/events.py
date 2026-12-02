@@ -252,10 +252,8 @@ def _player_events(
             out_reason = f"left early: {p.minutes:.0f} min{usual_note}, {g.status_text}"
     if out_reason is not None:
         gains = _learned(p, players, learn(p), t)
-        backups = (
-            [x.name for x in gains.gains]
-            if gains.basis != "position"
-            else _backups(p, g, players, prev, usual, t, position_of)
+        backups = [x.name for x in gains.gains] or _backups(
+            p, g, players, prev, usual, t, position_of
         )
         events.append(event("starter_out", out_reason, backups, gains))
 

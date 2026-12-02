@@ -85,10 +85,9 @@ class BoxScoreStore:
     def season(self, teams: Iterable[str] | None = None) -> tuple[NbaBoxScore, ...]:
         """The latest season's games, of ``teams`` when given, oldest first."""
         with closing(self._connect()) as db:
-            (latest,) = db.execute("SELECT max(season) FROM boxscores").fetchone()
             rows = db.execute(
-                "SELECT home, away, body FROM boxscores WHERE season = ? ORDER BY tip, game_id",
-                (latest,),
+                "SELECT home, away, body FROM boxscores WHERE season ="
+                " (SELECT max(season) FROM boxscores) ORDER BY tip, game_id"
             ).fetchall()
         wanted = None if teams is None else set(teams)
         return tuple(
