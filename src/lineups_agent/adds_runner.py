@@ -943,13 +943,15 @@ class AddsWatcher:
     ) -> "_Signals":
         """NBA.com's scoreboard, the watched games' box scores, then the night's posts,
         asking ``must_yield`` before each read: no one read (its timeout and retry, or one
-        source's calls) is long enough to hold up a check the daemon's horizon did not see."""
+        source's calls) is long enough to hold up a check the daemon's horizon did not see.
+        A pass that stops before the posts still carries the night's posts so far, so its
+        recording keeps them for a restart."""
         out = _Signals()
         if must_yield():
             out.yielded = True
-            return out
-        out.board = nba.scoreboard()
-        out.slate = _slate(out.board, now)
+        else:
+            out.board = nba.scoreboard()
+            out.slate = _slate(out.board, now)
         games: list[NbaBoxScore] = []
         for g in out.board:
             if not _watched(g, now):
@@ -960,7 +962,9 @@ class AddsWatcher:
             if (box := nba.boxscore(g.game_id)) is not None:
                 games.append(box)
         out.games = tuple(games)
-        if not out.yielded:
+        if out.yielded:
+            out.posts = self._kept(now, fdate)
+        else:
             out.posts, out.yielded = self._posts(adds, now, fdate, transport, must_yield)
         return out
 
@@ -976,8 +980,7 @@ class AddsWatcher:
         within ``POSTS_WINDOW``, and whether a check fell due before a source was read.
         Sources poll from their own cursors, so a post read once is not read again: it is
         kept here and in the night's recording."""
-        if self._night.fdate != fdate:
-            self._night = _Night(fdate, {(p.source, p.post_id): p for p in self._recorded(fdate)})
+        self._kept(now, fdate)  # the night's posts so far, after a restart too
         since = now - POSTS_WINDOW
         yielded = False
         for source in post_sources(adds, self._store, transport, self._x_sources):
@@ -987,8 +990,16 @@ class AddsWatcher:
             with contextlib.suppress(Exception):  # a source broke its promise not to raise
                 for p in source.latest(since):
                     self._night.posts[(p.source, p.post_id)] = p
+        return self._kept(now, fdate), yielded
+
+    def _kept(self, now: datetime, fdate: date) -> tuple[SocialPost, ...]:
+        """The posts of ``fdate`` kept so far within ``POSTS_WINDOW``, newest first; after a
+        restart, those of the night's last recording."""
+        if self._night.fdate != fdate:
+            self._night = _Night(fdate, {(p.source, p.post_id): p for p in self._recorded(fdate)})
+        since = now - POSTS_WINDOW
         kept = [p for p in self._night.posts.values() if p.posted_at >= since]
-        return tuple(sorted(kept, key=lambda p: p.posted_at, reverse=True)), yielded
+        return tuple(sorted(kept, key=lambda p: p.posted_at, reverse=True))
 
     def _recorded(self, fdate: date) -> tuple[SocialPost, ...]:
         """The posts of the last recorded pass of ``fdate``, after a restart."""

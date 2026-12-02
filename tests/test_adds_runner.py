@@ -590,6 +590,25 @@ def test_posts_are_kept_across_passes_and_after_a_restart(home):
     assert [p for p in last.inputs.posts if p.source == "x"] == [post(30)]
 
 
+@pytest.mark.parametrize("yield_at", [1, 2])  # before the scoreboard; before a box score
+def test_a_pass_that_yields_before_its_posts_still_records_the_nights_posts(home, yield_at):
+    w = World(home, posts=(post(30),))
+    w.run()
+    w.x_posts = ()  # X's cursor moved on: the post is not read again
+    asks: list[int] = []
+    yielded = w.run(
+        now=NOW + timedelta(minutes=15),
+        must_yield=lambda: asks.append(1) or len(asks) == yield_at,
+    )
+    assert yielded.result == "yielded"
+    last = load_night(home / "nights", FDATE)[-1]
+    assert [p for p in last.inputs.posts if p.source == "x"] == [post(30)]
+    w.watcher = w.make()  # the daemon restarts before the next full pass
+    w.run(now=NOW + timedelta(minutes=30))
+    last = load_night(home / "nights", FDATE)[-1]
+    assert [p for p in last.inputs.posts if p.source == "x"] == [post(30)]
+
+
 def test_posts_older_than_the_window_are_dropped(home):
     w = World(home, posts=(post(30), post(13 * 60)))
     w.run()
