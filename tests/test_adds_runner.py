@@ -614,6 +614,7 @@ def test_a_source_that_raises_costs_only_its_posts(home):
         x_sources={"api": lambda adds, store, transport=None: Broken()},
     )
     assert w.run().decisions[0].decision.add is not None
+    assert any("public.api.bsky.app" in u for _, u in w.signal_log())  # read after X raised
 
 
 def test_a_broken_recording_is_skipped_on_restart(home):
