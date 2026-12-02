@@ -1,13 +1,14 @@
 """Who gains when a player is out, learned from this season's box scores. Pure.
 
 For a team and its out players, the team's final box scores split into the games they missed
-and the games they played. A player missed a game when he was inactive for it, or, between
-his first and last game for the team, absent from its box score (a final box score read days
-later can leave out the inactive players). A DNP is not a missed game.
+and the games they played. A player missed a game when he was ``unavailable`` for it
+(inactive, or held out injured, ill or for a personal reason), or, between his first and last
+game for the team, absent from its box score (a final box score read days later can leave out
+the inactive players). A coach's DNP is not a missed game.
 
 Each teammate's sample on either side is the games he was available for: he played or sat
-as a DNP, which counts as zeros, since a backup who doesn't play while the starter is healthy
-is the point. A teammate who joined after the absences has no sample without them. His gain
+as a coach's DNP, which counts as zeros, since a backup who doesn't play while the starter is
+healthy is the point. A teammate who joined after the absences has no sample without them. His gain
 is the difference of his per-game lines, minutes, the 9 categories and a usage proxy, each a
 weighted mean in which a game ``half_life_days`` before the team's latest one weighs half,
 so trades and role changes show.
@@ -18,15 +19,28 @@ one's split. Without enough games the answer is "position": the caller ranks bac
 position and minutes, and the note says why.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from lineups_agent.models import Beneficiaries, Confidence, Gain, NbaBoxScore, NbaPlayerLine
 
-__all__ = ["ImpactSettings", "beneficiaries"]
+__all__ = ["ImpactSettings", "beneficiaries", "unavailable"]
 
 FINAL = 3
 _DAY_S = 86400.0
+_COACH = "DNP_COACH"  # NBA.com's reason for a coach's decision, when it gives one
+
+_PerGame = Callable[[int], float]  # a value of one teammate in the game at an index
+
+
+def unavailable(line: NbaPlayerLine) -> bool:
+    """He could not play: inactive, or held out with a reason that isn't the coach's
+    ("DND_INJURY", "DNP_INJURY", "DND_ILLNESS", "DNP_PERSONAL", ...). A DNP with no reason,
+    or the coach's, is a healthy player left on the bench."""
+    if line.played:
+        return False
+    reason = line.not_playing_reason
+    return line.status == "INACTIVE" or (reason is not None and not reason.startswith(_COACH))
 
 
 @dataclass(frozen=True)
@@ -76,11 +90,11 @@ class _Team:
         row = self.row(pid, i)
         if row is None:
             return first <= i <= last
-        return not row.played and row.status == "INACTIVE"
+        return unavailable(row)
 
     def available(self, pid: int, i: int) -> bool:
         row = self.row(pid, i)
-        return row is not None and (row.played or row.status != "INACTIVE")
+        return row is not None and not unavailable(row)
 
     def minutes_per_game(self, pid: int) -> float | None:
         mins = [self.rows[i][pid].minutes for i in range(len(self)) if self.played(pid, i)]
@@ -93,12 +107,12 @@ class _Split:
     with_: list[int]
 
 
-def _mean(team: _Team, idx: list[int], value) -> float:
+def _mean(team: _Team, idx: list[int], value: _PerGame) -> float:
     total = sum(team.weights[i] for i in idx)
     return sum(team.weights[i] * value(i) for i in idx) / total
 
 
-def _ratio(team: _Team, idx: list[int], num, den) -> float | None:
+def _ratio(team: _Team, idx: list[int], num: _PerGame, den: _PerGame) -> float | None:
     d = sum(team.weights[i] * den(i) for i in idx)
     return None if d == 0 else sum(team.weights[i] * num(i) for i in idx) / d
 
@@ -119,7 +133,7 @@ def _gain(team: _Team, pid: int, split: _Split, s: ImpactSettings) -> Gain | Non
     if len(wo) < s.min_games or len(wi) < s.min_games:
         return None
 
-    def stat(name: str):
+    def stat(name: str) -> _PerGame:
         return lambda i: getattr(team.rows[i][pid], name)
 
     def usage(i: int) -> float:
@@ -129,7 +143,7 @@ def _gain(team: _Team, pid: int, split: _Split, s: ImpactSettings) -> Gain | Non
     def per_game(name: str) -> float:
         return _mean(team, wo, stat(name)) - _mean(team, wi, stat(name))
 
-    def share(num, den) -> float | None:
+    def share(num: _PerGame, den: _PerGame) -> float | None:
         return _diff(_ratio(team, wo, num, den), _ratio(team, wi, num, den))
 
     return Gain(

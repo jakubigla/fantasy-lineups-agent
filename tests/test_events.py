@@ -309,6 +309,12 @@ def test_an_active_starter_held_out_with_a_reason_is_starter_out():
     assert of(detect([held], [NOV25, NOV27]), "starter_out", "Tyler Herro")
 
 
+@pytest.mark.parametrize("reason", [None, "DNP_COACH"])
+def test_a_starter_the_coach_left_on_the_bench_is_not_out(reason):
+    benched = with_player(NOV28, "Tyler Herro", status="ACTIVE", not_playing_reason=reason)
+    assert not of(detect([benched], [NOV25, NOV27]), "starter_out", "Tyler Herro")
+
+
 def test_a_bench_player_who_sits_is_not_a_starter_out():
     sat = with_player(NOV30, "Pete Nance", status="INACTIVE", played=False, minutes=0.0)
     assert not of(detect([sat], [NOV25, NOV27, NOV28]), "starter_out", "Pete Nance")
@@ -500,7 +506,8 @@ def test_learned_gainers_out_tonight_or_without_more_minutes_are_left_out():
 
 def test_with_nobody_available_who_gained_the_backups_are_by_position():
     gainers = ("Jase Richardson", "Jamal Cain", "Alex Morales", "Franz Wagner")
-    gainers += ("Desmond Bane", "Anthony Black", "Wendell Carter Jr.", "Colin Castleton")
+    gainers += ("Tristan da Silva", "Desmond Bane", "Anthony Black", "Wendell Carter Jr.")
+    gainers += ("Colin Castleton",)
     tonight = sit(ORL_TONIGHT, "Jalen Suggs", *gainers)
     suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
     assert suggs.gains.basis == "position" and suggs.gains.gains == ()

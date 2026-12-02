@@ -28,7 +28,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
-from lineups_agent.engine.impact import ImpactSettings, beneficiaries
+from lineups_agent.engine.impact import ImpactSettings, beneficiaries, unavailable
 from lineups_agent.models import (
     Beneficiaries,
     Event,
@@ -86,8 +86,7 @@ def _expand(positions: Iterable[str]) -> set[str]:
     return out
 
 
-def _out(line: NbaPlayerLine) -> bool:
-    return not line.played and (line.status == "INACTIVE" or line.not_playing_reason is not None)
+_out = unavailable  # the same rule the season's splits use
 
 
 def _out_injured(line: NbaPlayerLine) -> bool:

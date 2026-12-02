@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from lineups_agent.engine.impact import ImpactSettings, beneficiaries
+from lineups_agent.engine.impact import ImpactSettings, beneficiaries, unavailable
 from lineups_agent.models import Beneficiaries, Gain, NbaBoxScore, NbaGame, NbaPlayerLine
 from lineups_agent.signals.nba_live import parse_boxscore
 
@@ -42,13 +42,13 @@ def test_suggs_splits_match_the_hand_recomputation():
         "Jase Richardson",
         "Jamal Cain",
         "Alex Morales",
+        "Tristan da Silva",
         "Franz Wagner",
         "Desmond Bane",
         "Anthony Black",
         "Wendell Carter Jr.",
         "Colin Castleton",
         "Nikola Vučević",
-        "Tristan da Silva",
         "Jevon Carter",
         "Goga Bitadze",
     ]
@@ -70,6 +70,14 @@ def test_suggs_splits_match_the_hand_recomputation():
     ) == pytest.approx(
         (20.7298, 5.4641, 1.7870, 2.2604, 0.8484, 0.5948, 0.4782, 0.6594, 0.0252, -0.0244, 0.5),
         abs=1e-4,
+    )
+    # On 12 Nov, one of Suggs's absences, Cain and da Silva did not dress (DND_INJURY):
+    # that game is out of their samples, not a 0-minute game.
+    cain, silva = g["Jamal Cain"], g["Tristan da Silva"]
+    assert (cain.games_without, silva.games_without) == (7, 6)
+    assert (cain.minutes, cain.points) == pytest.approx((17.1644, 8.6166), abs=1e-4)
+    assert (silva.minutes, silva.points, silva.threes) == pytest.approx(
+        (3.5427, 2.8100, 0.3286), abs=1e-4
     )
     black = g["Anthony Black"]  # missed games himself: only those he was there for count
     assert (black.games_without, black.games_with) == (7, 8)
@@ -119,7 +127,9 @@ STAR, BACKUP, WING, OTHER = 1, 2, 3, 4
 NAMES = {STAR: "Star", BACKUP: "Backup", WING: "Wing", OTHER: "Other", 5: "Newcomer", 6: "Gone"}
 
 
-def line(pid: int, minutes: float = 0.0, *, status: str = "ACTIVE", **stats) -> NbaPlayerLine:
+def line(
+    pid: int, minutes: float = 0.0, *, status: str = "ACTIVE", reason: str | None = None, **stats
+) -> NbaPlayerLine:
     fields = {
         "points": 0,
         "rebounds": 0,
@@ -141,7 +151,7 @@ def line(pid: int, minutes: float = 0.0, *, status: str = "ACTIVE", **stats) -> 
         starter=False,
         position=None,
         status=status,
-        not_playing_reason="INACTIVE_INJURY" if status == "INACTIVE" else None,
+        not_playing_reason=reason or ("INACTIVE_INJURY" if status == "INACTIVE" else None),
         not_playing_description=None,
         on_court=False,
         played=minutes > 0,
@@ -460,3 +470,70 @@ def test_others_out_who_are_not_regulars_are_neither_counted_nor_named():
     assert (result.basis, result.out) == ("learned", ("Star",))
     assert result.note == "learned from 3 games without Star (vs 5 with)"
     assert "Backup" not in by_name(result)
+
+
+# --- who could play: one rule for the out player, his teammates and tonight's events ----------
+
+HELD_OUT = [
+    "DND_INJURY",
+    "DNP_INJURY",
+    "DND_ILLNESS",
+    "DNP_ILLNESS",
+    "DNP_PERSONAL",
+    "DND_PERSONAL",
+]
+
+
+@pytest.mark.parametrize("reason", HELD_OUT)
+def test_a_teammate_held_out_with_a_reason_is_out_of_his_sample_not_a_zero(reason):
+    games = season(range(4, 8))
+    games[6] = replace(
+        games[6],
+        players=tuple(
+            line(BACKUP, reason=reason) if p.person_id == BACKUP else p for p in games[6].players
+        ),
+    )
+    backup = by_name(beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT))["Backup"]
+    assert (backup.games_without, backup.minutes) == (3, pytest.approx(15.0))
+
+
+@pytest.mark.parametrize("reason", [None, "DNP_COACH", "DNP_COACH_DECISION"])
+def test_a_coachs_dnp_stays_a_zero_minute_game(reason):
+    games = season(range(4, 8))
+    games[6] = replace(
+        games[6],
+        players=tuple(
+            line(BACKUP, reason=reason) if p.person_id == BACKUP else p for p in games[6].players
+        ),
+    )
+    backup = by_name(beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT))["Backup"]
+    assert (backup.games_without, backup.minutes) == (4, pytest.approx(75 / 4 - 10))
+
+
+def test_an_out_player_who_did_not_dress_injured_missed_that_game():
+    games = season(range(5, 8))
+    games[4] = replace(
+        games[4],
+        players=tuple(
+            line(STAR, reason="DND_INJURY") if p.person_id == STAR else p for p in games[4].players
+        ),
+    )
+    result = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT)
+    assert result.note == "learned from 4 games without Star (vs 4 with)"
+
+
+@pytest.mark.parametrize(
+    ("status", "played", "reason", "out"),
+    [
+        ("INACTIVE", False, None, True),
+        ("INACTIVE", False, "INACTIVE_COACH", True),
+        ("ACTIVE", False, "DND_INJURY", True),
+        ("ACTIVE", False, "DNP_PERSONAL", True),
+        ("ACTIVE", False, None, False),
+        ("ACTIVE", False, "DNP_COACH", False),
+        ("ACTIVE", True, "DND_INJURY", False),  # played, then left: not held out
+    ],
+)
+def test_unavailable(status, played, reason, out):
+    row = replace(line(STAR, status=status, reason=reason), played=played)
+    assert unavailable(row) is out
