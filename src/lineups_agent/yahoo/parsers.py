@@ -563,12 +563,15 @@ def _exact_column(headers: list[str], name: str) -> int | None:
     return None
 
 
-def parse_free_agents(html: str, today: date) -> list[FreeAgent]:
+def parse_free_agents(
+    html: str, today: date, *, require: tuple[str, ...] = ("% Ros",)
+) -> list[FreeAgent]:
     """Rows of ``/nba/{L}/players?status=A`` (see ``urls.free_agents``), in page order.
 
-    Columns are found by header text. ``Players`` and ``Roster Status`` are
-    required; ``% Ros`` (Research view) and the ``Rankings (Average Stats)`` group
-    (Ranks view) are read where the view has them.
+    Columns are found by header text. ``Players``, ``Roster Status`` and the
+    headers in ``require`` must be there: the default is what the Research view
+    ``urls.free_agents`` asks for must show. ``% Ros`` and the ``Rankings (Average
+    Stats)`` group (Ranks view) are read where the view has them.
     ``today`` places the yearless waiver date. Anything unexpected raises.
     """
     page = "players (available)"
@@ -579,8 +582,9 @@ def parse_free_agents(html: str, today: date) -> list[FreeAgent]:
     player, roster_status, rostered = (
         _exact_column(headers, h) for h in ("Players", "Roster Status", "% Ros")
     )
-    if player is None or roster_status is None:
-        raise ParseError(page, f"no Players / Roster Status header in {headers!r}")
+    missing = [h for h in require if _exact_column(headers, h) is None]
+    if player is None or roster_status is None or missing:
+        raise ParseError(page, f"missing Players, Roster Status or {missing!r} in {headers!r}")
     average = _average_columns(table, headers, page)
     rank_season, rank_l14 = average or (None, None)
     rows = table.css("tbody tr")

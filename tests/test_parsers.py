@@ -497,8 +497,9 @@ ADDS = LIVE / "roto/adds"
 DEC_2 = date(2026, 12, 2)
 
 
-def agents(name: str = "players_2902.html"):
-    return {a.yahoo_id: a for a in parse_free_agents((ADDS / name).read_text(), DEC_2)}
+def agents(name: str = "players_2902.html", require: tuple[str, ...] = ("% Ros",)):
+    html = (ADDS / name).read_text()
+    return {a.yahoo_id: a for a in parse_free_agents(html, DEC_2, require=require)}
 
 
 def test_free_agents_research_view_reads_availability_status_news_and_rostered():
@@ -523,7 +524,7 @@ def test_free_agents_research_view_reads_availability_status_news_and_rostered()
 
 
 def test_free_agents_ranks_view_reads_average_season_and_l14_ranks():
-    klintman = agents("players_ranks_1801.html")["10331"]
+    klintman = agents("players_ranks_1801.html", require=())["10331"]
     assert (klintman.status, klintman.rank_season, klintman.rank_l14) == ("NA", 506, 456)
     assert klintman.percent_rostered is None
 
@@ -545,6 +546,10 @@ def test_waiver_date_is_placed_in_the_nearest_year():
     [
         (">Roster Status<", ">Status<"),  # a header renamed
         (">Players<", ">Player<"),
+        (
+            'sort&quot;}">% Ros</a>',
+            'sort&quot;}">% Owned</a>',
+        ),  # the Research view's % rostered is required
         ('id="players-table"', 'id="other"'),  # the table moved
         ("<div>41% (", "<div>41 ("),  # a cell in an unknown format
         (">FA<", ">Free Agent<"),
