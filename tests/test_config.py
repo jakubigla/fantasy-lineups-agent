@@ -110,3 +110,75 @@ def test_claude_paths_overridable(tmp_path):
     c = load_config(p).claude
     assert (c.executable, c.h2h_advisor_dir) == ("/bin/claude", "/h")
     assert Path(c.uv).name == "uv"
+
+
+def test_adds_section_defaults_to_off(tmp_path):
+    a = load_config(tmp_path / "none.toml").adds
+    assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("off", 2, None)
+    assert (a.x_accounts, a.subreddits, a.scrapecreators_key_file) == ([], [], None)
+    assert a.social_daily_calls == 50
+    p = tmp_path / "c.toml"
+    p.write_text('mode = "live"\n')
+    assert load_config(p).adds.mode == "off"  # the lineup mode does not carry over
+
+
+def test_adds_section_overrides(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '[adds]\nmode = "shadow"\nadds_per_league_day = 1\nadds_per_night = 3\n'
+        'x_accounts = ["someinsider"]\nsubreddits = ["fantasybball"]\n'
+        'scrapecreators_key_file = "/k/.env"\nsocial_daily_calls = 10\n'
+    )
+    a = load_config(p).adds
+    assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("shadow", 1, 3)
+    assert (a.x_accounts, a.subreddits) == (["someinsider"], ["fantasybball"])
+    assert (a.scrapecreators_key_file, a.social_daily_calls) == ("/k/.env", 10)
+    p.write_text('[adds]\nmode = "live"\n')
+    assert load_config(p).adds.mode == "live"
+
+
+def test_adds_section_rejects_unknown_keys(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[adds]\nadds_mode = "live"\n')
+    with pytest.raises(ValueError, match=r"unknown keys in \[adds\]"):
+        load_config(p)
+
+
+@pytest.mark.parametrize("bad", ['"on"', '"LIVE"', '""', "true"])
+def test_adds_section_rejects_bad_modes(tmp_path, bad):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[adds]\nmode = {bad}\n")
+    with pytest.raises(ValueError, match=r"\[adds\] mode"):
+        load_config(p)
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('adds_per_league_day = "2"', "adds_per_league_day must be a whole number"),
+        ("adds_per_league_day = -1", "adds_per_league_day must be a whole number"),
+        ("adds_per_league_day = true", "adds_per_league_day must be a whole number"),
+        ("adds_per_league_day = 1.5", "adds_per_league_day must be a whole number"),
+        ("adds_per_night = -1", "adds_per_night must be a whole number"),
+        ('adds_per_night = "3"', "adds_per_night must be a whole number"),
+        ("adds_per_night = false", "adds_per_night must be a whole number"),
+        ("social_daily_calls = -5", "social_daily_calls must be a whole number"),
+        ("social_daily_calls = true", "social_daily_calls must be a whole number"),
+        ('x_accounts = "@insider"', "x_accounts must be a list of strings"),
+        ("x_accounts = [1, 2]", "x_accounts must be a list of strings"),
+        ('subreddits = "fantasybball"', "subreddits must be a list of strings"),
+        ('subreddits = ["ok", 3]', "subreddits must be a list of strings"),
+    ],
+)
+def test_adds_section_refuses_bad_caps_and_lists(tmp_path, line, message):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[adds]\n{line}\n")
+    with pytest.raises(ValueError, match=rf"\[adds\] {message}"):
+        load_config(p)
+
+
+def test_adds_caps_may_be_zero(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[adds]\nadds_per_league_day = 0\nadds_per_night = 0\nsocial_daily_calls = 0\n")
+    a = load_config(p).adds
+    assert (a.adds_per_league_day, a.adds_per_night, a.social_daily_calls) == (0, 0, 0)

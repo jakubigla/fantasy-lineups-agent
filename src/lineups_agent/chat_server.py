@@ -1,4 +1,5 @@
-"""MCP server (stdio) for talking to the lineup agent: notes, status, last night, mode.
+"""MCP server (stdio) for talking to the lineup agent: notes, the droppable list, status,
+last night, mode.
 
 Local files and the state database only. It has no tool that touches Yahoo and it
 must never import the browser package (a test pins that).
@@ -16,6 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from lineups_agent import paths
 from lineups_agent.config import load_config
 from lineups_agent.config import set_mode as _set_mode
+from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.notes import Note, NotesStore
 from lineups_agent.scheduler import fantasy_date
 from lineups_agent.state import StateStore
@@ -27,8 +29,8 @@ ACCOUNTS = ("h2h", "roto")
 mcp = MCPServer(
     "fantasy-lineups",
     instructions=(
-        "Talk to the fantasy lineups agent: store notes, check status, read last "
-        "night's summary, switch shadow/live. Nothing here touches Yahoo."
+        "Talk to the fantasy lineups agent: store notes, keep the droppable list, check "
+        "status, read last night's summary, switch shadow/live. Nothing here touches Yahoo."
     ),
 )
 
@@ -103,9 +105,53 @@ def remove_note(id: int) -> dict:
         return {"removed": False, "id": id, "error": str(exc)}
 
 
+def _droppable(e: Droppable) -> dict[str, Any]:
+    d = asdict(e)
+    d["until"] = e.until.isoformat() if e.until else None
+    return d
+
+
+@mcp.tool()
+def set_droppable(player: str, league: str, until: str | None = None) -> dict:
+    """Mark a player droppable in one league (id required): once overnight adds are on, the
+    agent may drop him to add a free agent. until is an ISO date, "tonight" or "today"; omit
+    to keep him on the list until removed. Writes a local file only, never Yahoo."""
+    now = _now()
+    try:
+        end = _resolve_until(until, now)
+        fdate = fantasy_date(now, load_config().fantasy_day_tz)
+        entry = DroppableStore(paths.droppable_file()).add(league, player, fdate, end)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - tools never raise
+        return {"error": f"could not store droppable player: {exc}"}
+    return {"droppable": _droppable(entry)}
+
+
+@mcp.tool()
+def list_droppable() -> dict:
+    """List the droppable players still in force (id, league, player, added_by, until)."""
+    try:
+        today = fantasy_date(_now(), load_config().fantasy_day_tz)
+        entries = DroppableStore(paths.droppable_file()).all(today)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+    return {"droppable": [_droppable(e) for e in entries]}
+
+
+@mcp.tool()
+def remove_droppable(id: int) -> dict:
+    """Take a player off the droppable list by id."""
+    try:
+        return {"removed": DroppableStore(paths.droppable_file()).remove(id), "id": id}
+    except Exception as exc:  # noqa: BLE001
+        return {"removed": False, "id": id, "error": str(exc)}
+
+
 @mcp.tool()
 def status() -> dict:
-    """Mode, daemon heartbeat, last login result per account, Claude calls today, alerts (24h)."""
+    """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, alerts
+    (24h)."""
     try:
         cfg = load_config()
         now = _now()
@@ -144,6 +190,7 @@ def status() -> dict:
         return {"error": str(exc)}
     return {
         "mode": cfg.mode,
+        "adds_mode": cfg.adds.mode,
         "daemon": daemon,
         "logins": logins,
         "claude": {"used_today": used, "cap": cfg.claude.daily_cap},

@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from lineups_agent import paths
 
 Mode = Literal["shadow", "live"]
+AddsMode = Literal["off", "shadow", "live"]
 
 
 H2H_ADVISOR_PLUGIN = "h2h-advisor@h2h-advisor"
@@ -77,6 +78,22 @@ class Limits:
 
 
 @dataclass(frozen=True)
+class AddsConfig:
+    """Overnight roto free-agent adds (ADR 0002). Its own mode, off unless the owner says."""
+
+    mode: AddsMode = "off"
+    adds_per_league_day: int = 2
+    # No cap across leagues unless set.
+    adds_per_night: int | None = None
+    # Social signals: X handles and subreddit names, read through ScrapeCreators.
+    x_accounts: list[str] = field(default_factory=list)
+    subreddits: list[str] = field(default_factory=list)
+    # Path of a local file holding the ScrapeCreators key; unset means no social signal.
+    scrapecreators_key_file: str | None = None
+    social_daily_calls: int = 50
+
+
+@dataclass(frozen=True)
 class Config:
     mode: Mode = "shadow"
     fantasy_day_tz: str = "America/Los_Angeles"
@@ -86,6 +103,7 @@ class Config:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     roto: RotoConfig = field(default_factory=RotoConfig)
     limits: Limits = field(default_factory=Limits)
+    adds: AddsConfig = field(default_factory=AddsConfig)
     skip_leagues: set[str] = field(default_factory=set)
 
 
@@ -102,6 +120,31 @@ def _section(cls: type, raw: dict[str, Any], name: str) -> Any:
     if unknown:
         raise ValueError(f"unknown keys in [{name}]: {sorted(unknown)}")
     return cls(**raw)
+
+
+def _is_count(value: Any) -> bool:
+    """A non-negative int; TOML's true/false are bools, which Python counts as ints."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _check_adds(adds: AddsConfig) -> AddsConfig:
+    """Refuse values #18-#20 would misread: the caps are safety limits."""
+    if adds.mode not in get_args(AddsMode):
+        raise ValueError(f"[adds] mode must be 'off', 'shadow' or 'live', got {adds.mode!r}")
+    caps = {
+        "adds_per_league_day": adds.adds_per_league_day,
+        "social_daily_calls": adds.social_daily_calls,
+    }
+    if adds.adds_per_night is not None:
+        caps["adds_per_night"] = adds.adds_per_night
+    for name, value in caps.items():
+        if not _is_count(value):
+            raise ValueError(f"[adds] {name} must be a whole number >= 0, got {value!r}")
+    for name in ("x_accounts", "subreddits"):
+        value = getattr(adds, name)
+        if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            raise ValueError(f"[adds] {name} must be a list of strings, got {value!r}")
+    return adds
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -124,6 +167,8 @@ def load_config(path: Path | None = None) -> Config:
     except (ZoneInfoNotFoundError, ValueError, TypeError) as e:
         raise ValueError(f"unknown local_tz {local_tz!r}") from e
 
+    adds = _check_adds(_section(AddsConfig, raw.get("adds", {}), "adds"))
+
     skip = {str(league_id) for league_id, opts in raw.get("league", {}).items() if opts.get("skip")}
     return Config(
         mode=mode,
@@ -133,6 +178,7 @@ def load_config(path: Path | None = None) -> Config:
         schedule=_section(ScheduleConfig, schedule_raw, "schedule"),
         roto=_section(RotoConfig, raw.get("roto", {}), "roto"),
         limits=_section(Limits, raw.get("limits", {}), "limits"),
+        adds=adds,
         skip_leagues=skip,
     )
 

@@ -1,6 +1,6 @@
 ---
 name: lineups
-description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow". Stores notes the agent follows, reads status and last night's summary, switches shadow/live. It never adds, drops or trades players (that is h2h-advisor).
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live. It never adds, drops or trades players (that is h2h-advisor).
 ---
 
 # Lineups agent chat
@@ -32,9 +32,22 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 - If the result has `error`, say so plainly; do not retry blindly.
 - `list_notes` shows active notes; `remove_note(id)` deletes one ("removed": false means no such id).
 
+## Droppable list
+
+The players the agent may drop to add a free agent overnight, kept per league. The droppable
+tools write a local file only: they never add, drop or touch anything on Yahoo. Overnight adds
+have their own mode (`adds_mode` in `status()`), off unless the owner sets it in `config.toml`.
+
+- "X is droppable", "you can drop X" -> `set_droppable(player=..., league=...)`. The league id is
+  required: if the user doesn't name one, ask which league. `until` works as for notes (ISO date,
+  "tonight"); leave it out and he stays on the list until removed.
+- Confirm in one line with the id, e.g. "Droppable (#3): Danny Wolf in league 1001, until removed."
+- `list_droppable` shows the list. `added_by` is `agent` for a player the agent added, so a short
+  stream can be replaced later. `remove_droppable(id)` takes one off.
+
 ## Status and last night
 
-- "lineup status", "is it running" -> `status()`. Report mode, daemon (running or not),
+- "lineup status", "is it running" -> `status()`. Report mode, adds mode, daemon (running or not),
   each account's last login result, Claude calls today against the cap, and recent alerts.
 - "what did the lineup agent do last night" -> `last_night()`. Summarise its Markdown and give the path.
 

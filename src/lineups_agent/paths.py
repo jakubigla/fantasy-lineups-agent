@@ -32,6 +32,10 @@ def notes_file() -> Path:
     return data_dir() / "notes.json"
 
 
+def droppable_file() -> Path:
+    return data_dir() / "droppable.json"
+
+
 def summaries_dir() -> Path:
     return data_dir() / "summaries"
 
