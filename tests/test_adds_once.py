@@ -20,6 +20,7 @@ from lineups_agent.browser.session import (
 )
 from lineups_agent.config import AddsConfig, Config, load_config
 from lineups_agent.engine.droppable import Droppable
+from lineups_agent.notify import Alerts
 from lineups_agent.state import StateStore
 from lineups_agent.yahoo import urls
 
@@ -215,6 +216,11 @@ def wired(home, monkeypatch):
     CliSession.built = []
     seen: list = []
     monkeypatch.setattr(cli, "BrowserSession", CliSession)
+    notified: list = []
+    # A notifying alert (guard:, roster:) is recorded, never shown on this Mac.
+    monkeypatch.setattr(
+        cli, "Alerts", lambda store: Alerts(store, notifier=lambda t, b: notified.append(t))
+    )
 
     def fake_run(session, league, add, drop, **kw):
         seen.append((league, add, drop, kw))
@@ -223,18 +229,18 @@ def wired(home, monkeypatch):
 
     seen_result = [adds_once.AddsOnce([], AddDropResult(True, 1, None, ()))]
     monkeypatch.setattr(cli.adds_once, "run_adds_once", fake_run)
-    return seen, seen_result
+    return seen, seen_result, notified
 
 
 def test_adds_once_refuses_without_live_ok(wired, capsys):
-    seen, _ = wired
+    seen, _, _ = wired
     assert cli.main(["adds-once", LEAGUE, ADD, DROP]) == 1
     assert "--live-ok" in capsys.readouterr().out
     assert CliSession.built == [] and seen == []
 
 
 def test_adds_once_runs_a_live_roto_session_and_reports(wired, capsys, home):
-    seen, _ = wired
+    seen, _, notified = wired
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok", "--out", "o"]) == 0
     [built] = CliSession.built
     assert built["account"] == "roto" and built["adds_mode"] == "live"
@@ -250,10 +256,11 @@ def test_adds_once_runs_a_live_roto_session_and_reports(wired, capsys, home):
     finally:
         store.close()
     assert keys == ["guard:roto"]
+    assert notified == ["Request blocked"]
 
 
 def test_adds_once_reports_refusals_and_failures(wired, capsys):
-    _, result = wired
+    _, result, _ = wired
     result[0] = adds_once.AddsOnce(["drop 1 is locked"])
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
     assert "not sent: drop 1 is locked" in capsys.readouterr().out
