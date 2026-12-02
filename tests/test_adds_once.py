@@ -201,6 +201,16 @@ def test_the_league_cap_counts_earlier_adds(store, tmp_path):
     assert any("cap 1" in p for p in done.problems)
 
 
+def test_the_night_cap_counts_adds_in_every_roto_league(store, tmp_path):
+    store.bump(adds_counter("1801"), FDATE)  # another roto league of the account
+    cfg = Config(adds=AddsConfig(adds_per_night=1))
+    session = FakeSession()
+    session.pages[urls.settings("1801")] = "live/settings_1801.html"
+    done = run(session, store, tmp_path, cfg=cfg)
+    assert any("1 adds tonight, cap 1" in p for p in done.problems), done.problems
+    assert session.calls == []
+
+
 def test_a_league_outside_the_roto_account_is_refused(store, tmp_path):
     session = FakeSession()
     done = run(session, store, tmp_path, league="51006")

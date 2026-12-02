@@ -578,6 +578,10 @@ def test_add_drop_denied_in_any_mode_but_live(mode):
         "stage=1&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
         "stage=2&crumb=&stat1=P&stat2=P&apid=6632&dpid=5765",
         "stage=2&crumb=a+b&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=X&stat1=P%26faab%3D5&stat2=P&apid=6632&dpid=5765",  # stat1 smuggle
+        "stage=2&crumb=X&stat1=&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=X&stat1=P&stat2=P%26claim%3D1&apid=6632&dpid=5765",  # stat2 smuggle
+        "stage=2&crumb=X&stat1=P&stat2=&apid=6632&dpid=5765",
         "stage=2&stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
         "stage=2&crumb=X&stat1=P&stat2=P&apid=06632&dpid=5765",
         "Stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
