@@ -9,8 +9,8 @@ them, his usual minutes and points (with fewer, he has no usual line):
   played under ``left_early_share`` of his usual minutes, or under ``left_early_minutes``
   with no usual line. A game still on never counts, since a starter on the bench in the
   4th may be resting. His backups stand to gain: teammates
-  who came off the bench tonight, whose position overlaps his or is unknown, most minutes
-  first.
+  who came off the bench tonight, whose position overlaps his, then those whose position is
+  unknown, most minutes first.
 - ``returning``: active tonight after missing his team's previous game injured, or, for a
   starter tonight, for any reason (personal leave, a suspension).
 - ``lineup_change``: a starter tonight who did not start his team's previous game.
@@ -153,11 +153,17 @@ class _History:
 def detect(
     games: Sequence[NbaBoxScore],
     history: Sequence[NbaBoxScore] = (),
-    positions: Mapping[str, Iterable[str]] | None = None,
+    *,
+    positions: Mapping[str, Iterable[str]],
     thresholds: EventThresholds | None = None,
 ) -> tuple[Event, ...]:
-    """Events in tonight's ``games``. ``positions`` maps a player's name to his eligible
-    positions (Yahoo's, for instance); NBA.com gives positions for starters only."""
+    """Events in tonight's ``games``.
+
+    ``positions`` maps a player's name to his eligible positions: Yahoo's, at least for the
+    league's free agents, who are the backups that matter. It is required because NBA.com
+    gives positions for starters only. A backup with no known position ranks after every
+    one whose position matches.
+    """
     t = thresholds or EventThresholds()
     past = _History(history)
     known = {normalize_name(name): _expand(pos) for name, pos in (positions or {}).items()}

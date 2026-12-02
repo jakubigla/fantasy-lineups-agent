@@ -13,12 +13,18 @@ from pathlib import Path
 
 import pytest
 
-from lineups_agent.engine.events import EventThresholds, detect, link_posts
+from lineups_agent.engine import events
+from lineups_agent.engine.events import EventThresholds, link_posts
 from lineups_agent.models import NbaBoxScore, SocialPost
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.signals.social import parse_reddit
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def detect(games, history=(), positions=None, thresholds=None):
+    """``events.detect`` with no positions known unless a test gives some."""
+    return events.detect(games, history, positions=positions or {}, thresholds=thresholds)
 
 
 def box(game_id: str) -> NbaBoxScore:
@@ -402,3 +408,21 @@ def test_a_name_never_spans_a_separator(text, players):
     ]
     linked = link_posts([post(text)], names)
     assert (linked[0].players if linked else ()) == players
+
+
+def test_positions_must_be_given():
+    with pytest.raises(TypeError):
+        events.detect([NOV28])  # type: ignore[call-arg]
+
+
+def test_without_positions_a_center_ranks_after_the_guard_who_matches():
+    # Herro (SG): Trent Jr. started at SG; Ware, a center off the bench, has no NBA.com
+    # position, so he comes after the known match whatever his minutes.
+    [herro] = of(detect([NOV28], [NOV25, NOV27]), "starter_out", "Tyler Herro")
+    assert herro.beneficiaries[0] == "Gary Trent Jr."
+    [herro] = of(
+        detect([NOV28], [NOV25, NOV27], positions={"Kel'el Ware": ["C"]}),
+        "starter_out",
+        "Tyler Herro",
+    )
+    assert "Kel'el Ware" not in herro.beneficiaries
