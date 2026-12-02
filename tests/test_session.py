@@ -152,6 +152,121 @@ def test_in_memory_page_counter_counts_per_account_and_day():
     ]
 
 
+@dataclass
+class _FakeFrame:
+    parent_frame: object = None
+
+
+@dataclass
+class _FakeRequest:
+    url: str
+    method: str = "GET"
+    resource_type: str = "document"
+    post_data: str | None = None
+    headers: dict = field(default_factory=dict)
+    frame: _FakeFrame = field(default_factory=_FakeFrame)
+
+    def is_navigation_request(self) -> bool:
+        return True
+
+
+@dataclass
+class _FakeRoute:
+    calls: list = field(default_factory=list)
+
+    def fallback(self) -> None:
+        self.calls.append("fallback")
+
+    def abort(self, reason: str) -> None:
+        self.calls.append(f"abort:{reason}")
+
+
+ADD_PAGE_URL = f"{BASE}/nba/51006/addplayer?apid=6632"
+SUBFRAME = _FakeFrame(parent_frame=_FakeFrame())
+
+
+def route_once(session: BrowserSession, request: _FakeRequest) -> list:
+    route = _FakeRoute()
+    session._on_route(route, request)
+    return route.calls
+
+
+@pytest.mark.parametrize(
+    ("account", "sent"), [("roto", ["fallback"]), ("h2h", ["abort:blockedbyclient"])]
+)
+def test_route_lets_the_armed_add_page_out_only_for_the_roto_session(account, sent):
+    """The route hook hands the guard its account, the frame and the armed URL: the
+    armed add/drop page of an own league leaves from the roto session only."""
+    blocked = []
+    session = BrowserSession(account, OWN, FAST, lambda *b: blocked.append(b))
+    session._armed_add_page = ADD_PAGE_URL
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == sent
+    assert bool(blocked) is (account == "h2h")
+
+
+def test_route_lets_the_armed_add_page_out_once():
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == ["fallback"]
+    assert session._armed_add_page is None
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == ["abort:blockedbyclient"]
+
+
+@pytest.mark.parametrize(
+    ("armed", "req"),
+    [
+        (None, _FakeRequest(ADD_PAGE_URL)),  # nothing armed: a page script's navigation
+        (ADD_PAGE_URL, _FakeRequest(ADD_PAGE_URL, frame=SUBFRAME)),  # an iframe
+        (ADD_PAGE_URL, _FakeRequest(f"{BASE}/nba/51006/addplayer?apid=1")),  # a stray id
+    ],
+)
+def test_route_blocks_add_pages_that_are_not_the_armed_top_frame_load(armed, req):
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = armed
+    assert route_once(session, req) == ["abort:blockedbyclient"]
+    assert session._armed_add_page == armed  # a blocked request doesn't use it up
+
+
+class _ArmedLoad:
+    """Stands in for BrowserSession._load and the page: records what is armed while
+    it paces (before navigating) and when the page navigates."""
+
+    def __init__(self, session: BrowserSession, status: int = 200, error: Exception | None = None):
+        self.session, self.status, self.error = session, status, error
+        self.armed: list[str | None] = []
+        session._load, session._page = self, self
+
+    def goto(self, url, wait_until):
+        self.armed.append(self.session._armed_add_page)
+        if self.error is not None:
+            raise self.error
+
+    def __call__(self, url, navigate):
+        self.armed.append(self.session._armed_add_page)  # pacing: nothing armed yet
+        navigate()
+        return self.status, f"page {url}"
+
+
+def test_fetch_add_page_arms_exactly_the_add_url_for_one_load():
+    session = BrowserSession("roto", OWN, FAST)
+    load = _ArmedLoad(session)
+    assert session.fetch_add_page("51006", "6632") == f"page {ADD_PAGE_URL}"
+    assert load.armed == [None, ADD_PAGE_URL]
+    assert session._armed_add_page is None
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(200, FetchFailed("roto", "navigation blocked by guard")), (503, None)]
+)
+def test_fetch_add_page_disarms_on_failure_and_never_retries(status, error):
+    session = BrowserSession("roto", OWN, FAST)
+    load = _ArmedLoad(session, status, error)
+    with pytest.raises(FetchFailed):
+        session.fetch_add_page("51006", "6632")
+    assert load.armed == [None, ADD_PAGE_URL]  # one load, no retry
+    assert session._armed_add_page is None
+
+
 # -- login and the CLI ------------------------------------------------------------
 
 
@@ -351,14 +466,16 @@ def proxy():
     httpd.server_close()
 
 
-def open_session(stub: Stub, proxy: dict, blocks: list | None = None, **kwargs) -> BrowserSession:
+def open_session(
+    stub: Stub, proxy: dict, blocks: list | None = None, account: str = "h2h", **kwargs
+) -> BrowserSession:
     def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
         if blocks is not None:
             blocks.append((method, url, reason))
 
     kwargs.setdefault("limits", FAST)
     return BrowserSession(
-        "h2h",
+        account,
         OWN,
         on_block=on_block,
         sleep=lambda s: None,
@@ -385,6 +502,27 @@ def test_fetch_returns_page(home, proxy):
     assert result.url == result.final_url == TEAM_URL
     assert 'name="6057"' in result.html
     assert result.fetched_at.tzinfo is not None
+
+
+@pytest.mark.browser
+def test_fetch_add_page_loads_it_and_blocks_its_iframe_and_scripts(home, proxy):
+    add_url = f"{BASE}/nba/51006/addplayer?apid=6632"
+    stray = f"{BASE}/nba/51006/addplayer?apid=1"
+    page = (
+        "<!doctype html><html><body><form id='add-drop-players-form'></form>"
+        f"<iframe src='{stray}'></iframe>"
+        f"<script>fetch('{add_url}')</script></body></html>"
+    )
+    stub = Stub({add_url: html(page), stray: html("claim page")})
+    blocks: list = []
+    with open_session(stub, proxy, blocks, account="roto") as session:
+        result = session.fetch_add_page("51006", "6632")
+        pump_until(session, lambda: len(blocks) >= 2)
+        with pytest.raises(FetchFailed):
+            session.fetch(add_url)  # a plain fetch never arms it
+    assert "add-drop-players-form" in result.html
+    assert stub.seen == [f"GET {add_url}"]
+    assert {(m, u) for m, u, _ in blocks} >= {("GET", stray), ("GET", add_url)}
 
 
 @pytest.mark.browser
