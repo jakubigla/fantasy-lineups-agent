@@ -111,9 +111,11 @@ def run_adds_once(
     if on is None:
         return AddsOnce([f"league {league_id} changes rosters weekly: not supported"])
     tz = ZoneInfo(cfg.local_tz)
-    team_html = session.fetch(urls.team(league_id, league.team_id, on)).html
-    page = parse_team_page(team_html, league_id, league.team_id, on, tz)
-    free_agents = parse_free_agents(session.fetch(urls.free_agents(league_id)).html, fdate)
+    team = session.fetch(urls.team(league_id, league.team_id, on))
+    available = session.fetch(urls.free_agents(league_id))
+    read = (("team", team), ("free_agents", available))  # what the pair is checked on
+    page = parse_team_page(team.html, league_id, league.team_id, on, tz)
+    free_agents = parse_free_agents(available.html, fdate)
     listed = next((a for a in free_agents if a.yahoo_id == add_id), None)
     answer = AddAnswer(league_id, add_id, drop_id, 1, "high", OWNER_REASON)
     problems = validate_add(
@@ -131,7 +133,7 @@ def run_adds_once(
     if listed is None:
         problems.append(f"choose a free agent shown on {urls.free_agents(league_id)}")
     if problems:
-        return AddsOnce(problems)
+        return AddsOnce(problems, saved_pages=_keep(read, out_dir))
     session.expect_add_drop(league_id, add_id, drop_id)
 
     def record(saved: bool | None, posts: int, problem: str | None) -> None:
@@ -160,18 +162,19 @@ def run_adds_once(
     except AddDropUnconfirmed as exc:
         try:
             record(None, exc.posts, str(exc))
+            _keep(read + exc.pages, out_dir)  # the case the record matters most
         except Exception:  # noqa: BLE001 - the owner must still hear "unconfirmed"
             log.exception("could not record an unconfirmed add/drop")
         raise
     record(result.saved, result.posts, result.problem)
-    return AddsOnce([], result, _keep(result, out_dir))
+    return AddsOnce([], result, _keep(read + result.pages, out_dir))
 
 
-def _keep(result: AddDropResult, out_dir: Path) -> tuple[Path, ...]:
-    """Every page of the save, sanitized (crumbs, emails, cookies), in order."""
+def _keep(pages: tuple[tuple[str, PageResult], ...], out_dir: Path) -> tuple[Path, ...]:
+    """Every page read, sanitized (crumbs, emails, cookies), in order."""
     out_dir.mkdir(parents=True, exist_ok=True)
     kept = []
-    for i, (label, page) in enumerate(result.pages, start=1):
+    for i, (label, page) in enumerate(pages, start=1):
         path = out_dir / f"{i:02d}_{label}.html"
         path.write_text(sanitize(page.html), encoding="utf-8")
         kept.append(path)

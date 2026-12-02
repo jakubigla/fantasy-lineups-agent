@@ -253,15 +253,24 @@ class MissingRoster(ValueError):
 
 class AddDropUnconfirmed(Exception):
     """An add/drop POST left, and then something failed before the team page re-read
-    could say whether Yahoo kept it: the owner has to look."""
+    could say whether Yahoo kept it: the owner has to look. ``pages`` are the pages read
+    on the way (the add page, the POST's response, a re-read), for the record."""
 
-    def __init__(self, league: str, pair: AddDrop, posts: int, reason: str) -> None:
+    def __init__(
+        self,
+        league: str,
+        pair: AddDrop,
+        posts: int,
+        reason: str,
+        pages: tuple[tuple[str, PageResult], ...] = (),
+    ) -> None:
         drop = f", drop {pair.drop_id}" if pair.drop_id is not None else ""
         super().__init__(
             f"league {league}: add {pair.add_id}{drop} sent (POSTs: {posts}) "
             f"but not confirmed: {reason}"
         )
         self.league, self.pair, self.posts, self.reason = league, pair, posts, reason
+        self.pages = pages
 
 
 class _NotSent(Exception):
@@ -902,7 +911,7 @@ class BrowserSession:
                 f"League {league}: {what} was sent, but the save could not be checked "
                 f"({exc}). Check the roster on Yahoo.",
             )
-            raise AddDropUnconfirmed(league, pair, sent, str(exc)) from exc
+            raise AddDropUnconfirmed(league, pair, sent, str(exc), tuple(pages)) from exc
         if posts:
             tell(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
         return done(False, problem)

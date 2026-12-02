@@ -1107,6 +1107,8 @@ def test_add_drop_unconfirmed_on_any_error_once_a_post_left(kwargs):
     assert info.value.posts == len(yahoo.posts) == 1
     assert info.value.pair == AddDrop("2902", ADD, DROP)
     assert "not confirmed" in str(info.value)
+    # every page read on the way goes with it, for the owner's record
+    assert [label for label, _ in info.value.pages][:1] == ["add_page"]
     [(key, title, body)] = alerts
     assert (key, title) == ("roster:2902", "Add/drop not confirmed")
     assert "Check the roster" in body and "Damian Lillard" in body

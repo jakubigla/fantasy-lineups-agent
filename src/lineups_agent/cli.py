@@ -296,6 +296,8 @@ def _adds_once(args: argparse.Namespace) -> int:
             )
     except AddDropUnconfirmed as exc:
         print(f"UNCONFIRMED: {exc}. Check the roster on Yahoo now.")
+        if out.is_dir():
+            print(f"pages kept in {out}")
         return 1
     except NeedsLogin:
         print(f"roto: {_PASS_PROBLEMS['needs_login'].format(a='roto')}")
@@ -316,6 +318,7 @@ def _adds_once(args: argparse.Namespace) -> int:
         r = done.result
         print("saved" if r.saved else f"not saved: {r.problem}")
         print(f"POSTs sent: {r.posts}")
+    if done.saved_pages:
         print(f"pages kept in {out} (sanitize with scripts/sanitize_fixture.py before a fixture)")
     return 0 if done.saved else 1
 

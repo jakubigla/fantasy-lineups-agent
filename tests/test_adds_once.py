@@ -129,8 +129,9 @@ def test_a_valid_pair_is_registered_saved_counted_and_its_pages_kept(store, tmp_
     [event] = store.events(NOW.replace(hour=0), ["add_drop"])
     want = {"league": LEAGUE, "add": ADD, "drop": DROP, "saved": True, "supervised": True}
     assert want.items() <= event["payload"].items()
-    [kept] = done.saved_pages
-    assert kept.name == "01_add_page.html" and "add-drop-players-form" in kept.read_text()
+    names = [p.name for p in done.saved_pages]
+    assert names == ["01_team.html", "02_free_agents.html", "03_add_page.html"]
+    assert "add-drop-players-form" in done.saved_pages[2].read_text()
 
 
 def test_a_save_sent_but_unconfirmed_is_counted_logged_and_raised(store, tmp_path):
@@ -141,6 +142,23 @@ def test_a_save_sent_but_unconfirmed_is_counted_logged_and_raised(store, tmp_pat
     [event] = store.events(NOW.replace(hour=0), ["add_drop"])
     assert event["payload"]["saved"] is None and event["payload"]["posts"] == 1
     assert "budget spent" in event["payload"]["problem"]
+
+
+def test_an_unconfirmed_save_keeps_every_page_it_read(store, tmp_path):
+    secret = PageResult("u", "u", '<input name="crumb" value="s3cr3t">', NOW)
+    pages = (("add_page", secret), ("team", secret))
+    unconfirmed = AddDropUnconfirmed(LEAGUE, AddDrop(LEAGUE, ADD, DROP), 1, "budget", pages)
+    with pytest.raises(AddDropUnconfirmed):
+        run(FakeSession(unconfirmed), store, tmp_path)
+    kept = sorted(p.name for p in (tmp_path / "out").iterdir())
+    assert kept == ["01_team.html", "02_free_agents.html", "03_add_page.html", "04_team.html"]
+    assert "s3cr3t" not in (tmp_path / "out" / "03_add_page.html").read_text()
+
+
+def test_a_pair_refused_before_submit_keeps_the_pages_it_was_checked_on(store, tmp_path):
+    done = run(FakeSession(), store, tmp_path, droppable=())
+    assert done.problems and done.result is None
+    assert [p.name for p in done.saved_pages] == ["01_team.html", "02_free_agents.html"]
 
 
 def test_pages_are_kept_sanitized(store, tmp_path):
@@ -307,7 +325,11 @@ def test_adds_once_reports_refusals_and_failures(wired, capsys):
     _, result, _ = wired
     result[0] = adds_once.AddsOnce(["drop 1 is locked"])
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
-    assert "not sent: drop 1 is locked" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not sent: drop 1 is locked" in out and "pages kept" not in out
+    result[0] = adds_once.AddsOnce(["drop 1 is locked"], saved_pages=(Path("01_team.html"),))
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
+    assert "pages kept in" in capsys.readouterr().out
     result[0] = adds_once.AddsOnce([], AddDropResult(False, 2, "not kept", ()))
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
     out = capsys.readouterr().out
@@ -325,9 +347,12 @@ def test_adds_once_reports_refusals_and_failures(wired, capsys):
     ],
 )
 def test_adds_once_failures_are_one_line(wired, monkeypatch, capsys, error, said):
-    def boom(*a, **k):
+    def boom(*a, out_dir, **k):
+        out_dir.mkdir(parents=True)  # pages kept before the failure
         raise error
 
     monkeypatch.setattr(cli.adds_once, "run_adds_once", boom)
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
-    assert said in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert said in out
+    assert ("pages kept in" in out) == (said == "UNCONFIRMED")
