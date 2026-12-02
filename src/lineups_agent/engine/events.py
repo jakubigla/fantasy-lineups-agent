@@ -8,9 +8,11 @@ them, his usual minutes and points (with fewer, he has no usual line):
   starter left early: his game is final, he neither fouled out nor was ejected, and he
   played under ``left_early_share`` of his usual minutes, or under ``left_early_minutes``
   with no usual line. A game still on never counts, since a starter on the bench in the
-  4th may be resting. His backups stand to gain: teammates
-  who came off the bench tonight, whose position overlaps his, then those whose position is
-  unknown, most minutes first.
+  4th may be resting. His backups stand to gain: those who gained minutes in the games he
+  (with any other regular out tonight) missed this season, by ``impact.beneficiaries`` over
+  ``history``, if they are available tonight. Without such games, teammates who came off the
+  bench tonight, whose position overlaps his, then those whose position is unknown, most
+  minutes first. The event's ``gains`` says which it was.
 - ``returning``: active tonight after missing his team's previous game injured, or, for a
   starter tonight, for any reason (personal leave, a suspension).
 - ``lineup_change``: a starter tonight who did not start his team's previous game.
@@ -24,9 +26,11 @@ breakout.
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
+from lineups_agent.engine.impact import ImpactSettings, beneficiaries
 from lineups_agent.models import (
+    Beneficiaries,
     Event,
     EventKind,
     LinkedPost,
@@ -57,6 +61,7 @@ class EventThresholds:
     breakout_points_gain: float = 12.0  # over his usual points
     max_beneficiaries: int = 3
     min_history_games: int = 3  # games played before his usual line counts
+    impact: ImpactSettings = field(default_factory=ImpactSettings)
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class _Usual:
 
 
 _PositionOf = Callable[[NbaPlayerLine], set[str]]
+_Learn = Callable[[NbaPlayerLine], Beneficiaries]
 
 # Yahoo-style eligibility and NBA.com's starter positions, compared by these groups.
 _GROUPS = {"G": {"PG", "SG"}, "F": {"SF", "PF"}}
@@ -182,8 +188,17 @@ def detect(
             players = [p for p in box.players if p.team == team]
             prev = past.previous(team, g)
             usual = past.usual(team, g, t.min_history_games)
+            season = past.before(team, g)
+            out_tonight = {q.person_id: q.name for q in players if _out(q)}
+
+            def learn(
+                p: NbaPlayerLine, team: str = team, season=season, out_tonight=out_tonight
+            ) -> Beneficiaries:
+                out = {p.person_id: p.name, **out_tonight}
+                return beneficiaries(season, team, out, settings=t.impact)
+
             for p in players:
-                events += _player_events(p, g, players, prev, usual, t, position_of)
+                events += _player_events(p, g, players, prev, usual, t, position_of, learn)
     return tuple(events)
 
 
@@ -195,10 +210,16 @@ def _player_events(
     usual: dict[int, _Usual],
     t: EventThresholds,
     position_of: _PositionOf,
+    learn: _Learn,
 ) -> list[Event]:
     events: list[Event] = []
 
-    def event(kind: EventKind, reason: str, beneficiaries: Sequence[str] = (p.name,)) -> Event:
+    def event(
+        kind: EventKind,
+        reason: str,
+        beneficiaries: Sequence[str] = (p.name,),
+        gains: Beneficiaries | None = None,
+    ) -> Event:
         return Event(
             kind=kind,
             player=p.name,
@@ -207,6 +228,7 @@ def _player_events(
             game_id=g.game_id,
             reason=reason,
             beneficiaries=tuple(beneficiaries),
+            gains=gains,
         )
 
     before = prev.get(p.person_id) if prev is not None else None
@@ -229,9 +251,13 @@ def _player_events(
             usual_note = f" (usually {mine.minutes:.0f})" if mine else ""
             out_reason = f"left early: {p.minutes:.0f} min{usual_note}, {g.status_text}"
     if out_reason is not None:
-        events.append(
-            event("starter_out", out_reason, _backups(p, g, players, prev, usual, t, position_of))
+        gains = _learned(p, players, learn(p), t)
+        backups = (
+            [x.name for x in gains.gains]
+            if gains.basis != "position"
+            else _backups(p, g, players, prev, usual, t, position_of)
         )
+        events.append(event("starter_out", out_reason, backups, gains))
 
     returning = (
         before is not None
@@ -252,6 +278,24 @@ def _player_events(
         usual_note = f" (usually {mine.minutes:.0f} min, {mine.points:.0f} pts)" if mine else ""
         events.append(event("breakout", _line(p) + usual_note))
     return events
+
+
+def _learned(
+    p: NbaPlayerLine, players: list[NbaPlayerLine], found: Beneficiaries, t: EventThresholds
+) -> Beneficiaries:
+    """The learned gainers who are available tonight and gained minutes, best first; or
+    "position", with the reason, when there are none or the split leaves him out."""
+    if found.basis == "position":
+        return found
+    if p.name not in found.out:
+        note = f"no split of his own; {found.note}"
+        return replace(found, basis="position", gains=(), note=note)
+    here = {q.person_id for q in players if q.person_id != p.person_id and not _out(q)}
+    gains = tuple(x for x in found.gains if x.person_id in here and x.minutes > 0)
+    if not gains:
+        note = f"nobody available tonight gained minutes ({found.note})"
+        return replace(found, basis="position", gains=(), note=note)
+    return replace(found, gains=gains[: t.max_beneficiaries])
 
 
 def _breakout(p: NbaPlayerLine, mine: _Usual | None, t: EventThresholds) -> bool:

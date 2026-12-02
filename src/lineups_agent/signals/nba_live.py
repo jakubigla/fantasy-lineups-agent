@@ -1,4 +1,4 @@
-"""NBA.com live data: the day's scoreboard and each game's box score.
+"""NBA.com live data: the day's scoreboard, each game's box score and the season schedule.
 
 Public JSON on ``cdn.nba.com``, read with GETs only, no cookies, a timeout and one retry.
 When the CDN refuses (HTTP 403, as Akamai does from some networks), the same file is read
@@ -11,7 +11,10 @@ Shapes, from recorded responses (``tests/fixtures/nba/``): the scoreboard is
 ``homeTeam``/``awayTeam`` each holding ``teamTricode`` and ``players``. A player row has
 ``starter`` ("1"/"0"), ``status`` ("ACTIVE"/"INACTIVE"), ``oncourt``/``played`` ("1"/"0"),
 ``position`` (starters only), ``notPlayingReason``/``notPlayingDescription`` when he sits,
-and ``statistics`` with ``minutes`` as an ISO 8601 duration ("PT14M54.00S").
+and ``statistics`` with ``minutes`` as an ISO 8601 duration ("PT14M54.00S"). A final box
+score read days later can leave out the players who were inactive. The schedule is
+``{"leagueSchedule": {"gameDates": [{"games": [...]}]}}``; a game there has
+``gameDateTimeUTC`` for its tip, and no team tricodes until its teams are known.
 """
 
 import logging
@@ -26,10 +29,12 @@ __all__ = [
     "BOXSCORE_PATH",
     "CDN_HOST",
     "ORIGIN_HOST",
+    "SCHEDULE_PATH",
     "SCOREBOARD_PATH",
     "NbaLive",
     "parse_boxscore",
     "parse_minutes",
+    "parse_schedule",
     "parse_scoreboard",
 ]
 
@@ -41,6 +46,7 @@ _CDN_PREFIX = f"https://{CDN_HOST}/static/json/"
 _ORIGIN_PREFIX = f"https://{ORIGIN_HOST}/NBA/"
 SCOREBOARD_PATH = "liveData/scoreboard/todaysScoreboard_00.json"
 BOXSCORE_PATH = "liveData/boxscore/boxscore_{game_id}.json"
+SCHEDULE_PATH = "staticData/scheduleLeagueV2.json"
 _CDN_REFUSED = 403
 
 _GAME_ID = re.compile(r"\d{10}")
@@ -59,6 +65,14 @@ class NbaLive:
             return parse_scoreboard(self._get(SCOREBOARD_PATH))
         except SourceError as e:
             log.warning("nba.com: could not read the scoreboard: %s", e)
+            return ()
+
+    def schedule(self) -> tuple[NbaGame, ...]:
+        """The season's games whose teams are known, with no period or clock."""
+        try:
+            return parse_schedule(self._get(SCHEDULE_PATH))
+        except SourceError as e:
+            log.warning("nba.com: could not read the schedule: %s", e)
             return ()
 
     def boxscore(self, game_id: str) -> NbaBoxScore | None:
@@ -118,6 +132,30 @@ def parse_scoreboard(data: Any) -> tuple[NbaGame, ...]:
         raise SourceError(f"scoreboard layout changed ({type(e).__name__}: {e})") from None
 
 
+def _scheduled(raw: dict) -> NbaGame | None:
+    home, away = raw["homeTeam"]["teamTricode"], raw["awayTeam"]["teamTricode"]
+    if not home or not away:
+        return None
+    return NbaGame(
+        game_id=str(raw["gameId"]),
+        status=int(raw["gameStatus"]),
+        status_text=str(raw["gameStatusText"]).strip(),
+        period=0,
+        clock="",
+        tip=datetime.fromisoformat(raw["gameDateTimeUTC"]).astimezone(UTC),
+        home=str(home),
+        away=str(away),
+    )
+
+
+def parse_schedule(data: Any) -> tuple[NbaGame, ...]:
+    try:
+        games = (_scheduled(g) for day in data["leagueSchedule"]["gameDates"] for g in day["games"])
+        return tuple(g for g in games if g is not None)
+    except (KeyError, TypeError, ValueError) as e:
+        raise SourceError(f"schedule layout changed ({type(e).__name__}: {e})") from None
+
+
 def _player(raw: dict, team: str) -> NbaPlayerLine:
     stats = raw.get("statistics") or {}
     return NbaPlayerLine(
@@ -141,6 +179,10 @@ def _player(raw: dict, team: str) -> NbaPlayerLine:
         turnovers=int(stats.get("turnovers", 0)),
         fouls=int(stats.get("foulsPersonal", 0)),
         technicals=int(stats.get("foulsTechnical", 0)),
+        fgm=int(stats.get("fieldGoalsMade", 0)),
+        fga=int(stats.get("fieldGoalsAttempted", 0)),
+        ftm=int(stats.get("freeThrowsMade", 0)),
+        fta=int(stats.get("freeThrowsAttempted", 0)),
     )
 
 

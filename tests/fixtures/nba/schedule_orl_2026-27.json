@@ -1,0 +1,1515 @@
+{
+ "leagueSchedule": {
+  "seasonYear": "2026-27",
+  "gameDates": [
+   {
+    "gameDate": "10/07/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0012600031",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-08T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MEM"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/11/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0012600041",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-11T22:30:00Z",
+      "homeTeam": {
+       "teamTricode": "CLE"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/13/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0012600045",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-13T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CLE"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/16/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0012600021",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-16T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MIA"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/21/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600085",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-21T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "ATL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/23/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600096",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-23T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MIN"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/25/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600114",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-25T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "NYK"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/28/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600136",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-28T23:30:00Z",
+      "homeTeam": {
+       "teamTricode": "TOR"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "10/30/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600019",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-10-30T23:30:00Z",
+      "homeTeam": {
+       "teamTricode": "TOR"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/01/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600154",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-01T20:30:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "BOS"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/02/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600162",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-03T00:30:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "WAS"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/05/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600187",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-06T02:00:00Z",
+      "homeTeam": {
+       "teamTricode": "PHX"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/07/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600193",
+      "gameStatus": 3,
+      "gameStatusText": "Final/OT",
+      "gameDateTimeUTC": "2026-11-08T01:30:00Z",
+      "homeTeam": {
+       "teamTricode": "GSW"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/10/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600215",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-11T03:00:00Z",
+      "homeTeam": {
+       "teamTricode": "SAC"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/11/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600224",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-12T02:00:00Z",
+      "homeTeam": {
+       "teamTricode": "UTA"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/13/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600035",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-14T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MIL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/16/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600245",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-17T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "BOS"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/18/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600261",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-19T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "PHI"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/20/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600044",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-21T00:30:00Z",
+      "homeTeam": {
+       "teamTricode": "BKN"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/22/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600282",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-23T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "WAS"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/24/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600052",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-25T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "DET"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/28/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600297",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-28T22:00:00Z",
+      "homeTeam": {
+       "teamTricode": "WAS"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "11/29/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600306",
+      "gameStatus": 3,
+      "gameStatusText": "Final",
+      "gameDateTimeUTC": "2026-11-29T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "DET"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/02/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600330",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2026-12-03T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "DAL"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/06/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601207",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2026-12-06T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "CLE"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/08/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601229",
+      "gameStatus": 1,
+      "gameStatusText": "TBD",
+      "gameDateTimeUTC": "2026-12-08T05:00:00Z",
+      "homeTeam": {
+       "teamTricode": null
+      },
+      "awayTeam": {
+       "teamTricode": null
+      }
+     },
+     {
+      "gameId": "0022601230",
+      "gameStatus": 1,
+      "gameStatusText": "TBD",
+      "gameDateTimeUTC": "2026-12-08T05:00:00Z",
+      "homeTeam": {
+       "teamTricode": null
+      },
+      "awayTeam": {
+       "teamTricode": null
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/10/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601217",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-11T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CHI"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/11/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0062600001",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2026-12-12T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": null
+      },
+      "awayTeam": {
+       "teamTricode": null
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/12/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600343",
+      "gameStatus": 1,
+      "gameStatusText": "7:30 pm ET",
+      "gameDateTimeUTC": "2026-12-13T00:30:00Z",
+      "homeTeam": {
+       "teamTricode": "PHI"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/14/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600357",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-15T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "PHI"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/16/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600372",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-17T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CLE"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/18/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600388",
+      "gameStatus": 1,
+      "gameStatusText": "7:30 pm ET",
+      "gameDateTimeUTC": "2026-12-19T00:30:00Z",
+      "homeTeam": {
+       "teamTricode": "BKN"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/19/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600397",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-20T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ATL"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/21/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600412",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-22T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "SAC"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/23/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600424",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-24T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CHA"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/26/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600442",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-27T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "TOR"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/27/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600450",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2026-12-27T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MIL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/29/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600463",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2026-12-30T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "CHA"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "12/31/2026 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600480",
+      "gameStatus": 1,
+      "gameStatusText": "3:00 pm ET",
+      "gameDateTimeUTC": "2026-12-31T20:00:00Z",
+      "homeTeam": {
+       "teamTricode": "IND"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/01/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600487",
+      "gameStatus": 1,
+      "gameStatusText": "7:30 pm ET",
+      "gameDateTimeUTC": "2027-01-02T00:30:00Z",
+      "homeTeam": {
+       "teamTricode": "DET"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/03/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600504",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2027-01-03T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MEM"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/05/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600518",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-01-06T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "LAC"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/07/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600532",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-01-08T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CLE"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/08/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600545",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-01-09T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "NOP"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/10/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600559",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2027-01-10T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "OKC"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/12/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600576",
+      "gameStatus": 1,
+      "gameStatusText": "10:00 pm ET",
+      "gameDateTimeUTC": "2027-01-13T03:00:00Z",
+      "homeTeam": {
+       "teamTricode": "POR"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/14/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600591",
+      "gameStatus": 1,
+      "gameStatusText": "10:00 pm ET",
+      "gameDateTimeUTC": "2027-01-15T03:00:00Z",
+      "homeTeam": {
+       "teamTricode": "LAL"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/15/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600600",
+      "gameStatus": 1,
+      "gameStatusText": "10:30 pm ET",
+      "gameDateTimeUTC": "2027-01-16T03:30:00Z",
+      "homeTeam": {
+       "teamTricode": "LAC"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/17/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600612",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-01-18T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "DEN"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/19/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600617",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-01-20T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "GSW"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/22/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600640",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-01-23T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "POR"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/24/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600659",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2027-01-24T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "HOU"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/25/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600663",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-01-26T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "CHA"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/28/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600688",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-01-29T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CHI"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/29/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600698",
+      "gameStatus": 1,
+      "gameStatusText": "8:30 pm ET",
+      "gameDateTimeUTC": "2027-01-30T01:30:00Z",
+      "homeTeam": {
+       "teamTricode": "HOU"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "01/31/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600709",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2027-01-31T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "BKN"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/02/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600724",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-02-03T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "NOP"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/04/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600743",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-02-05T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "SAS"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/06/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600757",
+      "gameStatus": 1,
+      "gameStatusText": "7:30 pm ET",
+      "gameDateTimeUTC": "2027-02-07T00:30:00Z",
+      "homeTeam": {
+       "teamTricode": "CLE"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/08/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600775",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-02-09T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MIL"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/10/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600791",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-02-11T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MEM"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/12/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600802",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-02-13T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MIA"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/13/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600813",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-02-14T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "SAS"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/15/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600825",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-02-16T01:00:00Z",
+      "homeTeam": {
+       "teamTricode": "OKC"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/17/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600835",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-02-18T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "DAL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/25/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600851",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-02-26T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "CHA"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "02/28/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600875",
+      "gameStatus": 1,
+      "gameStatusText": "4:30 pm ET",
+      "gameDateTimeUTC": "2027-02-28T21:30:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "ATL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/02/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600888",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-03T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "LAL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/04/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600904",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-05T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "IND"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/05/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600912",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-06T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "UTA"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/09/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600938",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-10T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "PHX"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/10/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600946",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-11T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MIA"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/13/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600968",
+      "gameStatus": 1,
+      "gameStatusText": "3:00 pm ET",
+      "gameDateTimeUTC": "2027-03-13T20:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ATL"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/15/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600985",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-03-16T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "CHI"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/16/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022600991",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-03-17T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MIL"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/18/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601008",
+      "gameStatus": 1,
+      "gameStatusText": "7:30 pm ET",
+      "gameDateTimeUTC": "2027-03-18T23:30:00Z",
+      "homeTeam": {
+       "teamTricode": "BOS"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/20/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601022",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-20T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "DEN"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/22/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601036",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-03-22T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "IND"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/24/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601054",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-03-25T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "CHI"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/26/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601069",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-03-27T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MIN"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/28/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601080",
+      "gameStatus": 1,
+      "gameStatusText": "12:30 pm ET",
+      "gameDateTimeUTC": "2027-03-28T16:30:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "NYK"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "03/30/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601099",
+      "gameStatus": 1,
+      "gameStatusText": "8:00 pm ET",
+      "gameDateTimeUTC": "2027-03-31T00:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "NYK"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "04/01/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601114",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-04-01T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "IND"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "04/03/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601130",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-04-03T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "WAS"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "04/05/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601145",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-04-05T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "MIA"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "04/07/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601159",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-04-07T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "BOS"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "04/09/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601176",
+      "gameStatus": 1,
+      "gameStatusText": "7:00 pm ET",
+      "gameDateTimeUTC": "2027-04-09T23:00:00Z",
+      "homeTeam": {
+       "teamTricode": "ORL"
+      },
+      "awayTeam": {
+       "teamTricode": "TOR"
+      }
+     }
+    ]
+   },
+   {
+    "gameDate": "04/11/2027 00:00:00",
+    "games": [
+     {
+      "gameId": "0022601189",
+      "gameStatus": 1,
+      "gameStatusText": "6:00 pm ET",
+      "gameDateTimeUTC": "2027-04-11T22:00:00Z",
+      "homeTeam": {
+       "teamTricode": "MIA"
+      },
+      "awayTeam": {
+       "teamTricode": "ORL"
+      }
+     }
+    ]
+   }
+  ]
+ }
+}
