@@ -2,8 +2,8 @@
 
 Endpoint, checked against ScrapeCreators' docs and a recorded response
 (``tests/fixtures/scrapecreators/``): ``GET /v1/reddit/subreddit?subreddit=<name>&sort=new
-&trim=true``, one credit per call, the key in the ``x-api-key`` header. X is not read:
-ScrapeCreators' X endpoints run hours to days behind (#24).
+&trim=true``, one credit per call, the key in the ``x-api-key`` header. X is not read here:
+ScrapeCreators' X endpoints run hours to days behind (#24), so X comes from ``x_api``.
 
 The key is read from ``key_file`` (a bare key, or a ``SCRAPECREATORS_API_KEY=`` line as in a
 ``.env`` file) and is never logged. Calls are capped per day by the ``scrapecreators``
@@ -13,6 +13,7 @@ gives no posts: this source never raises and never alerts.
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -64,21 +65,23 @@ class Social:
         *,
         timeout_s: float = 20,
         transport: Transport | None = None,
+        today: Callable[[], date] = lambda: datetime.now(UTC).date(),
     ) -> None:
         self._settings = settings
         self._store = store
         self._timeout_s = timeout_s
         self._transport = transport
+        self._today = today  # the day the credit cap counts against
 
-    def latest(self, since: datetime, today: date) -> tuple[SocialPost, ...]:
-        """Posts in the configured subreddits at or after ``since``, newest first.
-        ``today`` is the day the credit cap counts against."""
+    def latest(self, since: datetime) -> tuple[SocialPost, ...]:
+        """Posts in the configured subreddits at or after ``since``, newest first."""
         if not self._settings.subreddits:
             return ()
         key = read_key(self._settings.key_file)
         if key is None:
             log.warning("scrapecreators: no API key in the configured key file")
             return ()
+        today = self._today()
         posts: list[SocialPost] = []
         try:
             for name in self._settings.subreddits:
@@ -145,7 +148,8 @@ def parse_reddit(data: Any) -> list[SocialPost]:
             body = str(raw.get("selftext") or "").strip()
             out.append(
                 SocialPost(
-                    subreddit=sub,
+                    source="reddit",
+                    author=f"r/{sub}",
                     post_id=post_id,
                     text=f"{raw['title']}\n\n{body}".strip(),
                     url=f"https://www.reddit.com/r/{sub}/comments/{post_id}/",

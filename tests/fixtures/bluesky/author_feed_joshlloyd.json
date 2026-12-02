@@ -1,0 +1,324 @@
+{
+ "feed": [
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3p5hqxa642u",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-02T16:08:43.879Z",
+     "text": "Isaiah Joe hit 3.5 threes per game over the last two weeks. The question for Wednesday is whether he gets the minutes to keep taking those shots. If Cade Cunningham and Kevin Huerter both play, I’d pass on Joe as a 12-team stream.\n\nPhoto credit: Rick Osentoski - Imagn Images"
+    },
+    "indexedAt": "2026-12-02T16:08:45.349Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3o6go7njd2g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-02T06:53:21.504Z",
+     "text": "Tuesday Recp Show up soon\n\nyoutu.be/3rNL3CGw7Ek \nlocked-on-fantasy-basketball-daily-nba-fantasy-basketball.simplecast.com/episodes/sco..."
+    },
+    "indexedAt": "2026-12-02T06:53:22.740Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3o5yo6hge22",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-02T06:45:31.862Z",
+     "text": "Top Fantasy Basketball Performers From Tuesday"
+    },
+    "indexedAt": "2026-12-02T06:45:32.842Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3ng2hj6zz2i",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T23:37:02.024Z",
+     "text": "Wednesday Preview\nyoutu.be/gWh0GjHuDlk \nlocked-on-fantasy-basketball-daily-nba-fantasy-basketball.simplecast.com/episodes/ano..."
+    },
+    "indexedAt": "2026-12-01T23:37:03.157Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3neblzlru22",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T23:05:14.150Z",
+     "text": "Tyler Herro ranked 13th in categories over the last two weeks. I’d ask for a top-40 player, and I’d happily take a reliable top-50 return. He shot 47% from three on attempts that put his expected mark at 33.5%. That’s the part I don’t want to pay for. Full episode on Locked On Fantasy Basketball."
+    },
+    "indexedAt": "2026-12-01T23:05:15.548Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3ndibkhzx2g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T22:51:04.466Z",
+     "text": "Denver Nuggets Fantasy Basketball Value over the last 30 days #fantasybasketball #nba"
+    },
+    "indexedAt": "2026-12-01T22:51:21.452Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3n7aezn7t27",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T21:35:04.542Z",
+     "text": "Fantasy Sell High Trades\n\nyoutu.be/RUZXgoBBWzE \nlocked-on-fantasy-basketball-daily-nba-fantasy-basketball.simplecast.com/episodes/you..."
+    },
+    "indexedAt": "2026-12-01T21:35:05.748Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3mzpcva6j2g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T19:56:03.329Z",
+     "text": "Some Monday Player Cards"
+    },
+    "indexedAt": "2026-12-01T19:56:04.742Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3my42l4lh2g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T19:27:23.335Z",
+     "text": "Advanced Stats From Monday"
+    },
+    "indexedAt": "2026-12-01T19:27:24.249Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3my2lueub2m",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T19:26:34.347Z",
+     "text": "Fantasy Basketball Transaction Trends"
+    },
+    "indexedAt": "2026-12-01T19:26:35.341Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3mjomgq5c2g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T15:09:19.750Z",
+     "text": "Ja’Kobe Walter is my ESPN points stream for Tuesday with RJ Barrett and Kawhi Leonard out. In Yahoo points I’d go with Buddy Hield. The scoring system changes the pick."
+    },
+    "indexedAt": "2026-12-01T15:09:20.842Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3mi4povst2i",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T14:41:25.440Z",
+     "text": "Can Isaiah Joe Keep It Up? #fantasybasketball"
+    },
+    "indexedAt": "2026-12-01T14:41:27.344Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3m63wn5pu2t",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T11:42:01.912Z",
+     "text": "Top 10 fantasy basketball producers over the last two weeks"
+    },
+    "indexedAt": "2026-12-01T11:42:02.946Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3m2oedqf42g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T10:40:45.130Z",
+     "text": "The most Australian looking non Australian in the NBA. Baylor Scheierman a close second"
+    },
+    "indexedAt": "2026-12-01T10:40:46.341Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3lzw72ydq2h",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T10:27:14.280Z",
+     "text": "Ousmane Dieng has one way to make this stick. With Myles Turner out, watch who gets the backup-center minutes for the Milwaukee Bucks. I’m happy to take a flyer with my last spot while we find out. Full Monday recap on Locked On Fantasy Basketball.\n\nPhotos: Michael McLoone - Imagn Images"
+    },
+    "indexedAt": "2026-12-01T10:27:15.345Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3ll2cl5st22",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T06:01:06.083Z",
+     "text": "Monday Fantasy Basketball Recap\nyoutu.be/RBzHzmx-Z8I \nlocked-on-fantasy-basketball-daily-nba-fantasy-basketball.simplecast.com/episodes/ous..."
+    },
+    "indexedAt": "2026-12-01T06:01:07.546Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3lkgawc2l2g",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T05:49:53.413Z",
+     "text": "Best performanaces from Monday in the NBA"
+    },
+    "indexedAt": "2026-12-01T05:49:54.443Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3ladhzzqq2x",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T02:49:22.629Z",
+     "text": "Brandon Ingram buy low #fantasybasketball"
+    },
+    "indexedAt": "2026-12-01T02:49:24.349Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3l5uilc7t2n",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T02:05:12.399Z",
+     "text": "Could a player around 100th get you Derrick White? I’d try it. In a category league, two players around 110th is another offer I’d consider. I project him around 70–85 for the rest of the season. If the price is already there, I’d keep my players."
+    },
+    "indexedAt": "2026-12-01T02:05:13.646Z"
+   }
+  },
+  {
+   "post": {
+    "uri": "at://did:plc:v6dbf7zrv2iauhimhtyzkbtc/app.bsky.feed.post/3n3kxuup3cv2n",
+    "author": {
+     "did": "did:plc:v6dbf7zrv2iauhimhtyzkbtc",
+     "handle": "joshlloyd.bsky.social",
+     "displayName": "Josh Lloyd"
+    },
+    "record": {
+     "$type": "app.bsky.feed.post",
+     "createdAt": "2026-12-01T00:18:02.655Z",
+     "text": "Tuesday Preview\n\nyoutu.be/XGmbGXfymLs \nlocked-on-fantasy-basketball-daily-nba-fantasy-basketball.simplecast.com/episodes/key..."
+    },
+    "indexedAt": "2026-12-01T00:18:03.747Z"
+   }
+  }
+ ]
+}

@@ -70,12 +70,14 @@ def key_file(tmp_path):
 
 def social(store, key_file, transport, **settings) -> Social:
     cfg = {"subreddits": ("fantasybball",), "key_file": key_file}
-    return Social(SocialSettings(**(cfg | settings)), store, transport=transport)
+    return Social(
+        SocialSettings(**(cfg | settings)), store, transport=transport, today=lambda: TODAY
+    )
 
 
 def test_latest_reads_new_posts_newest_first(store, key_file):
     t = Transport(REDDIT)
-    posts = social(store, key_file, t).latest(SINCE, TODAY)
+    posts = social(store, key_file, t).latest(SINCE)
     assert t.queries() == [
         ("/v1/reddit/subreddit", {"subreddit": "fantasybball", "sort": "new", "trim": "true"}),
     ]
@@ -91,13 +93,13 @@ def test_latest_reads_new_posts_newest_first(store, key_file):
 
 def test_posts_older_than_since_are_dropped(store, key_file):
     late = datetime(2026, 12, 2, 15, 0, tzinfo=UTC)
-    posts = social(store, key_file, Transport(REDDIT)).latest(late, TODAY)
+    posts = social(store, key_file, Transport(REDDIT)).latest(late)
     assert 0 < len(posts) < 24 and all(p.posted_at >= late for p in posts)
 
 
 def test_each_subreddit_is_read_and_fails_alone(store, key_file):
     t = Transport(http_error(429), REDDIT)
-    posts = social(store, key_file, t, subreddits=("nba", "fantasybball")).latest(SINCE, TODAY)
+    posts = social(store, key_file, t, subreddits=("nba", "fantasybball")).latest(SINCE)
     assert [q["subreddit"] for _, q in t.queries()] == ["nba", "fantasybball"]
     assert len(posts) == 24
     assert store.count(COUNTER, TODAY) == 1
@@ -107,7 +109,7 @@ def test_reddit_post_text_is_title_then_body():
     posts = parse_reddit(json.loads(REDDIT))
     assert len(posts) == 24
     first = posts[0]
-    assert first.subreddit == "fantasybball"
+    assert (first.source, first.author) == ("reddit", "r/fantasybball")
     assert first.text.startswith("Fantasy baseball trade\n\n")
     assert first.url == "https://www.reddit.com/r/fantasybball/comments/1yb2a10/"
     assert first.posted_at == datetime.fromtimestamp(1796227052, UTC)
@@ -140,7 +142,7 @@ def test_a_missing_key_reads_nothing(store, tmp_path, content, caplog):
         path.write_text(content)
     t = Transport()
     with caplog.at_level(logging.WARNING):
-        assert social(store, path, t).latest(SINCE, TODAY) == ()
+        assert social(store, path, t).latest(SINCE) == ()
     assert t.requests == []
     assert store.count(COUNTER, TODAY) == 0
     assert len(caplog.records) == 1 and "no API key" in caplog.text
@@ -148,7 +150,7 @@ def test_a_missing_key_reads_nothing(store, tmp_path, content, caplog):
 
 def test_no_key_file_configured_reads_nothing(store):
     t = Transport()
-    assert social(store, None, t).latest(SINCE, TODAY) == ()
+    assert social(store, None, t).latest(SINCE) == ()
     assert t.requests == []
 
 
@@ -172,7 +174,7 @@ def test_a_failing_call_gives_no_posts_logs_once_and_leaves_the_counter(
 ):
     t = Transport(failure)
     with caplog.at_level(logging.WARNING):
-        posts = social(store, key_file, t).latest(SINCE, TODAY)
+        posts = social(store, key_file, t).latest(SINCE)
     assert posts == ()
     assert len(t.requests) == 1  # no retry: each call costs a credit
     assert store.count(COUNTER, TODAY) == 0
@@ -186,7 +188,7 @@ def test_the_daily_cap_stops_calls_and_logs_once(store, key_file, caplog):
         store.bump(COUNTER, TODAY)
     t = Transport()
     with caplog.at_level(logging.WARNING):
-        assert social(store, key_file, t, daily_calls=2).latest(SINCE, TODAY) == ()
+        assert social(store, key_file, t, daily_calls=2).latest(SINCE) == ()
     assert t.requests == []
     assert len(caplog.records) == 1 and "daily cap of 2 calls" in caplog.text
     assert store.count(COUNTER, date(2026, 12, 3)) == 0
@@ -195,7 +197,7 @@ def test_the_daily_cap_stops_calls_and_logs_once(store, key_file, caplog):
 def test_the_cap_is_checked_before_each_call(store, key_file):
     t = Transport(REDDIT)
     subs = ("fantasybball", "nba")
-    posts = social(store, key_file, t, subreddits=subs, daily_calls=1).latest(SINCE, TODAY)
+    posts = social(store, key_file, t, subreddits=subs, daily_calls=1).latest(SINCE)
     assert len(t.requests) == 1 and len(posts) == 24
     assert store.count(COUNTER, TODAY) == 1
 
@@ -203,14 +205,14 @@ def test_the_cap_is_checked_before_each_call(store, key_file):
 @pytest.mark.parametrize("name", ["fantasy bball", "x?y=1", "../v1/admin", "a"])
 def test_a_bad_subreddit_never_reaches_the_network(store, key_file, name):
     t = Transport()
-    assert social(store, key_file, t, subreddits=(name,)).latest(SINCE, TODAY) == ()
+    assert social(store, key_file, t, subreddits=(name,)).latest(SINCE) == ()
     assert t.requests == []
 
 
 def test_nothing_configured_reads_no_key_and_calls_nothing(store, tmp_path, caplog):
     t = Transport()
     caplog.set_level(logging.WARNING)
-    assert social(store, tmp_path / "absent", t, subreddits=()).latest(SINCE, TODAY) == ()
+    assert social(store, tmp_path / "absent", t, subreddits=()).latest(SINCE) == ()
     assert t.requests == []
     assert caplog.records == []  # no key was looked for
 
