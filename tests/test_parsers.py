@@ -10,6 +10,8 @@ from lineups_agent.yahoo.parsers import (
     ParseError,
     is_broken_team_page,
     lineup_of,
+    parse_add_form,
+    parse_free_agents,
     parse_games_played,
     parse_league_list,
     parse_settings,
@@ -487,3 +489,150 @@ def test_broken_team_page_detection():
     assert not is_broken_team_page(live("h2h", "team_51006_season.html"))
     no_form = live("roto", "team_1801.html").replace('id="roster-edit-form"', 'id="something-else"')
     assert is_broken_team_page(no_form)
+
+
+# --- available players and the add/drop page (roto, 2026-12-02) -----------------
+
+ADDS = LIVE / "roto/adds"
+DEC_2 = date(2026, 12, 2)
+
+
+def agents(name: str = "players_2902.html"):
+    return {a.yahoo_id: a for a in parse_free_agents((ADDS / name).read_text(), DEC_2)}
+
+
+def test_free_agents_research_view_reads_availability_status_news_and_rostered():
+    found = agents()
+    assert len(found) == 25
+    assert sum(a.availability == "FA" for a in found.values()) == 14
+    fa = found["6702"]  # Jalen Williams, out, a free agent
+    assert (fa.name, fa.nba_team, fa.positions, fa.status) == (
+        "Jalen Williams",
+        "OKC",
+        ("SF", "PF"),
+        "O",
+    )
+    assert (fa.availability, fa.waiver_date, fa.news) == ("FA", None, False)
+    assert (fa.percent_rostered, fa.percent_rostered_change) == (41, -1)
+    w = found["6412"]  # Precious Achiuwa, on waivers, +10% rostered
+    assert (w.availability, w.waiver_date, w.status) == ("W", date(2026, 12, 4), None)
+    assert (w.percent_rostered, w.percent_rostered_change) == (22, 10)
+    assert found["10447"].percent_rostered_change == 0  # Yahoo's "(–)"
+    assert found["6030"].status == "Q" and found["6030"].news
+    assert all(a.rank_season is None and a.rank_l14 is None for a in found.values())
+
+
+def test_free_agents_ranks_view_reads_average_season_and_l14_ranks():
+    klintman = agents("players_ranks_1801.html")["10331"]
+    assert (klintman.status, klintman.rank_season, klintman.rank_l14) == ("NA", 506, 456)
+    assert klintman.percent_rostered is None
+
+
+def test_free_agents_current_rank_and_rostered_without_change():
+    html = (ADDS / "players_2902.html").read_text().replace(">Rating<", ">Current<", 1)
+    html = html.replace('41% (<span class="F-negative">-1</span>)', "41%", 1)
+    fa = parse_free_agents(html, DEC_2)[2]
+    assert (fa.percent_rostered, fa.percent_rostered_change) == (41, None)
+    assert fa.rank_season is None  # the Rating cell holds stars, not a number
+
+
+def test_waiver_date_is_placed_in_the_nearest_year():
+    html = (ADDS / "players_2902.html").read_text().replace("W (Dec 5)", "W (Jan 2)", 1)
+    assert parse_free_agents(html, DEC_2)[0].waiver_date == date(2027, 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (">Roster Status<", ">Status<"),  # a header renamed
+        (">Players<", ">Player<"),
+        ('id="players-table"', 'id="other"'),  # the table moved
+        ("<div>41% (", "<div>41 ("),  # a cell in an unknown format
+        (">FA<", ">Free Agent<"),
+        ("W (Dec 5)", "W (Dek 5)"),
+        ("W (Dec 5)", "W (Feb 30)"),
+        ("OKC - SF,PF", "OKC SF,PF"),
+        ('data-ys-playerid="6702"', 'data-ys-playerid=""'),
+    ],
+)
+def test_free_agents_changed_layout_raises(old, new):
+    html = (ADDS / "players_2902.html").read_text()
+    assert old in html
+    with pytest.raises(ParseError):
+        parse_free_agents(html.replace(old, new), DEC_2)
+
+
+def test_free_agents_without_rows_or_with_a_short_row_raises():
+    html = (ADDS / "players_2902.html").read_text()
+    body = html[html.index("<tbody>", html.index('id="players-table"')) :]
+    empty = html.replace(body[: body.index("</tbody>")], "<tbody>", 1)
+    with pytest.raises(ParseError, match="no player rows"):
+        parse_free_agents(empty, DEC_2)
+    short = html.replace('<td class="Bdrend"><div></div></td>', "", 1)
+    with pytest.raises(ParseError, match="cells"):
+        parse_free_agents(short, DEC_2)
+
+
+def add_form_html() -> str:
+    return (ADDS / "addplayer_2902.html").read_text()
+
+
+def test_add_form_reads_action_fields_and_drop_options():
+    form = parse_add_form(add_form_html())
+    assert (form.action, form.method) == ("/nba/2902/5/addplayer", "post")
+    assert form.hidden == (
+        ("stage", "2"),
+        ("crumb", "X"),
+        ("stat1", "P"),
+        ("stat2", "P"),
+        ("apid", "6702"),
+    )
+    assert (form.add_id, form.add_name, form.drop_field) == ("6702", "Jalen Williams", "dpid")
+    assert len(form.drop_options) == 13
+    assert all(d.droppable for d in form.drop_options)
+    lillard = next(d for d in form.drop_options if d.yahoo_id == "5012")
+    assert (lillard.name, lillard.nba_team, lillard.positions, lillard.status) == (
+        "Damian Lillard",
+        "POR",
+        ("PG",),
+        "O",
+    )
+
+
+def test_add_form_drop_row_without_an_enabled_checkbox_is_not_droppable():
+    box = '<input type="checkbox" name="dpid" value="5012" id="checkbox-5012">'
+    html = add_form_html()
+    assert box in html
+    disabled = parse_add_form(html.replace(box, box[:-1] + " disabled>"))
+    missing = parse_add_form(html.replace(box, ""))
+    for form in (disabled, missing):
+        assert [d.yahoo_id for d in form.drop_options if not d.droppable] == ["5012"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('id="add-drop-players-form"', 'id="other-form"'),
+        ('action="/nba/2902/5/addplayer"', 'action="/nba/2902/5/addplayer/x"'),
+        ('method="post"', 'method="get"'),
+        ('name="apid" value="6702"', 'name="apid" value="6702x"'),
+        ('name="apid" value="6702"', 'name="other" value="6702"'),
+        ('name="apid" value="6702"', 'name="apid" value="5012"'),  # not the player shown
+        ('id="statTable-add"', 'id="other-table"'),
+        ('statTable-drop"', 'other-drop"'),
+        ('name="dpid" value="5012"', 'name="drop" value="5012"'),
+        ('name="dpid" value="5012"', 'name="dpid" value="4244"'),
+    ],
+)
+def test_add_form_changed_layout_raises(old, new):
+    html = add_form_html()
+    assert old in html
+    with pytest.raises(ParseError):
+        parse_add_form(html.replace(old, new, 1))
+
+
+def test_free_agent_and_add_page_urls():
+    assert urls.free_agents("2902") == (
+        f"{urls.BASE}/nba/2902/players?status=A&pos=P&stat1=R_O&sort=R_PO&sdir=1"
+    )
+    assert urls.add_player("2902", "6702") == f"{urls.BASE}/nba/2902/addplayer?apid=6702"

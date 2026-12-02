@@ -23,3 +23,15 @@ def team(league: str, team_id: str, date: date | None = None) -> str:
         params.append(("date", date.isoformat()))
     params.append(("stat1", RANKS_STAT))
     return f"{BASE}/nba/{league}/{team_id}?{urlencode(params)}"
+
+
+def free_agents(league: str) -> str:
+    """Available players (FA and W), Research view, most rostered first: it shows
+    availability, status, the news icon and % rostered with its change."""
+    params = [("status", "A"), ("pos", "P"), ("stat1", "R_O"), ("sort", "R_PO"), ("sdir", "1")]
+    return f"{BASE}/nba/{league}/players?{urlencode(params)}"
+
+
+def add_player(league: str, yahoo_id: str) -> str:
+    """The add/drop confirmation page: the one shape ``[add_page_get]`` lets out."""
+    return f"{BASE}/nba/{league}/addplayer?{urlencode([('apid', yahoo_id)])}"

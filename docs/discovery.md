@@ -305,3 +305,79 @@ the current lineup unchanged (13 player rows plus 1 IL row).
   an alert.
 - The guard blocked only Yahoo's own tracking and telemetry POSTs (signal-service,
   geo.yahoo.com, udc, mail batch, nexus-gateway) during the run.
+
+## Available players and the add/drop page (roto, for overnight adds)
+
+Captured 2026-12-02 between 16:40 and 17:00 Europe/Warsaw on the `roto` profile, GETs only,
+through `BrowserSession` with the guard on. Nothing was submitted. The fixtures are in
+`tests/fixtures/yahoo/roto/adds/`.
+
+### Available players: `GET /nba/{L}/players?status=A&pos=P&stat1=..&sort=..&sdir=1`
+
+`status=A` lists free agents and waiver players together (`FA` only, `W` only, `T` taken
+and others are in `select[name=status]`). The table is `#players-table table`, 25 rows a
+page, with two header rows. The `stat1` view decides the columns:
+
+| View | `stat1` | Columns after `Players`, `Opp`, `Roster Status` |
+|---|---|---|
+| Stats (default) | `S_AS_2026` etc. | `GP*`, Rankings `Pre-Season` / `Current`, `% Ros`, `% Ros 💎`, `Pos Rank`, stats |
+| Research | `R_O` | `Rating`, `% Ros`, `% Ros 💎`, `% Start`, `% Start 💎`, `Adds`, `Drops`, `Trades`, `Total`, `Avg Pick`, `Depth Chart` |
+| Ranks | `K_K` | `Pre-Season`, then `Season`, `Last 30/14/7 Days` under `Actual Rankings` and again under `Rankings (Average Stats)` |
+
+`urls.free_agents` asks for the Research view, most rostered first
+(`stat1=R_O&sort=R_PO&sdir=1`): it is the only view with the change in % rostered.
+Fixtures: `players_2902.html` (that view: 14 `FA`, 11 `W`) and `players_ranks_1801.html`
+(`stat1=K_K&sort=AR&sdir=1`, all `W`). Sort keys are in the header links: `R_PO` % rostered,
+`BI_A` adds, `AR_AL14` last-14 average rank, `AR` current rank, `OR` pre-season rank.
+
+- **Headers** carry a private-use icon glyph on the sorted column (`% Ros`), so match
+  the header text without it. `% Ros` and `% Ros 💎` both start with `% Ros`.
+- **`Roster Status`:** `FA`, or `W (Dec 3)` for a waiver player (no year).
+- **`% Ros` (Research):** `41% (<span class="F-negative">-1</span>)`, `6% (+1)`, and
+  `18% (–)` (an en dash) for no change. The Stats view shows `2%` with no change.
+- **Player cell:** as on the team page: `a.name[data-ys-playerid]`,
+  `span.D-b > span.Fz-xxs` `OKC - SF,PF`, `span.ysf-player-status` (`O`, `Q`, `NA`, ...).
+  The news icon is `.ysf-player-icon-notes` with class `playernote-new` ("New Player
+  Note"), `playernote-recent` ("Player Note") or `playernote-old` ("No new player Notes").
+- **Links in each row:** `Add Player` is `/nba/{L}/addplayer?apid={player id}`, with no
+  crumb, no team and nothing else, for `FA` and `W` players alike (its `data-yga` says
+  `add` for an FA and `claim` / `waiver` for a W). `Add to Watch List` is
+  `/nba/{L}/addplayerwatch?mid={T}&apid={id}&crumb=…&done=…`: a GET that changes state,
+  which stays denied (`addplayer`, `crumb=`).
+
+### Add/drop page: `GET /nba/{L}/addplayer?apid={player id}`
+
+Loaded once, for a free agent (status `O`) in a league whose roster had no open spot
+(`data-unused-roster-spots="0"`), so an add without a drop was impossible. The team page
+read just before and just after listed the same 13 players. The load did not redirect,
+and the guard blocked only foreign hosts (ads, `sp.yimg.com`, telemetry), none of them
+alarming. `[add_page_get]` in `guard_rules.toml` allows exactly this shape, on the `roto`
+account, in a league where the session has its own team. Fixture: `addplayer_2902.html`.
+
+The page is titled "Add Free Agent": `#statTable-add` shows the player to add, and
+`table.statTable-drop` (`#statTable-drop-1`) lists every roster player with a `dpid`
+checkbox and a `button.add-drop-trigger-btn` (`type=button`,
+`data-check-box-value={id}`) that the page's script uses to tick it. No row was locked or
+disabled at that hour (before any game), so how Yahoo marks a player it won't let go is
+not seen yet: `parse_add_form` reads a row without an enabled checkbox as not droppable.
+
+**The add form's POST shape** (values redacted where they are tokens):
+
+- `form#add-drop-players-form`, `method=post`, `action=/nba/{L}/{T}/addplayer`: the own
+  team's id is in the action, not in the GET link.
+- Fields in page order: `stage` (`2`), `crumb` (the session token), `stat1` (`P`),
+  `stat2` (`P`), `apid` (the player to add), then `dpid` (one checkbox per roster
+  player, value = that player's id; the drop is the ticked one).
+- The only submit control is inside `<noscript>`: `input[type=submit]`,
+  `name=submit_drop_player`, value `Add this player and drop another player`, in
+  `span#add-drop-submit-container.Hidden-submit`. `scripts/sanitize_fixture.py` strips
+  `noscript`, so the fixture doesn't have it. With scripts on, the page's own script makes
+  the submit.
+
+Still open for the write path:
+
+- whether the save is a form navigation POST of these fields (the only POST the guard can
+  allow) or a script request, and whether `stage=2` saves or leads to a confirmation step;
+- the page for an add with an open roster spot (no drop), and for a `W` player (a claim,
+  never fetched: the agent never claims);
+- how a locked or undroppable player shows in the drop list.

@@ -1,6 +1,9 @@
+from importlib import resources
+
 import pytest
 
 from lineups_agent.browser.guard import GuardRules, RequestInfo, decide, is_alarming
+from lineups_agent.yahoo import urls
 
 R = GuardRules.load()
 OWN = frozenset({("51006", "9")})
@@ -366,3 +369,120 @@ def test_two_balanced_swaps_allowed():
 )
 def test_unbalanced_il_swaps_denied(body, il_players):
     assert not decide(post(SWAP, D + body), R, OWN, il_players=il_players).allowed
+
+
+# --- the add/drop confirmation page: one exact GET, own roto leagues only -------
+
+ADD_PAGE = BASE + "/nba/51006/addplayer?apid=6632"
+
+
+def test_add_page_get_allowed_for_an_own_roto_league():
+    v = decide(get(ADD_PAGE), R, OWN, account="roto")
+    assert v.allowed, v.reason
+
+
+@pytest.mark.parametrize("account", ["h2h", None, "", "ROTO"])
+def test_add_page_get_denied_for_any_other_account(account):
+    assert not decide(get(ADD_PAGE), R, OWN, account=account).allowed
+
+
+def test_add_page_get_denied_without_an_account():
+    assert not decide(get(ADD_PAGE), R, OWN).allowed
+
+
+def test_add_page_get_denied_in_a_league_without_an_own_team():
+    other = BASE + "/nba/51007/addplayer?apid=6632"
+    assert not decide(get(other), R, OWN, account="roto").allowed
+    assert not decide(get(ADD_PAGE), R, frozenset(), account="roto").allowed
+
+
+def test_add_page_denied_as_post_head_or_a_script_request():
+    form = post("/nba/51006/addplayer", "apid=6632&crumb=X")
+    with_query = RequestInfo("POST", ADD_PAGE, "document", True, "crumb=X", FORM)
+    head = RequestInfo("HEAD", ADD_PAGE, "document", True)
+    xhr = RequestInfo("GET", ADD_PAGE, "xhr", False)
+    for req in (form, with_query, head, xhr):
+        assert not decide(req, R, OWN, account="roto").allowed
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # anything but apid=<id>: a crumb, a drop, a claim, a second parameter
+        BASE + "/nba/51006/addplayer?apid=6632&crumb=X",
+        BASE + "/nba/51006/addplayer?crumb=X&apid=6632",
+        BASE + "/nba/51006/addplayer?apid=6632&dpid=5765",
+        BASE + "/nba/51006/addplayer?apid=6632&waiver=1",
+        BASE + "/nba/51006/addplayer?apid=6632&",
+        BASE + "/nba/51006/addplayer?apid=6632;crumb=X",
+        BASE + "/nba/51006/addplayer?apid=6632#crumb=X",
+        BASE + "/nba/51006/addplayer?apid=06632",
+        BASE + "/nba/51006/addplayer?apid=",
+        BASE + "/nba/51006/addplayer?apid=6632x",
+        BASE + "/nba/51006/addplayer?APID=6632",
+        BASE + "/nba/51006/addplayer?apid=%36632",
+        BASE + "/nba/51006/addplayer",
+        # any other path: case, encoding, a team or a suffix, the watch list
+        BASE + "/nba/51006/AddPlayer?apid=6632",
+        BASE + "/NBA/51006/addplayer?apid=6632",
+        BASE + "/nba/51006/%61ddplayer?apid=6632",
+        BASE + "/nba/51006/addplayer/?apid=6632",
+        BASE + "/nba/51006/9/addplayer?apid=6632",
+        BASE + "/nba/51006/addplayer/submit?apid=6632",
+        BASE + "/nba/51006/addplayerwatch?mid=9&apid=6632&crumb=X",
+        BASE + "/nba/051006/addplayer?apid=6632",
+        # another host, scheme or port
+        "https://s.yimg.com/nba/51006/addplayer?apid=6632",
+        "http://basketball.fantasysports.yahoo.com/nba/51006/addplayer?apid=6632",
+        "https://basketball.fantasysports.yahoo.com:8443/nba/51006/addplayer?apid=6632",
+    ],
+)
+def test_add_page_other_shapes_denied(url):
+    assert not decide(get(url), R, OWN, account="roto").allowed
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/nba/51006/9/dropplayer",
+        "/nba/51006/dropplayer?dpid=5765",
+        "/nba/51006/9/editwaiverclaim",
+        "/nba/51006/claimplayer?apid=6632",
+        "/nba/51006/players?waiver=1",
+        "/nba/51006/9/proposetrade",
+        "/nba/51006/9/pendingtransactions",
+        "/nba/51006/9/canceltransaction",
+        "/nba/51006/9/editroster",
+        "/nba/51006/startactiveplayers",
+        "/nba/51006/9?crumb=abc",
+    ],
+)
+def test_action_pages_stay_denied_for_the_roto_account(path):
+    assert not decide(get(BASE + path), R, OWN, account="roto").allowed
+
+
+def test_denied_add_pages_are_alarming():
+    for req, account in (
+        (get(ADD_PAGE), "h2h"),
+        (get(ADD_PAGE + "&crumb=X"), "roto"),
+        (post("/nba/51006/addplayer", "apid=6632&crumb=X"), "roto"),
+    ):
+        assert not decide(req, R, OWN, account=account).allowed
+        assert is_alarming(req, R, top_frame=True)
+
+
+def test_rules_without_the_add_page_section_do_not_load(tmp_path):
+    text = resources.files("lineups_agent.browser").joinpath("guard_rules.toml").read_text()
+    start = text.index("[add_page_get]")
+    end = text.index("[lineup_post]")
+    path = tmp_path / "rules.toml"
+    path.write_text(text[:start] + text[end:], encoding="utf-8")
+    with pytest.raises(KeyError):
+        GuardRules.load(path)
+
+
+def test_the_url_builders_make_pages_the_guard_lets_out():
+    add_page = urls.add_player("51006", "6632")
+    assert decide(get(add_page), R, OWN, account="roto").allowed
+    for account in ("roto", "h2h"):
+        assert decide(get(urls.free_agents("51006")), R, OWN, account=account).allowed

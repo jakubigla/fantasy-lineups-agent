@@ -12,7 +12,10 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from lineups_agent.models import (
     Account,
+    AddForm,
+    DropOption,
     FormSnapshot,
+    FreeAgent,
     Game,
     LeagueInfo,
     Lineup,
@@ -523,3 +526,185 @@ def _parse_game(
 
 def lineup_of(page: TeamPage) -> Lineup:
     return {row.yahoo_id: row.slot for row in page.rows}
+
+
+# --- available players ------------------------------------------------------
+
+_TEAM_POSITIONS = re.compile(r"([A-Za-z]+) - ([A-Za-z,]+)")
+_WAIVER = re.compile(r"W \(([A-Za-z]{3}) (\d{1,2})\)")
+# "41%", "41% (-1)", "6% (+1)", "18% (–)": Yahoo writes no change as an en dash.
+_ICONS = "".join(chr(c) for c in range(0xE000, 0xF900))  # Unicode private use area
+_PERCENT_ROSTERED = re.compile(r"(\d{1,3})%(?: \((?:([+-]\d+)|(–))\))?")
+
+
+def _player(tr: LexborNode, page: str) -> tuple[str, str, str, tuple[str, ...], str | None]:
+    """(yahoo id, name, NBA team, positions, status) from a player row."""
+    link = _need(tr.css_first("a.name"), page, "player name link")
+    name = _norm(link.text())
+    yahoo_id = link.attributes.get("data-ys-playerid") or ""
+    if not name or not yahoo_id.isdigit():
+        raise ParseError(page, "player link without name or data-ys-playerid")
+    label = _need(tr.css_first("span.D-b > span.Fz-xxs"), page, f"{name}: team - positions")
+    match = _TEAM_POSITIONS.fullmatch(_norm(label.text()))
+    if match is None:
+        raise ParseError(page, f"{name}: bad 'TEAM - POS' {_norm(label.text())!r}")
+    status_node = tr.css_first("span.ysf-player-status")
+    status = _norm(status_node.text()) if status_node else ""
+    positions = tuple(match.group(2).split(","))
+    return yahoo_id, name, match.group(1).upper(), positions, status or None
+
+
+def _exact_column(headers: list[str], name: str) -> int | None:
+    """Index of the header ``name``, ignoring a trailing icon glyph (Yahoo marks
+    the sorted column with a private-use character): ``% Ros`` is not ``% Ros 💎``."""
+    for i, header in enumerate(headers):
+        if header.rstrip(_ICONS).rstrip() == name:
+            return i
+    return None
+
+
+def parse_free_agents(html: str, today: date) -> list[FreeAgent]:
+    """Rows of ``/nba/{L}/players?status=A`` (see ``urls.free_agents``), in page order.
+
+    Columns are found by header text. ``Players`` and ``Roster Status`` are
+    required; ``% Ros`` (Research and Stats views), ``Current`` (Stats) and the
+    ``Rankings (Average Stats)`` group (Ranks) are read where the view has them.
+    ``today`` places the yearless waiver date. Anything unexpected raises.
+    """
+    page = "players (available)"
+    table = _need(
+        LexborHTMLParser(html).css_first("#players-table table"), page, "#players-table table"
+    )
+    headers = [_norm(th.text()) for th in table.css("thead tr:last-child th")]
+    player, roster_status, rostered = (
+        _exact_column(headers, h) for h in ("Players", "Roster Status", "% Ros")
+    )
+    if player is None or roster_status is None:
+        raise ParseError(page, f"no Players / Roster Status header in {headers!r}")
+    average = _average_columns(table, headers, page)
+    rank_season, rank_l14 = average if average else (_column(headers, "Current"), None)
+    rows = table.css("tbody tr")
+    if not rows:
+        raise ParseError(page, "no player rows")
+    agents: list[FreeAgent] = []
+    for tr in rows:
+        cells = tr.css("td")
+        if len(cells) != len(headers):
+            raise ParseError(page, f"row has {len(cells)} cells for {len(headers)} headers")
+        yahoo_id, name, team, positions, status = _player(cells[player], page)
+        availability, waiver_date = _availability(_norm(cells[roster_status].text()), today, page)
+        percent, change = _percent_rostered(cells, rostered, page)
+        note = tr.css_first(".ysf-player-icon-notes")
+        news = note is not None and "playernote-new" in (note.attributes.get("class") or "").split()
+        agents.append(
+            FreeAgent(
+                yahoo_id=yahoo_id,
+                name=name,
+                nba_team=team,
+                positions=positions,
+                status=status,
+                availability=availability,
+                waiver_date=waiver_date,
+                news=news,
+                percent_rostered=percent,
+                percent_rostered_change=change,
+                rank_season=_rank(cells, rank_season),
+                rank_l14=_rank(cells, rank_l14),
+            )
+        )
+    return agents
+
+
+def _availability(text: str, today: date, page: str) -> tuple[Literal["FA", "W"], date | None]:
+    if text == "FA":
+        return "FA", None
+    match = _WAIVER.fullmatch(text)
+    month = _MONTHS.get(match.group(1).casefold()) if match else None
+    if match is None or month is None:
+        raise ParseError(page, f"unknown roster status {text!r}")
+    day = int(match.group(2))
+    # The nearest such day to ``today``: a December page may show a January date.
+    candidates = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            candidates.append(date(year, month, day))
+        except ValueError:
+            continue
+    if not candidates:
+        raise ParseError(page, f"bad waiver date {text!r}")
+    return "W", min(candidates, key=lambda d: abs(d - today))
+
+
+def _percent_rostered(
+    cells: list[LexborNode], index: int | None, page: str
+) -> tuple[int | None, int | None]:
+    if index is None:
+        return None, None
+    text = _norm(cells[index].text())
+    match = _PERCENT_ROSTERED.fullmatch(text)
+    if match is None:
+        raise ParseError(page, f"bad % rostered {text!r}")
+    percent, change, unchanged = match.groups()
+    if change is not None:
+        return int(percent), int(change)
+    return int(percent), 0 if unchanged else None
+
+
+# --- add/drop page ----------------------------------------------------------
+
+
+def parse_add_form(html: str) -> AddForm:
+    """The form of the add/drop confirmation page (``urls.add_player``).
+
+    Reads the action, the hidden fields, the player to add and the drop checkboxes
+    (one ``dpid`` per roster player). The page's only submit control is inside
+    ``<noscript>`` (docs/discovery.md), so it is not read. Anything missing raises.
+    """
+    page = "add/drop page"
+    tree = LexborHTMLParser(html)
+    form = _need(tree.css_first("form#add-drop-players-form"), page, "form#add-drop-players-form")
+    action = form.attributes.get("action") or ""
+    method = (form.attributes.get("method") or "").lower()
+    if not re.fullmatch(r"/nba/\d+/\d+/addplayer", action) or method != "post":
+        raise ParseError(page, f"unexpected form {method!r} {action!r}")
+    hidden = tuple(
+        (i.attributes.get("name") or "", i.attributes.get("value") or "")
+        for i in form.css("input[type=hidden]")
+        if i.attributes.get("name")
+    )
+    add_ids = [value for name, value in hidden if name == "apid"]
+    if len(add_ids) != 1 or not add_ids[0].isdigit():
+        raise ParseError(page, "expected one numeric apid field")
+    add_row = _need(form.css_first("#statTable-add tbody tr"), page, "player to add")
+    added_id, add_name, *_ = _player(add_row, page)
+    if added_id != add_ids[0]:
+        raise ParseError(page, f"apid {add_ids[0]} is not the player shown ({added_id})")
+    drop_rows = form.css("table.statTable-drop tbody tr")
+    if not drop_rows:
+        raise ParseError(page, "no drop list")
+    drop_names = {
+        i.attributes.get("name") for tr in drop_rows for i in tr.css("input[type=checkbox]")
+    }
+    if len(drop_names) != 1 or None in drop_names:
+        raise ParseError(page, f"drop checkboxes named {sorted(map(str, drop_names))!r}")
+    drop_field = str(drop_names.pop())
+    return AddForm(
+        action=action,
+        method=method,
+        hidden=hidden,
+        add_id=add_ids[0],
+        add_name=add_name,
+        drop_field=drop_field,
+        drop_options=tuple(_drop_option(tr, page) for tr in drop_rows),
+    )
+
+
+def _drop_option(tr: LexborNode, page: str) -> DropOption:
+    """A drop row. Unconfirmed live: every row seen had an enabled checkbox (no
+    game had started); a row without one, or with a disabled one, can't be dropped."""
+    yahoo_id, name, team, positions, status = _player(tr, page)
+    box = tr.css_first("input[type=checkbox]")
+    if box is not None and box.attributes.get("value") != yahoo_id:
+        raise ParseError(page, f"{name}: drop checkbox is for {box.attributes.get('value')}")
+    droppable = box is not None and "disabled" not in box.attributes
+    return DropOption(yahoo_id, name, team, positions, status, droppable)

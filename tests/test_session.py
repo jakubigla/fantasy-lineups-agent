@@ -152,6 +152,49 @@ def test_in_memory_page_counter_counts_per_account_and_day():
     ]
 
 
+@dataclass
+class _FakeFrame:
+    parent_frame: object = None
+
+
+@dataclass
+class _FakeRequest:
+    url: str
+    method: str = "GET"
+    resource_type: str = "document"
+    post_data: str | None = None
+    headers: dict = field(default_factory=dict)
+    frame: _FakeFrame = field(default_factory=_FakeFrame)
+
+    def is_navigation_request(self) -> bool:
+        return True
+
+
+@dataclass
+class _FakeRoute:
+    calls: list = field(default_factory=list)
+
+    def fallback(self) -> None:
+        self.calls.append("fallback")
+
+    def abort(self, reason: str) -> None:
+        self.calls.append(f"abort:{reason}")
+
+
+@pytest.mark.parametrize(
+    ("account", "sent"), [("roto", ["fallback"]), ("h2h", ["abort:blockedbyclient"])]
+)
+def test_route_lets_the_add_page_out_only_for_the_roto_session(account, sent):
+    """The route hook hands the guard its own account: the add/drop page of an own
+    league leaves from the roto session and is blocked in the h2h one."""
+    blocked = []
+    session = BrowserSession(account, OWN, FAST, lambda *b: blocked.append(b))
+    route = _FakeRoute()
+    session._on_route(route, _FakeRequest(f"{BASE}/nba/51006/addplayer?apid=6632"))
+    assert route.calls == sent
+    assert bool(blocked) is (account == "h2h")
+
+
 # -- login and the CLI ------------------------------------------------------------
 
 

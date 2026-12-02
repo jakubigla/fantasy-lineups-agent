@@ -10,6 +10,10 @@ __all__ = [
     "BENCH",
     "IL_SLOTS",
     "Account",
+    "AddForm",
+    "Availability",
+    "DropOption",
+    "FreeAgent",
     "ChoiceKind",
     "ChoicePoint",
     "Fills",
@@ -28,6 +32,7 @@ __all__ = [
 
 ScoringKind = Literal["h2h", "roto"]
 ChoiceKind = Literal["overflow", "late_swap", "roto_margin"]
+Availability = Literal["FA", "W"]
 
 IL_SLOTS = frozenset({"IL", "IL+"})
 BENCH = "BN"
@@ -143,3 +148,46 @@ class Plan:
     # roto: "pace_unknown", "pace_relaxed", "floor_relaxed", "floor_sat:<id>:<floor>",
     # "pace_behind:<slot>:<played>:<expected>:<limit>"
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FreeAgent:
+    """One row of a league's available-players list (``/nba/{L}/players?status=A``)."""
+
+    yahoo_id: str
+    name: str
+    nba_team: str
+    positions: tuple[str, ...]
+    status: str | None  # "O", "GTD", "INJ", "NA", ...; None when healthy
+    availability: Availability  # "FA": added at once; "W": on waivers, a claim only
+    waiver_date: date | None  # W only: the day he clears waivers
+    news: bool  # Yahoo's "New Player Note" icon
+    percent_rostered: int | None  # None when the view has no "% Ros" column
+    percent_rostered_change: int | None  # Research view only; 0 for Yahoo's "(–)"
+    rank_season: int | None  # per-game season rank (Ranks view, or "Current")
+    rank_l14: int | None  # per-game last-14-days rank (Ranks view only)
+
+
+@dataclass(frozen=True)
+class DropOption:
+    """A player of the add page's drop list."""
+
+    yahoo_id: str
+    name: str
+    nba_team: str
+    positions: tuple[str, ...]
+    status: str | None
+    droppable: bool  # the row has an enabled ``dpid`` checkbox
+
+
+@dataclass(frozen=True)
+class AddForm:
+    """The add/drop confirmation page (``GET /nba/{L}/addplayer?apid={id}``)."""
+
+    action: str  # "/nba/{L}/{T}/addplayer"
+    method: str  # "post"
+    hidden: tuple[tuple[str, str], ...]  # stage, crumb, stat1, stat2, apid, in page order
+    add_id: str  # the "apid" field: the player to add
+    add_name: str
+    drop_field: str  # the checkbox name that carries the drop's id ("dpid")
+    drop_options: tuple[DropOption, ...]

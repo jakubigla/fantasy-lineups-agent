@@ -425,7 +425,9 @@ class BrowserSession:
                 post_data=request.post_data,
                 headers=request.headers,
             )
-            verdict = decide(info, self._rules, self._own_teams, self._il_players)
+            verdict = decide(
+                info, self._rules, self._own_teams, self._il_players, account=self._account
+            )
             allowed, reason = verdict.allowed, verdict.reason
             if not allowed:
                 alarming = is_alarming(info, self._rules, top_frame=top_frame)
@@ -531,6 +533,7 @@ class BrowserSession:
             if hop.method.upper() not in READ_METHODS:
                 raise FetchFailed(self._account, "unsafe redirect")
             as_get = RequestInfo("GET", hop.url, "document", True)
+            # No account: a redirect never lands on the add/drop page.
             if not decide(as_get, self._rules, self._own_teams).allowed:
                 raise FetchFailed(self._account, "unsafe redirect")
 

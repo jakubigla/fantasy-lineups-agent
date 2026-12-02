@@ -2,8 +2,10 @@
 
 ``decide`` is a pure function that says whether one browser request may leave
 the machine. The only state-changing request ever allowed is the lineup save
-POST for the user's own teams. Every rule denies when in doubt: a request is
-allowed only when a rule affirmatively allows it.
+POST for the user's own teams. The one read allowed past the action patterns is
+the add/drop confirmation page (``[add_page_get]``), in its exact shape. Every
+rule denies when in doubt: a request is allowed only when a rule affirmatively
+allows it.
 """
 
 import re
@@ -28,6 +30,8 @@ NO_IL_PLAYERS: Mapping[str, str] = MappingProxyType({})
 # Yahoo's lineup form carries one hidden "0_<slot>=<slot>" per empty active slot.
 EMPTY_SLOT_PLACEHOLDERS = frozenset(f"0_{s}" for s in SLOT_VALUES - {"BN"})
 LINEUP_POST_PATH = re.compile(r"/nba/([0-9]+)/([0-9]+)/editroster", re.ASCII)
+ADD_PAGE_PATH = re.compile(r"/nba/([0-9]+)/addplayer", re.ASCII)
+ADD_PAGE_QUERY = re.compile(r"apid=[1-9][0-9]*", re.ASCII)
 DATE_FORMAT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 DIGITS = re.compile(r"[0-9]+", re.ASCII)
@@ -62,6 +66,8 @@ class GuardRules:
     action_patterns: tuple[str, ...]
     post_host: str
     post_fields: Mapping[str, re.Pattern[str]]
+    add_page_host: str
+    add_page_accounts: frozenset[str]
 
     @classmethod
     def load(cls, path: Path | None = None) -> "GuardRules":
@@ -83,6 +89,7 @@ class GuardRules:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "GuardRules":
         hosts, yahoo, post = data["hosts"], data["yahoo"], data["lineup_post"]
+        add_page = data["add_page_get"]
         patterns = tuple(p.lower() for p in yahoo["action_patterns"])
         if not patterns:
             raise ValueError("yahoo action_patterns must not be empty")
@@ -91,6 +98,8 @@ class GuardRules:
             action_patterns=patterns,
             post_host=post["host"].lower(),
             post_fields={name: re.compile(rx, re.ASCII) for name, rx in post["fields"].items()},
+            add_page_host=add_page["host"].lower(),
+            add_page_accounts=frozenset(add_page["accounts"]),
         )
 
 
@@ -126,9 +135,13 @@ def decide(
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
     il_players: Mapping[str, str] = NO_IL_PLAYERS,
+    *,
+    account: str | None = None,
 ) -> Verdict:
+    """``account`` is the session's Yahoo account (``h2h`` / ``roto``); without it
+    the add/drop page is never allowed."""
     try:
-        return _decide(req, rules, own_teams, il_players)
+        return _decide(req, rules, own_teams, il_players, account)
     except Exception as exc:  # noqa: BLE001 - fail closed: a guard bug must never allow
         return _deny(f"guard error ({type(exc).__name__})")
 
@@ -184,6 +197,7 @@ def _decide(
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
     il_players: Mapping[str, str],
+    account: str | None,
 ) -> Verdict:
     method = req.method.strip().upper()
     try:
@@ -220,6 +234,8 @@ def _decide(
         return _deny("URL percent-encoding does not decode to a stable form")
 
     if method in READ_METHODS:
+        if _is_add_page(req, method, parts, host, rules, own_teams, account):
+            return _allow("add/drop page read for an own team")
         target = decoded_path.lower()
         if decoded_query:
             target += "?" + decoded_query.lower()
@@ -230,6 +246,28 @@ def _decide(
     if method != "POST":
         return _deny(f"method {method or '<empty>'} not allowed")
     return _decide_post(req, parts, decoded_path, host, rules, own_teams, il_players)
+
+
+def _is_add_page(
+    req: RequestInfo,
+    method: str,
+    parts: SplitResult,
+    host: str,
+    rules: GuardRules,
+    own_teams: frozenset[tuple[str, str]],
+    account: str | None,
+) -> bool:
+    """``GET /nba/{league}/addplayer?apid={id}``, exactly: a navigation, raw ASCII
+    with no encoding, no other parameter and no fragment, on an allowed account,
+    in a league where that account has its own team."""
+    if method != "GET" or not req.is_navigation or account not in rules.add_page_accounts:
+        return False
+    if host != rules.add_page_host or parts.fragment:
+        return False
+    path = ADD_PAGE_PATH.fullmatch(parts.path)
+    if path is None or ADD_PAGE_QUERY.fullmatch(parts.query) is None:
+        return False
+    return any(league == path.group(1) for league, _ in own_teams)
 
 
 def _decide_post(
