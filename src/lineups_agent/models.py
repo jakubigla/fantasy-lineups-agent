@@ -10,6 +10,7 @@ __all__ = [
     "BENCH",
     "IL_SLOTS",
     "Account",
+    "AddAnswer",
     "AddForm",
     "Availability",
     "Beneficiaries",
@@ -299,6 +300,20 @@ class AddForm:
 
 
 Confidence = Literal["low", "medium", "high"]
+
+
+@dataclass(frozen=True)
+class AddAnswer:
+    """Claude's add decision for one roto league; rules validate it before anything else."""
+
+    league_id: str
+    add_id: str | None  # None: add nobody
+    drop_id: str | None  # None: no drop, which needs an open roster spot
+    horizon_days: int  # how long the value should last
+    confidence: Confidence
+    reason: str
+
+
 # "learned": from the games the out players missed (all of them together when several are
 # out); "summed": each out player's split added up; "position": no usable split, so backups
 # by position and minutes.

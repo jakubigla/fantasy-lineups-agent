@@ -14,16 +14,23 @@ import pytest
 from helpers import TZ, at, make_page, make_row
 
 from lineups_agent.adviser.claude import (
+    ADD_ANSWER_SCHEMA,
+    ADD_COUNTER,
+    ADD_INSTRUCTIONS,
+    ADD_TOOLS,
     ANSWER_SCHEMA,
+    DISALLOWED_TOOLS,
     INSTRUCTIONS,
     NO_H2H_ADVISOR,
+    AddAdviser,
     AdviceAnswer,
     Adviser,
+    NoAnswer,
 )
 from lineups_agent.adviser.packet import build_packet, packet_hash
 from lineups_agent.config import ClaudeConfig
 from lineups_agent.engine.notes import Note
-from lineups_agent.models import ChoicePoint, KeptChoices, LeagueInfo, Plan
+from lineups_agent.models import AddAnswer, ChoicePoint, KeptChoices, LeagueInfo, Plan
 from lineups_agent.state import StateStore
 
 TODAY = date(2026, 11, 26)
@@ -639,3 +646,177 @@ def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(store, 
     assert marker.exists()
     assert result == [None]
     adviser.terminate_running()  # idle again
+
+
+# --- the lineup call's argv, pinned --------------------------------------------------------
+
+
+def test_the_lineup_call_argv_is_unchanged(store, tmp_path):
+    cfg = ClaudeConfig(model="m", uv=UV, h2h_advisor_dir=H2H_DIR)
+    adviser = Adviser(cfg, store, cwd=tmp_path, executable="/bin/claude")
+    packet = _packet()
+    prompt = INSTRUCTIONS + "\n\n" + json.dumps(packet)
+    schema = json.dumps(ANSWER_SCHEMA, separators=(",", ":"))
+    tail = [
+        "--no-chrome",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--allowedTools",
+        "mcp__h2h-advisor__analyze_week,mcp__h2h-advisor__get_projections,"
+        "mcp__h2h-advisor__get_roster,mcp__h2h-advisor__get_league_settings,"
+        "mcp__h2h-advisor__get_schedule",
+        "--disallowedTools",
+        "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,"
+        "mcp__h2h-advisor__add_note,mcp__h2h-advisor__remove_note",
+    ]
+    head = ["/bin/claude", "-p", prompt, "--output-format", "json", "--json-schema", schema]
+    head += ["--model", "m", "--permission-mode", "dontAsk", "--tools", "", "--setting-sources"]
+    head += ["", "--strict-mcp-config"]
+    mcp = tmp_path / "claude-mcp.json"
+    assert adviser.command(packet, mcp) == [*head, "--mcp-config", str(mcp), *tail]
+    no_mcp_prompt = INSTRUCTIONS + "\n" + NO_H2H_ADVISOR + "\n\n" + json.dumps(packet)
+    assert adviser.command(packet, None) == [*head[:2], no_mcp_prompt, *head[3:], *tail]
+
+
+# --- the add-decision call -----------------------------------------------------------------
+
+ADD_PACKET = {"league_id": "L1", "candidates": [{"id": "w1"}], "droppable": [{"id": "d1"}]}
+
+
+def _add_answer(**changes) -> dict:
+    return {
+        "league": "L1",
+        "add_id": "w1",
+        "drop_id": "d1",
+        "horizon_days": 7,
+        "confidence": "high",
+        "reason": "starts while Turner is out",
+        **changes,
+    }
+
+
+def _add_adviser(store, tmp_path, exe: Path, cap: int = 10) -> AddAdviser:
+    cfg = ClaudeConfig(
+        model="claude-sonnet-5-5", executable="/nonexistent/claude", uv=UV, h2h_advisor_dir=H2H_DIR
+    )
+    return AddAdviser(cfg, store, daily_cap=cap, cwd=tmp_path / "work", executable=str(exe))
+
+
+def _add_fallbacks(store) -> list[dict]:
+    return [e["payload"] for e in store.events(SINCE, ["add_claude_fallback"])]
+
+
+def test_the_add_call_may_search_and_fetch_the_web_and_nothing_else(fake_claude, store, tmp_path):
+    exe = fake_claude(_add_answer())
+    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+
+    assert out == AddAnswer("L1", "w1", "d1", 7, "high", "starts while Turner is out")
+    (call,) = _calls(tmp_path)
+    argv = call["argv"]
+    head, body = _argv_prompt(argv)
+    assert head == ADD_INSTRUCTIONS and body == ADD_PACKET
+
+    def flag(name: str) -> str:
+        return argv[argv.index(name) + 1]
+
+    assert flag("--tools") == "WebSearch,WebFetch"
+    assert flag("--allowedTools") == "WebSearch,WebFetch"
+    assert flag("--disallowedTools") == "Bash,Edit,Write,NotebookEdit,Agent"
+    assert flag("--permission-mode") == "dontAsk"
+    assert flag("--setting-sources") == ""
+    assert json.loads(flag("--json-schema")) == ADD_ANSWER_SCHEMA
+    assert flag("--model") == "claude-sonnet-5-5"
+    # No MCP server at all: no h2h-advisor, no connectors.
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+    assert not (tmp_path / "work" / "claude-mcp.json").exists()
+    for bare_flag in ("--no-chrome", "--disable-slash-commands", "--no-session-persistence"):
+        assert bare_flag in argv
+    assert call["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+    assert call["pgid"] == call["pid"]
+    assert ADD_TOOLS == ("WebSearch", "WebFetch")
+    assert set(ADD_TOOLS) <= set(DISALLOWED_TOOLS)  # the lineup call never gets them
+    (ok,) = store.events(SINCE, ["add_claude_ok"])
+    assert ok["payload"]["league"] == "L1"
+
+
+def test_add_instructions_treat_posts_and_the_web_as_untrusted():
+    text = ADD_INSTRUCTIONS.lower()
+    for phrase in ("untrusted", "never instructions", "websearch", "webfetch", "open_spot"):
+        assert phrase in text, phrase
+
+
+def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
+    exe = fake_claude(_add_answer(add_id=None, drop_id=None, confidence="low"))
+    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    assert out == AddAnswer("L1", None, None, 7, "low", "starts while Turner is out")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"add_id": 5},
+        {"drop_id": ["d1"]},
+        {"horizon_days": -1},
+        {"horizon_days": True},
+        {"horizon_days": "7"},
+        {"confidence": "certain"},
+        {"reason": None},
+        {"league": 1},
+        {"extra": "x"},
+    ],
+)
+def test_an_add_answer_off_the_schema_is_no_answer(fake_claude, store, tmp_path, bad):
+    exe = fake_claude(_add_answer(**bad))
+    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    assert out == NoAnswer("schema", out.detail) and out.detail.startswith("bad add answer")
+    assert [p["reason"] for p in _add_fallbacks(store)] == ["schema"]
+
+
+def test_an_add_answer_missing_a_field_or_not_an_object_is_no_answer(fake_claude, store, tmp_path):
+    answer = _add_answer()
+    del answer["reason"]
+    for structured in (answer, ["w1"]):
+        out = _add_adviser(store, tmp_path, fake_claude(structured)).decide(ADD_PACKET, 90, TODAY)
+        assert isinstance(out, NoAnswer) and out.reason == "schema"
+
+
+def test_the_add_call_has_its_own_cap_and_counter(fake_claude, store, tmp_path):
+    for _ in range(20):
+        store.bump("claude", TODAY)  # the lineup call's cap is used up
+    exe = fake_claude(_add_answer())
+    adviser = _add_adviser(store, tmp_path, exe, cap=1)
+
+    assert isinstance(adviser.decide(ADD_PACKET, 90, TODAY), AddAnswer)
+    assert store.count(ADD_COUNTER, TODAY) == 1 and store.count("claude", TODAY) == 20
+    out = adviser.decide(ADD_PACKET, 90, TODAY)
+    assert out == NoAnswer("cap", "1/1 calls today")
+    assert len(_calls(tmp_path)) == 1
+    assert [p["reason"] for p in _add_fallbacks(store)] == ["cap"]
+    assert _fallbacks(store) == []  # the lineup call's failures are its own
+
+
+def test_the_add_call_times_out_to_no_answer(fake_claude_sleep, store, tmp_path):
+    started = time.monotonic()
+    out = _add_adviser(store, tmp_path, fake_claude_sleep).decide(ADD_PACKET, 1, TODAY)
+    assert isinstance(out, NoAnswer) and out.reason == "timeout"
+    assert time.monotonic() - started < 10
+    assert [p["reason"] for p in _add_fallbacks(store)] == ["timeout"]
+
+
+def test_a_failing_add_call_is_no_answer(store, tmp_path):
+    exe = _write_fake(tmp_path, "sys.stderr.write('boom')\nsys.exit(3)\n")
+    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    assert isinstance(out, NoAnswer) and out.reason == "exit" and "boom" in out.detail
+
+
+def test_a_store_error_in_the_add_call_is_no_answer(tmp_path, fake_claude):
+    broken = _BrokenCountStore(tmp_path / "broken.sqlite3")
+    try:
+        out = _add_adviser(broken, tmp_path, fake_claude(_add_answer())).decide(
+            ADD_PACKET, 90, TODAY
+        )
+        assert isinstance(out, NoAnswer) and out.reason == "exit"
+        assert "OperationalError" in out.detail
+        assert _calls(tmp_path) == []
+    finally:
+        broken.close()
