@@ -199,12 +199,11 @@ class NbaBoxScore:
 
 @dataclass(frozen=True)
 class SocialPost:
-    """A post read through ScrapeCreators: an X post or a Reddit post."""
+    """A Reddit post read through ScrapeCreators."""
 
-    source: Literal["x", "reddit"]
-    author: str  # X handle, or the subreddit as "r/<name>"
+    subreddit: str
     post_id: str
-    text: str  # X: the post; Reddit: title, blank line, body
+    text: str  # title, blank line, body
     url: str
     posted_at: datetime  # UTC
 

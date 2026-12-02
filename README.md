@@ -214,15 +214,6 @@ behind_tolerance = 0.05               # report a slot this far behind pace when 
 writes_per_league_day = 12
 yahoo_daily_pages = 400
 
-[adds]
-# X accounts and subreddits read through ScrapeCreators; no X accounts by default. These are
-# NBA insiders (Shams Charania, Underdog NBA) and fantasy analysts (Josh Lloyd, Matt Smith,
-# Dan Besbris).
-x_accounts = ["ShamsCharania", "UnderdogNBA", "redrock_bball", "MS_NBAFantasy", "DanBesbris"]
-subreddits = ["fantasybball"]
-scrapecreators_key_file = "~/.config/fantasy-lineups-agent/scrapecreators.key"  # never in the repo
-social_daily_calls = 200              # ScrapeCreators credits per day
-
 [league."12345"]
 skip = true                           # leave this league alone
 ```

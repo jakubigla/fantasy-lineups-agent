@@ -16,7 +16,7 @@ import pytest
 from lineups_agent.engine.events import EventThresholds, detect, link_posts
 from lineups_agent.models import NbaBoxScore, SocialPost
 from lineups_agent.signals.nba_live import parse_boxscore
-from lineups_agent.signals.social import parse_x_search
+from lineups_agent.signals.social import parse_reddit
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -220,26 +220,24 @@ def test_max_beneficiaries():
 # --- posts -------------------------------------------------------------------------------
 
 
-def recorded_posts(name: str) -> list[SocialPost]:
-    data = json.loads((FIXTURES / "scrapecreators" / name).read_text())
-    return parse_x_search(data)
+def recorded_posts() -> list[SocialPost]:
+    path = FIXTURES / "scrapecreators" / "reddit_fantasybball_new.json"
+    return parse_reddit(json.loads(path.read_text()))
 
 
-def test_an_insider_start_post_is_passed_on_as_text_linked_by_name():
-    posts = recorded_posts("x_search_underdognba_will_start.json")
-    linked = link_posts(posts, ["Duncan Robinson", "Kel'el Ware", "Matas Buzelis"])
-    [robinson] = [lp for lp in linked if "Duncan Robinson" in lp.players]
-    assert robinson.post.text == "Duncan Robinson (quad) will start Monday."
-    assert robinson.post.author == "UnderdogNBA"
-    assert robinson.players == ("Duncan Robinson",)
-    # "Lineup alert: Bulls will start Giddey, Hield, Okoro, Buzelis, Smith": last names only.
-    assert all("Matas Buzelis" not in lp.players for lp in linked)
+def test_a_recorded_post_is_passed_on_as_text_linked_by_full_name():
+    linked = link_posts(recorded_posts(), ["Cade Cunningham", "Alex Sarr", "Tyrese Haliburton"])
+    by_player = {name: lp.post for lp in linked for name in lp.players}
+    assert by_player["Cade Cunningham"].text.startswith(
+        "Cade Cunningham (knee) listed questionable for Wednesday."
+    )
+    assert by_player["Alex Sarr"].url.endswith("/1yb121y/")
+    # "Lineup alert: Pacers will start Haliburton, Nembhard, ...": surnames only, no link.
+    assert "Tyrese Haliburton" not in by_player
 
 
 def post(text: str) -> SocialPost:
-    return SocialPost(
-        "x", "someone", "1", text, "https://x.com/someone/status/1", datetime.now(UTC)
-    )
+    return SocialPost("fantasybball", "1", text, "https://www.reddit.com/", datetime.now(UTC))
 
 
 @pytest.mark.parametrize(
