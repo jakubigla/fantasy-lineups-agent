@@ -589,18 +589,18 @@ class BrowserSession:
     def fetch_add_page(self, league: str, yahoo_id: str) -> PageResult:
         """Load the add/drop confirmation page for ``yahoo_id`` in ``league``.
 
-        Arms exactly ``urls.add_player(league, yahoo_id)`` for this one load and
-        clears it afterwards, whatever happens: the guard allows that URL once, as
-        this page's top-frame navigation, and nothing else under ``addplayer``. No
-        retry. Which player may be loaded (a free agent, never a claim) is the
+        Arms exactly ``urls.add_player(league, yahoo_id)`` just before the
+        navigation (after pacing, so the page still shown can't use it) and clears it
+        afterwards, whatever happens: the guard allows that URL once, as this page's
+        top-frame navigation, and nothing else under ``addplayer``. No retry. Which player may be loaded (a free agent, never a claim) is the
         caller's check.
         """
         url = urls.add_player(league, yahoo_id)
 
         def navigate() -> Any:
+            self._armed_add_page = url
             return self._page.goto(url, wait_until="domcontentloaded")
 
-        self._armed_add_page = url
         try:
             status, result = self._load(url, navigate)
         finally:

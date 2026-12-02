@@ -228,24 +228,30 @@ def test_route_blocks_add_pages_that_are_not_the_armed_top_frame_load(armed, req
 
 
 class _ArmedLoad:
-    """Stands in for BrowserSession._load: records what was armed during the load."""
+    """Stands in for BrowserSession._load and the page: records what is armed while
+    it paces (before navigating) and when the page navigates."""
 
     def __init__(self, session: BrowserSession, status: int = 200, error: Exception | None = None):
         self.session, self.status, self.error = session, status, error
         self.armed: list[str | None] = []
+        session._load, session._page = self, self
 
-    def __call__(self, url, navigate):
+    def goto(self, url, wait_until):
         self.armed.append(self.session._armed_add_page)
         if self.error is not None:
             raise self.error
+
+    def __call__(self, url, navigate):
+        self.armed.append(self.session._armed_add_page)  # pacing: nothing armed yet
+        navigate()
         return self.status, f"page {url}"
 
 
 def test_fetch_add_page_arms_exactly_the_add_url_for_one_load():
     session = BrowserSession("roto", OWN, FAST)
-    session._load = load = _ArmedLoad(session)
+    load = _ArmedLoad(session)
     assert session.fetch_add_page("51006", "6632") == f"page {ADD_PAGE_URL}"
-    assert load.armed == [ADD_PAGE_URL]
+    assert load.armed == [None, ADD_PAGE_URL]
     assert session._armed_add_page is None
 
 
@@ -254,10 +260,10 @@ def test_fetch_add_page_arms_exactly_the_add_url_for_one_load():
 )
 def test_fetch_add_page_disarms_on_failure_and_never_retries(status, error):
     session = BrowserSession("roto", OWN, FAST)
-    session._load = load = _ArmedLoad(session, status, error)
+    load = _ArmedLoad(session, status, error)
     with pytest.raises(FetchFailed):
         session.fetch_add_page("51006", "6632")
-    assert load.armed == [ADD_PAGE_URL]  # one load, no retry
+    assert load.armed == [None, ADD_PAGE_URL]  # one load, no retry
     assert session._armed_add_page is None
 
 
