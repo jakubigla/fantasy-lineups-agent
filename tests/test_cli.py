@@ -323,7 +323,8 @@ def test_droppable_empty_list_and_errors(capsys, home):
     data.write_text("{not json")
     assert cli.main(["droppable", "list"]) == 1
     assert cli.main(["droppable", "remove", "1"]) == 1
-    assert [line[:6] for line in capsys.readouterr().out.splitlines()] == ["error:", "error:"]
+    bad_json = "error: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    assert capsys.readouterr().out.splitlines() == [bad_json, bad_json]
 
 
 def test_status_prints_the_adds_mode(capsys):
