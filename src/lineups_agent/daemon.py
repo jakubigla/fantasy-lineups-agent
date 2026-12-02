@@ -20,6 +20,11 @@ A night starts at the evening day pass (or a start/wake after it) when the plan
 holds a summary for that night, and ends at that summary. While it lasts the
 daemon collects every outcome for the summary, and on a night with games it
 holds ``caffeinate`` and checks the power source.
+
+Adds watch passes (``adds_runner``, only while ``[adds] mode`` is not ``off``) run
+with each full day pass and then on their own clock (``scheduler.next_watch``):
+every 15 minutes from an hour before the scoreboard's first tip until an hour
+after its last final. Pre-game checks due at the same time run first.
 """
 
 import contextlib
@@ -29,8 +34,8 @@ import sys
 import time
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from logging.handlers import RotatingFileHandler
@@ -39,7 +44,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from lineups_agent import paths, runner
+from lineups_agent import adds_runner, paths, runner
 from lineups_agent.adviser.claude import Adviser
 from lineups_agent.browser.session import (
     BrowserBusy,
@@ -49,13 +54,23 @@ from lineups_agent.browser.session import (
     PageBudgetExceeded,
 )
 from lineups_agent.config import Config, load_config
+from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
-from lineups_agent.models import LeagueInfo
+from lineups_agent.models import LeagueInfo, TeamPage
 from lineups_agent.notify import Alerts, write_summary
 from lineups_agent.paths import Account
 from lineups_agent.power import Caffeinate, on_ac_power
 from lineups_agent.runner import LeagueOutcome
-from lineups_agent.scheduler import Event, Tips, fantasy_date, night_of, plan_events
+from lineups_agent.scheduler import (
+    Event,
+    Slate,
+    Tips,
+    fantasy_date,
+    next_watch,
+    night_of,
+    plan_events,
+)
+from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.state import StateStore
 from lineups_agent.yahoo.parsers import ParseError
 
@@ -199,6 +214,8 @@ class Daemon:
         load_leagues: Callable[..., list[LeagueInfo]] = runner.load_leagues,
         summaries_dir: Path | None = None,
         accounts: Sequence[Account] = ACCOUNTS,
+        watcher: Any = None,
+        droppable: DroppableStore | None = None,
     ) -> None:
         self._cfg = cfg
         self._store = store
@@ -216,7 +233,11 @@ class Daemon:
         self._ac_power = ac_power
         self._summaries_dir = summaries_dir
         self._accounts = tuple(accounts)
+        self._watcher = watcher  # an AddsWatcher; None: no adds watch passes
+        self._droppable = droppable  # None: no droppable upkeep on roster reads
         self.blocks = GuardBlocks()
+        self._watch_at: datetime | None = None
+        self._slate: Slate | None = None
 
         self._stop = False
         self._events: list[Event] = []
@@ -247,9 +268,10 @@ class Daemon:
     def request_stop(self) -> None:
         """Set the stop flag and stop a running Claude child. Signal-safe."""
         self._stop = True
-        if self._adviser is not None:
-            with contextlib.suppress(Exception):
-                self._adviser.terminate_running()
+        for adviser in (self._adviser, self._watcher):
+            if adviser is not None:
+                with contextlib.suppress(Exception):
+                    adviser.terminate_running()
 
     def install_signal_handlers(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -304,6 +326,8 @@ class Daemon:
         if self._cfg.schedule.day_passes and not any(e.kind == "day_pass" for e in self._events):
             self._replan(self._now(), full=True)  # e.g. a crash before the re-plan
         self._run_due()
+        if self._watch_at is not None and not self._stop and self._now() >= self._watch_at:
+            self._watch(backfill=False)
 
     def _heartbeat(self) -> None:
         ts = self._clock()
@@ -428,6 +452,8 @@ class Daemon:
             self._update_night(fdates[0])
         finally:
             self._collecting = None
+        if full and not self._stop:
+            self._watch(backfill=True)
 
     def _pregame(self, event: Event, attempt: int) -> None:
         now = self._now()
@@ -497,6 +523,7 @@ class Daemon:
                     cfg=self._cfg,
                     pregame=pregame,
                     only_leagues=only,
+                    **({"on_roster": self._roster_seen} if self._droppable is not None else {}),
                 )
         except BrowserBusy:
             self._busy(account, event, attempt, now)
@@ -612,6 +639,39 @@ class Daemon:
         ran = self._ran.get((e.account, e.tip))
         return ran is not None and e.at <= ran
 
+    # -- adds watch passes ---------------------------------------------------------
+
+    def _watch(self, *, backfill: bool) -> None:
+        """One adds watch pass, then when the next one is due."""
+        self._watch_at = None
+        if self._watcher is None or self._cfg.adds.mode == "off":
+            return
+        now = self._now()
+        result = self._guard(
+            "watch", lambda: self._watcher.run(now, self._cfg, self._adds_yahoo, backfill=backfill)
+        )
+        if result is not None and result.slate is not None:
+            self._slate = result.slate.after(self._slate)
+        self._watch_at = next_watch(self._now(), self._slate)
+
+    @contextmanager
+    def _adds_yahoo(self) -> Iterator[tuple[Any, list[LeagueInfo]]]:
+        """The roto session and its leagues, for a watch pass that needs Yahoo."""
+        try:
+            with self._sessions("roto") as session:
+                yield session, self._leagues_for(session, "roto", self._now(), refresh=False)
+        finally:
+            self._flush_blocks("roto")
+
+    def _roster_seen(self, league: LeagueInfo, page: TeamPage) -> None:
+        """Droppable upkeep on every team page a lineup pass reads."""
+        assert self._droppable is not None
+        for entry in self._droppable.retire(league.league_id, [r.name for r in page.rows]):
+            self._log(
+                "droppable_retired",
+                {"league": league.league_id, "player": entry.player, "id": entry.id},
+            )
+
     # -- the night ----------------------------------------------------------------
 
     def _in_window(self, now: datetime) -> bool:
@@ -667,7 +727,8 @@ class Daemon:
         try:
             items = self._summary_items()
             out_dir = self._summaries_dir or paths.summaries_dir()
-            path = write_summary(items, night, out_dir)
+            adds = self._adds_lines(now)
+            path = write_summary(items, night, out_dir, adds, self._cfg.adds.mode)
             moves = sum(len(i["moves"]) + len(i["late_swaps"]) for i in items)
             unsaved = sum(len(i["not_saved"]) for i in items)
             problems = sum(len(i["problems"]) for i in items)
@@ -680,6 +741,13 @@ class Daemon:
             self._night_outcomes = []
             self._caffeinate.release()
             log.info("night %s summarised at %s", night, now)
+
+    def _adds_lines(self, now: datetime) -> list[str]:
+        """The night's adds for the summary, from the state DB (they survive a restart)."""
+        assert self._night_fdate is not None  # set with the night
+        kinds = [adds_runner.DECISION, adds_runner.PASS]
+        events = self._store.events(now - timedelta(days=2), kinds)
+        return adds_runner.summary_lines(events, self._night_fdate, ZoneInfo(self._cfg.local_tz))
 
     def _summary_items(self) -> list[dict]:
         names = {
@@ -782,6 +850,10 @@ def main() -> int:
     alerts = Alerts(store)
     adviser = Adviser(cfg.claude, store)
     sessions = make_session_factory(lambda: daemon.cfg.limits, store, lambda: daemon.blocks)
+    droppable = DroppableStore(paths.droppable_file())
+    watcher = adds_runner.AddsWatcher(
+        store, droppable=droppable, history=BoxScoreStore(), alert=alerts.alert
+    )
 
     daemon = Daemon(
         cfg,
@@ -793,6 +865,8 @@ def main() -> int:
         caffeinate=Caffeinate(),
         ac_power=on_ac_power,
         reload_config=load_config,
+        watcher=watcher,
+        droppable=droppable,
     )
     daemon.install_signal_handlers()
     log.info("daemon starting (mode %s)", cfg.mode)

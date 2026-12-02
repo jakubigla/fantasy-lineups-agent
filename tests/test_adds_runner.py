@@ -1,0 +1,764 @@
+"""Adds watch passes (adds_runner.py) end to end on recorded data: NBA.com's recorded Bucks box
+score of 28 Nov 2026 (Myles Turner left after 15 minutes; the bench player who scored 30 is
+renamed here to Kyle Kuzma, a free agent on the recorded roto free-agent page), the sanitized
+team and free-agent pages of one roto league, a recorded Bluesky feed, and Claude faked.
+
+Every request a pass makes goes through the fakes below, which keep the request log the
+acceptance rows read: the Yahoo session's page reads and every signal GET."""
+
+import contextlib
+import gzip
+import json
+import sqlite3
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from email.message import Message
+from io import BytesIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from lineups_agent import adds_runner
+from lineups_agent import notify as notify_module
+from lineups_agent.adds_runner import (
+    AddsWatcher,
+    LeagueRead,
+    PassInputs,
+    decide_pass,
+    decision_line,
+    load_night,
+    replay,
+    replay_lines,
+    summary_lines,
+)
+from lineups_agent.adviser.claude import NoAnswer
+from lineups_agent.browser.session import (
+    BrowserBusy,
+    FetchFailed,
+    NeedsLogin,
+    PageBudgetExceeded,
+    PageResult,
+)
+from lineups_agent.config import AddsConfig, Config
+from lineups_agent.engine.droppable import DroppableStore
+from lineups_agent.models import AddAnswer, SocialPost
+from lineups_agent.scheduler import Slate
+from lineups_agent.signals.nba_history import BoxScoreStore
+from lineups_agent.signals.nba_live import parse_boxscore
+from lineups_agent.state import StateStore
+from lineups_agent.yahoo import urls
+from lineups_agent.yahoo.parsers import parse_settings
+
+FIX = Path(__file__).parent / "fixtures"
+ROTO = FIX / "yahoo" / "roto"
+WARSAW = ZoneInfo("Europe/Warsaw")
+NOW = datetime(2026, 11, 29, 4, 30, tzinfo=WARSAW)  # the game ended at 03:30 Warsaw
+FDATE = date(2026, 11, 28)  # in Los Angeles
+LID = "2902"
+LEAGUE = parse_settings((ROTO / "live" / "settings_2902.html").read_text(), LID, "5", "roto")
+KUZMA, NESMITH = "5840", "6406"
+
+BOX = json.loads(
+    (FIX / "nba" / "boxscore_0022600300.json").read_text().replace("Kel'el Ware", "Kyle Kuzma")
+)
+BOARD = {"scoreboard": {"games": [{k: v for k, v in BOX["game"].items() if k != "players"}]}}
+SCOREBOARD = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
+BOXSCORE = "https://cdn.nba.com/static/json/liveData/boxscore/boxscore_0022600300.json"
+BLUESKY = (FIX / "bluesky" / "author_feed_bbmalerts.json").read_bytes()
+SHADOW = Config(
+    adds=AddsConfig(mode="shadow", bluesky_accounts=["bbmalerts.bsky.social"], subreddits=[])
+)
+ANSWER = AddAnswer(LID, KUZMA, NESMITH, 7, "medium", "Turner is out; Kuzma starts")
+
+
+@pytest.fixture(autouse=True)
+def no_real_notifications(monkeypatch):
+    """No test here may run osascript: a notification would pop up on the owner's screen."""
+    shown: list[tuple[str, str]] = []
+
+    def fake_run(argv, **kw):
+        shown.append(tuple(argv))
+        raise AssertionError(f"a test tried to run {argv[0]}")
+
+    monkeypatch.setattr(notify_module.notify, "__defaults__", (fake_run,))
+    return shown
+
+
+class Transport:
+    """The network, recorded: NBA.com and Bluesky answer from fixtures."""
+
+    def __init__(self, cdn_refuses: bool = False) -> None:
+        self.requests: list[urllib.request.Request] = []
+        self.cdn_refuses = cdn_refuses
+
+    def __call__(self, req: urllib.request.Request, timeout_s: float) -> bytes:
+        self.requests.append(req)
+        url = req.full_url
+        if self.cdn_refuses and "cdn.nba.com" in url:
+            raise urllib.error.HTTPError(url, 403, "refused", Message(), BytesIO())
+        if url.endswith("todaysScoreboard_00.json"):
+            return json.dumps(BOARD).encode()
+        if url.endswith("boxscore_0022600300.json"):
+            return json.dumps(BOX).encode()
+        if "bsky" in url:
+            return BLUESKY
+        raise urllib.error.HTTPError(url, 404, "not recorded", Message(), BytesIO())
+
+
+class Yahoo:
+    """The roto session as a pass may see it, logging every method it is asked for."""
+
+    def __init__(self, fail: Exception | None = None) -> None:
+        self.log: list[tuple[str, str]] = []
+        self.fail = fail
+        self.pages = {
+            urls.team(LID, "5", FDATE): (ROTO / "live" / "team_2902.html").read_text(),
+            urls.free_agents(LID): (ROTO / "adds" / "players_2902.html").read_text(),
+        }
+
+    def fetch(self, url: str) -> PageResult:
+        self.log.append(("GET", url))
+        if self.fail is not None:
+            raise self.fail
+        if url not in self.pages:
+            raise FetchFailed("roto", 404)
+        return PageResult(url, url, self.pages[url], NOW)
+
+    def fetch_add_page(self, league: str, yahoo_id: str) -> PageResult:
+        self.log.append(("ADD_PAGE", yahoo_id))
+        raise AssertionError("a watch pass never loads the add page")
+
+    def submit_lineup(self, page_url: str, fields: list) -> PageResult:
+        self.log.append(("POST", page_url))
+        raise AssertionError("a watch pass never posts")
+
+
+class Opener:
+    def __init__(self, yahoo: Yahoo, leagues=(LEAGUE,), enter: Exception | None = None):
+        self.yahoo = yahoo
+        self.leagues = list(leagues)
+        self.enter = enter
+        self.opened = 0
+
+    @contextlib.contextmanager
+    def __call__(self):
+        self.opened += 1
+        if self.enter is not None:
+            raise self.enter
+        yield self.yahoo, self.leagues
+
+
+class Adviser:
+    def __init__(self, *answers: AddAnswer | NoAnswer) -> None:
+        self.answers = list(answers) or [ANSWER]
+        self.packets: list[dict] = []
+        self.stopped = 0
+
+    def decide(self, league_id, packet, timeout_s, today):
+        self.packets.append(packet)
+        return self.answers[min(len(self.packets), len(self.answers)) - 1]
+
+    def terminate_running(self) -> None:
+        self.stopped += 1
+
+
+class XStub:
+    calls = 0
+
+    def __init__(self, *posts: SocialPost) -> None:
+        self.posts = posts
+
+    def latest(self, since):
+        XStub.calls += 1
+        return tuple(p for p in self.posts if p.posted_at >= since)
+
+
+def post(minutes_ago: int, text: str = "Kyle Kuzma will start with Myles Turner out") -> SocialPost:
+    return SocialPost(
+        source="x",
+        author="UnderdogNBA",
+        post_id=str(minutes_ago),
+        text=text,
+        url=f"https://x.com/UnderdogNBA/status/{minutes_ago}",
+        posted_at=(NOW - timedelta(minutes=minutes_ago)).astimezone(UTC),
+    )
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    return tmp_path
+
+
+class World:
+    """A watcher over fakes, with the shared state of several passes."""
+
+    def __init__(self, tmp: Path, adviser: Adviser | None = None, posts=(), **kw) -> None:
+        self.tmp = tmp
+        self.store = StateStore(tmp / "state.sqlite3")
+        self.droppable = DroppableStore(tmp / "droppable.json")
+        self.droppable.add(LID, "Aaron Nesmith", FDATE)
+        self.history = BoxScoreStore(tmp / "history.sqlite3")
+        self.adviser = adviser or Adviser()
+        self.transport = Transport(kw.pop("cdn_refuses", False))
+        self.alerts: list[tuple] = []
+        self.x_posts = posts
+        self.sleeps: list[float] = []
+        self.watcher = self.make(**kw)
+
+    def make(self, **kw) -> AddsWatcher:
+        return AddsWatcher(
+            self.store,
+            droppable=self.droppable,
+            history=self.history,
+            nights=self.tmp / "nights",
+            adviser=lambda cfg: self.adviser,
+            transport=self.transport,
+            x_sources={"api": lambda adds, store, transport=None: XStub(*self.x_posts)},
+            sleep=self.sleeps.append,
+            alert=lambda *a: self.alerts.append(a),
+            **kw,
+        )
+
+    def run(self, yahoo=None, cfg=SHADOW, now=NOW, **kw):
+        self.yahoo = yahoo or Yahoo()
+        self.opener = kw.pop("opener", None) or Opener(self.yahoo)
+        return self.watcher.run(now, cfg, self.opener, **kw)
+
+    def signal_log(self) -> list[tuple[str, str]]:
+        return [(r.get_method(), r.full_url) for r in self.transport.requests]
+
+
+# --- the acceptance rows ---------------------------------------------------------------------
+
+
+def test_a_shadow_pass_on_recorded_signals_and_pages_would_add_and_never_posts(home):
+    w = World(home, posts=(post(30),))
+    result = w.run()
+
+    assert result.result == "ok"
+    (d,) = result.decisions
+    assert (d.decision.add.yahoo_id, d.decision.drop.yahoo_id) == (KUZMA, NESMITH)
+    assert d.outcome == "shadow"
+    assert [e[:20] for e in d.evidence] == ["Kyle Kuzma: 30 pts, "]  # his breakout
+    packet = w.adviser.packets[0]
+    assert [c["name"] for c in packet["candidates"]] == ["Kyle Kuzma"]
+    assert [p["untrusted_text"] for p in packet["posts"]] == [post(30).text]
+
+    # The request log: Yahoo page reads and signal GETs, never a POST, never the add page.
+    assert w.yahoo.log == [("GET", urls.team(LID, "5", FDATE)), ("GET", urls.free_agents(LID))]
+    assert {m for m, _ in w.signal_log()} == {"GET"}
+    assert [u for _, u in w.signal_log()][:2] == [SCOREBOARD, BOXSCORE]
+    assert any("public.api.bsky.app" in u for _, u in w.signal_log())
+    logged = list(result.requests)
+    assert logged == [*w.signal_log(), *w.yahoo.log]
+    assert all(m == "GET" for m, _ in logged)
+    assert not any("addplayer" in u for _, u in logged)
+
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    assert lines[0].startswith("04:30 would add Kyle Kuzma for Aaron Nesmith in League 7 — ")
+    assert "Turner is out; Kuzma starts" in lines[0] and "confidence medium" in lines[0]
+    assert lines[-1] == "1 watch passes"
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert status["mode"] == "shadow" and status["adds"] == 1 and status["posts_sent"] == 0
+
+
+def test_the_watcher_hands_yahoo_only_a_page_read(home):
+    w = World(home)
+    seen = []
+
+    class Spy(Yahoo):
+        def fetch(self, url):
+            return super().fetch(url)
+
+    @contextlib.contextmanager
+    def opener():
+        yahoo = Spy()
+        yield yahoo, [LEAGUE]
+        seen.append(yahoo)
+
+    w.watcher.run(NOW, SHADOW, opener)
+    reading = adds_runner._Reading(seen[0], [])
+    assert [n for n in dir(reading) if not n.startswith("_")] == ["fetch"]
+
+
+def test_adds_off_makes_no_request_of_any_source(home):
+    w = World(home)
+    XStub.calls = 0
+    assert w.run(cfg=Config()) is None
+    assert w.transport.requests == [] and w.opener.opened == 0 and XStub.calls == 0
+    assert w.store.value(adds_runner.LAST_PASS) is None
+    assert not (home / "nights").exists()
+
+
+def test_live_is_refused_without_a_writer_and_reads_nothing(home):
+    w = World(home)
+    result = w.run(cfg=replace(SHADOW, adds=replace(SHADOW.adds, mode="live")))
+    assert result.result == "refused" and result.slate is None
+    assert w.transport.requests == [] and w.opener.opened == 0
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert status["result"] == "refused" and "live arrives with #20" in status["reason"]
+
+
+def test_a_writer_gets_each_validated_decision_in_live_and_never_in_shadow(home):
+    handed = []
+
+    def writer(session, league, decision):
+        handed.append((session, league.league_id, decision.add.yahoo_id))
+        return "saved"
+
+    w = World(home, writer=writer)
+    assert w.run().decisions[0].outcome == "shadow" and handed == []
+    live = replace(SHADOW, adds=replace(SHADOW.adds, mode="live"))
+    d = World(home / "b", writer=writer).run(cfg=live).decisions[0]
+    assert d.outcome == "saved" and handed[0][1:] == (LID, KUZMA)
+    assert decision_line("04:30", adds_runner._decision_json(d)).endswith(" (saved)")
+    assert " added Kyle Kuzma" in decision_line("04:30", adds_runner._decision_json(d))
+
+
+def test_a_recorded_night_replays_to_the_same_decision(home):
+    w = World(home, posts=(post(30),))
+    night = w.run().decisions
+    passes = replay(home / "nights", FDATE, ())
+    ((recorded, decided),) = passes
+    assert [(d.decision.add, d.decision.drop, d.decision.reason) for d in decided] == [
+        (d.decision.add, d.decision.drop, d.decision.reason) for d in night
+    ]
+    assert [p for p in recorded.inputs.posts if p.source == "x"] == [post(30)]
+    assert replay_lines(passes) == [
+        decision_line("04:30", {**adds_runner._decision_json(decided[0]), "outcome": "shadow"})
+        + "  [same as the night]"
+    ]
+
+
+# --- the decision and its replay ------------------------------------------------------------
+
+
+def test_a_replay_with_claude_asks_it_and_says_where_it_differs(home):
+    World(home).run()
+    other = Adviser(replace(ANSWER, add_id=None, reason="not worth it"))
+    passes = replay(home / "nights", FDATE, (), other, timeout_s=5)
+    assert len(other.packets) == 1
+    (line,) = replay_lines(passes)
+    assert line.startswith("04:30 League 7: no add: not worth it  [the night: 04:30 would add")
+
+
+def test_replay_lines_for_a_pass_without_leagues_and_a_league_the_night_left_alone(home):
+    w = World(home)
+    w.run(opener=Opener(Yahoo(), enter=BrowserBusy()))
+    passes = replay(home / "nights", FDATE, ())
+    assert replay_lines(passes) == ["04:30 no league read (no event, or Yahoo not read)"]
+    (recorded, decided) = replay(home / "nights", FDATE, ())[0]
+    World(home / "b").run()
+    (_, other) = replay(home / "b" / "nights", FDATE, ())[0]
+    assert replay_lines([(recorded, other)])[0].endswith("[the night decided nothing here]")
+
+
+def test_a_recorded_answer_missing_for_a_league_is_no_add():
+    rec = adds_runner._Recorded({})
+    answer = rec.decide(LID, {}, 1, FDATE)
+    assert isinstance(answer, NoAnswer) and "asked Claude nothing" in answer.detail
+
+
+def test_a_no_answer_is_recorded_and_replayed_as_it_was(home):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s")))
+    night = w.run().decisions[0].decision.reason
+    assert "timeout" in night
+    (_, decided) = replay(home / "nights", FDATE, ())[0]
+    assert decided[0].decision.reason == night
+
+
+def test_unreadable_pages_give_no_add_and_say_why():
+    inputs = PassInputs(
+        at=NOW,
+        fdate=FDATE,
+        games=(parse_boxscore(BOX),),
+        posts=(),
+        droppable=(),
+        leagues=(LeagueRead(LEAGUE, "<html></html>", "<html></html>", 0),),
+        adds_tonight=0,
+        adds_per_league_day=2,
+        adds_per_night=None,
+    )
+    adviser = Adviser()
+    events, (d,) = decide_pass(inputs, (), adviser, timeout_s=1)
+    assert events and d.decision.add is None and adviser.packets == []
+    assert d.decision.reason.startswith("no add: could not read Yahoo (")
+
+
+def test_a_shadow_add_counts_for_the_rest_of_the_day_as_a_real_one(home):
+    caps = replace(SHADOW, adds=replace(SHADOW.adds, adds_per_league_day=1))
+    w = World(home)
+    assert w.run(cfg=caps).decisions[0].decision.add.yahoo_id == KUZMA
+    later = w.run(cfg=caps, now=NOW + timedelta(minutes=15))
+    assert later.decisions[0].decision.reason.startswith("no add: 1 adds in this league today")
+    (_, second) = load_night(home / "nights", FDATE)
+    (read,) = second.inputs.leagues
+    assert (read.adds_today, read.added, read.dropped) == (1, (KUZMA,), ("Aaron Nesmith",))
+    assert second.inputs.adds_tonight == 1
+
+
+def test_after_a_shadow_add_the_player_and_the_drop_are_off_the_table(home):
+    w = World(home)
+    w.run()
+    w.adviser.packets.clear()
+    later = w.run(now=NOW + timedelta(minutes=15))
+    # Kuzma is no longer a free agent and Nesmith no longer to be dropped: nothing to ask.
+    assert w.adviser.packets == []
+    assert later.decisions[0].decision.reason.startswith("no add: no free agent stands to gain")
+
+
+def test_an_unchanged_packet_is_not_asked_again(home):
+    w = World(home, adviser=Adviser(replace(ANSWER, add_id=None, reason="wait")))
+    w.run()
+    w.run(now=NOW + timedelta(minutes=15))
+    assert len(w.adviser.packets) == 1
+    (_, second) = load_night(home / "nights", FDATE)
+    assert second.answers[LID].reason == "wait"
+
+
+def test_no_event_means_no_yahoo_read(home):
+    w = World(home)
+    quiet = {**BOX, "game": {**BOX["game"], "gameStatus": 1, "gameStatusText": "8:00 pm ET"}}
+    for team in ("homeTeam", "awayTeam"):
+        quiet["game"][team] = {**quiet["game"][team], "players": []}
+    board = {"scoreboard": {"games": [{**BOARD["scoreboard"]["games"][0], "gameStatus": 1}]}}
+    w.transport = Transport()
+    w.watcher = w.make()
+    real = Transport.__call__
+
+    def calm(self, req, timeout_s):
+        if req.full_url.endswith("todaysScoreboard_00.json"):
+            self.requests.append(req)
+            return json.dumps(board).encode()
+        if req.full_url.endswith("boxscore_0022600300.json"):
+            self.requests.append(req)
+            return json.dumps(quiet).encode()
+        return real(self, req, timeout_s)
+
+    early = datetime(2026, 11, 28, 23, 0, tzinfo=UTC)  # two hours before the tip
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Transport, "__call__", calm)
+        result = w.run(now=early.astimezone(WARSAW))
+    assert result.events == () and result.decisions == () and w.opener.opened == 0
+    assert not any("boxscore" in r.full_url for r in w.transport.requests)  # not about to tip
+    assert result.slate.all_final_at is None
+    assert result.slate.first_tip == datetime(2026, 11, 29, 1, 0, tzinfo=UTC)
+
+
+def test_a_cdn_that_refuses_is_asked_once_per_pass(home):
+    w = World(home, cdn_refuses=True)
+    w.run()
+    cdn = [r.full_url for r in w.transport.requests if "cdn.nba.com" in r.full_url]
+    assert cdn == [SCOREBOARD]
+
+
+# --- Yahoo failures ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("enter", "result"),
+    [
+        (BrowserBusy(), "browser_busy"),
+        (PageBudgetExceeded("roto"), "page_budget"),
+        (FetchFailed("roto", 500), "yahoo: "),
+    ],
+)
+def test_a_yahoo_failure_ends_the_pass_quietly(home, enter, result):
+    w = World(home)
+    out = w.run(opener=Opener(Yahoo(), enter=enter))
+    assert out.result.startswith(result) and out.decisions == () and w.alerts == []
+    assert out.events  # the events stand: only Yahoo was not read
+    assert w.adviser.packets == []
+
+
+def test_a_needed_login_alerts_the_owner(home):
+    w = World(home)
+    out = w.run(opener=Opener(Yahoo(), enter=NeedsLogin("roto", "signed out")))
+    assert out.result == "needs_login"
+    ((key, title, body, at),) = w.alerts
+    assert key == "login:roto" and "lineups login roto" in body and at == NOW
+
+
+def test_a_needed_login_without_an_alert_sink_is_still_a_result(home):
+    w = World(home)
+    w.watcher = AddsWatcher(
+        w.store,
+        droppable=w.droppable,
+        history=w.history,
+        nights=home / "nights",
+        adviser=lambda cfg: w.adviser,
+        transport=w.transport,
+    )
+    assert w.run(opener=Opener(Yahoo(), enter=NeedsLogin("roto", "x"))).result == "needs_login"
+
+
+def test_one_league_that_fails_to_read_is_named_and_the_others_go_on(home):
+    w = World(home)
+    other = replace(LEAGUE, league_id="777", team_id="9")
+    h2h = replace(LEAGUE, league_id="888", scoring="h2h")
+    skipped = replace(LEAGUE, league_id="999")
+    cfg = replace(SHADOW, skip_leagues={"999"})
+    out = w.run(cfg=cfg, opener=Opener(Yahoo(), leagues=[other, h2h, skipped, LEAGUE]))
+    assert out.unread == (("777", "could not read Yahoo: roto fetch failed: 404"),)
+    assert [d.league.league_id for d in out.decisions] == [LID]
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    assert any(line.startswith("777: could not read Yahoo") for line in lines)
+
+
+def test_a_failure_of_the_whole_session_after_reads_is_a_result(home):
+    w = World(home)
+    yahoo = Yahoo(fail=FetchFailed("roto", "navigation blocked by guard"))
+    out = w.run(yahoo=yahoo)
+    assert out.unread[0][0] == LID and out.decisions == ()
+
+
+# --- the night's posts, the history, the recording ------------------------------------------
+
+
+def test_posts_are_kept_across_passes_and_after_a_restart(home):
+    w = World(home, posts=(post(30),))
+    w.run()
+    w.x_posts = ()  # the source's cursor moved on: it gives nothing new
+    second = w.run(now=NOW + timedelta(minutes=15))
+    assert second.decisions  # decided again on the kept post
+    restarted = w.make()
+    w.watcher = restarted
+    w.run(now=NOW + timedelta(minutes=30))
+    last = load_night(home / "nights", FDATE)[-1]
+    assert [p for p in last.inputs.posts if p.source == "x"] == [post(30)]
+
+
+def test_posts_older_than_the_window_are_dropped(home):
+    w = World(home, posts=(post(30), post(13 * 60)))
+    w.run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert [p for p in recorded.inputs.posts if p.source == "x"] == [post(30)]
+
+
+def test_a_source_that_raises_costs_only_its_posts(home):
+    w = World(home)
+
+    class Broken:
+        def latest(self, since):
+            raise RuntimeError("broke its promise")
+
+    w.watcher = AddsWatcher(
+        w.store,
+        droppable=w.droppable,
+        history=w.history,
+        nights=home / "nights",
+        adviser=lambda cfg: w.adviser,
+        transport=w.transport,
+        x_sources={"api": lambda adds, store, transport=None: Broken()},
+    )
+    assert w.run().decisions[0].decision.add is not None
+
+
+def test_a_broken_recording_is_skipped_on_restart(home):
+    w = World(home)
+    broken = home / "nights" / FDATE.isoformat() / "235959"
+    broken.mkdir(parents=True)
+    (broken / "inputs.json.gz").write_bytes(b"not gzip")
+    assert w.watcher._recorded(FDATE) == ()
+
+
+def test_the_day_pass_backfills_the_history_with_a_cap(home, monkeypatch):
+    w = World(home)
+    seen = {}
+
+    def fake_backfill(live, store, **kw):
+        seen.update(kw)
+        return adds_runner.BackfillResult(fetched=3, remaining=7, error=None)
+
+    monkeypatch.setattr(adds_runner, "backfill", fake_backfill)
+    w.run(backfill=True)
+    assert seen["max_games"] == adds_runner.BACKFILL_MAX_GAMES
+    assert json.loads(w.store.value("adds:backfill"))["remaining"] == 7
+
+
+def test_a_failing_history_store_falls_back_to_the_position_rule(home, monkeypatch):
+    w = World(home)
+
+    def broken(*a, **kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(adds_runner, "backfill", broken)
+    monkeypatch.setattr(w.history, "season", broken)
+    out = w.run(backfill=True)
+    assert json.loads(w.store.value("adds:backfill"))["error"] == "the history store failed"
+    (starter_out,) = [e for e in out.events if e.kind == "starter_out"]
+    assert starter_out.gains.basis == "position"
+    assert out.decisions[0].decision.add is not None
+
+
+def test_the_history_is_read_for_tonights_teams(home, monkeypatch):
+    w = World(home)
+    asked = []
+    monkeypatch.setattr(w.history, "season", lambda teams: asked.append(teams) or ())
+    w.run()
+    assert asked == [{"MIL", "OKC"}]
+
+
+def test_a_pass_that_cannot_record_still_decides(home, monkeypatch):
+    w = World(home)
+
+    def full(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(adds_runner, "_record", full)
+    assert w.run().decisions[0].decision.add is not None
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["result"] == "ok"
+
+
+def test_the_recording_holds_the_pass_and_old_nights_go(home):
+    old = home / "nights" / "2026-10-01"
+    keep = home / "nights" / "2026-11-01"
+    stray = home / "nights" / "notes"
+    for d in (old, keep, stray):
+        d.mkdir(parents=True)
+    World(home).run()
+    assert not old.exists() and keep.exists() and stray.exists()
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "inputs.json.gz",
+        "players_2902.html",
+        "requests.json",
+        "result.json",
+        "team_2902.html",
+    ]
+    raw = json.loads(gzip.decompress((folder / "inputs.json.gz").read_bytes()))
+    assert raw["tz"] == "Europe/Warsaw" and raw["leagues"][0]["league"]["league_id"] == LID
+    out = json.loads((folder / "result.json").read_text())
+    assert out["decisions"][0]["add"] == {"id": KUZMA, "name": "Kyle Kuzma"}
+    assert {e["kind"] for e in out["events"]} == {"starter_out", "breakout"}
+    assert all(m == "GET" for m, _ in json.loads((folder / "requests.json").read_text()))
+
+
+def test_pages_are_recorded_sanitized(home):
+    yahoo = Yahoo()
+    team = urls.team(LID, "5", FDATE)
+    yahoo.pages[team] = yahoo.pages[team].replace(
+        "</body>", '<input name="crumb" value="secret123">owner@mail.example.com</body>'
+    )
+    World(home).run(yahoo=yahoo)
+    saved = (home / "nights" / FDATE.isoformat() / "043000" / f"team_{LID}.html").read_text()
+    assert "secret123" not in saved and "owner@mail.example.com" not in saved
+
+
+# --- droppable upkeep, the Claude child -----------------------------------------------------
+
+
+def test_a_watch_pass_retires_a_listed_player_who_left_the_team(home):
+    w = World(home)
+    w.droppable.add(LID, "Gone Player", FDATE)
+    w.droppable.retire(LID, ["Gone Player"])  # seen on the roster once
+    w.run()
+    assert [e.player for e in w.droppable.all(FDATE)] == ["Aaron Nesmith"]
+    retired = w.store.events(NOW - timedelta(days=1), ["droppable_retired"])
+    assert [e["payload"]["player"] for e in retired] == ["Gone Player"]
+
+
+def test_a_broken_droppable_file_never_stops_a_pass(home, monkeypatch):
+    w = World(home)
+
+    def broken(*a):
+        raise ValueError("bad json")
+
+    monkeypatch.setattr(w.droppable, "retire", broken)
+    assert w.run().result == "ok"
+
+
+def test_terminate_running_stops_the_add_call_of_the_pass(home):
+    w = World(home)
+    w.watcher.terminate_running()  # idle: nothing to stop
+    w.run()
+    w.watcher.terminate_running()
+    assert w.adviser.stopped == 1
+
+
+def test_the_real_add_adviser_is_built_from_the_config(home):
+    store = StateStore(home / "s.sqlite3")
+    watcher = AddsWatcher(store, droppable=DroppableStore(home / "d"), history=BoxScoreStore())
+    cfg = replace(SHADOW, adds=replace(SHADOW.adds, claude_daily_cap=3))
+    adviser = watcher._make_adviser(cfg)
+    assert adviser._cap == 3 and adviser._counter == "claude_adds"
+    assert watcher._nights == home / ".local/share/fantasy-lineups-agent/nights"
+
+
+# --- the summary ---------------------------------------------------------------------------------
+
+
+def ev(kind: str, hhmm: str, **payload) -> dict:
+    h, m = map(int, hhmm.split(":"))
+    at = datetime(2026, 11, 29, h, m, tzinfo=WARSAW).astimezone(UTC)
+    return {"kind": kind, "at": at, "payload": {"fdate": FDATE.isoformat(), **payload}}
+
+
+def test_summary_lines_list_adds_and_rejections_and_fold_repeated_skips():
+    rejected = "no add, Claude's choice rejected: drop 1 is locked"
+    events = [
+        ev("adds_pass", "01:00"),
+        ev("adds_decision", "01:00", league="1", league_name="League 1", reason="no add: x"),
+        ev("adds_pass", "01:15"),
+        ev("adds_decision", "01:15", league="1", league_name="League 1", reason="no add: x"),
+        ev("adds_decision", "01:15", league="2", reason=rejected, problems=["drop 1 is locked"]),
+        ev(
+            "adds_decision",
+            "01:30",
+            league="2",
+            add={"id": "5", "name": "A B"},
+            drop=None,
+            reason="starts tonight",
+            outcome="shadow",
+        ),
+        {**ev("adds_pass", "01:45"), "payload": {"fdate": "2026-11-27"}},
+    ]
+    assert summary_lines(events, FDATE, WARSAW) == [
+        f"01:15 2: {rejected}",
+        "01:30 would add A B into an open spot in 2 — starts tonight",
+        "League 1: no add: x (01:00, then 1 more passes)",
+        "2 watch passes",
+    ]
+
+
+def test_watch_passes_never_raise_a_notification(home):
+    w = World(home)
+    w.run()
+    assert w.alerts == []
+
+
+def test_the_lock_serialises_the_daemon_and_the_plugin(home):
+    # A held lock (the plugin mid-change) makes the daemon's change wait, and both survive.
+    path = home / "d.json"
+    plugin, daemon = DroppableStore(path), DroppableStore(path)
+    plugin.add(LID, "First", FDATE)
+    done = threading.Event()
+    with plugin._locked():
+        t = threading.Thread(target=lambda: (daemon.mark_agent_added(LID, "Added"), done.set()))
+        t.start()
+        assert not done.wait(0.3)
+        entries, next_id = plugin._load()
+        plugin._save([*entries, replace(entries[0], id=next_id, player="Second")], next_id + 1)
+    t.join(5)
+    assert done.is_set()
+    assert [e.player for e in plugin.all(FDATE)] == ["First", "Second", "Added"]
+
+
+def test_slate_of_a_finished_night(home):
+    out = World(home).run()
+    assert out.slate == Slate(
+        frozenset({"0022600300"}),
+        datetime(2026, 11, 29, 1, 0, tzinfo=UTC),
+        datetime(2026, 11, 29, 1, 0, tzinfo=UTC),
+        NOW,
+    )
+
+
+def test_only_dates_and_times_are_written_as_text():
+    with pytest.raises(TypeError, match="not JSON: object"):
+        adds_runner._jsonable(object())

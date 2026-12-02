@@ -3,7 +3,8 @@
 Public JSON on ``cdn.nba.com``, read with GETs only, no cookies, a timeout and one retry.
 When the CDN refuses (HTTP 403, as Akamai does from some networks), the same file is read
 from NBA.com's origin storage, ``nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com``, and
-only then. Those are the only two hosts. Any failure, a changed layout included, logs one
+only then; after the first refusal one client reads the origin only, so a network the CDN
+refuses costs one request per file, not two. Those are the only two hosts. Any failure, a changed layout included, logs one
 line and returns nothing: this source never raises and never alerts.
 
 Shapes, from recorded responses (``tests/fixtures/nba/``): the scoreboard is
@@ -59,6 +60,7 @@ class NbaLive:
     def __init__(self, *, timeout_s: float = 10, transport: Transport | None = None) -> None:
         self._timeout_s = timeout_s
         self._transport = transport
+        self._origin_only = False  # set at the CDN's first 403
 
     def scoreboard(self) -> tuple[NbaGame, ...]:
         try:
@@ -85,11 +87,13 @@ class NbaLive:
             return None
 
     def _get(self, path: str) -> Any:
-        try:
-            return self._read(_CDN_PREFIX + path, CDN_HOST)
-        except SourceError as e:
-            if e.status != _CDN_REFUSED:
-                raise
+        if not self._origin_only:
+            try:
+                return self._read(_CDN_PREFIX + path, CDN_HOST)
+            except SourceError as e:
+                if e.status != _CDN_REFUSED:
+                    raise
+            self._origin_only = True
         try:
             return self._read(_ORIGIN_PREFIX + path, ORIGIN_HOST)
         except SourceError as e:

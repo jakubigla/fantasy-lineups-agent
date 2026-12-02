@@ -295,3 +295,16 @@ def test_a_bad_newest_final_is_counted_by_reading_the_game_before_it_again(store
     assert (result.fetched, result.failed, len(waits)) == (18, (newest,), 20)
     assert nba.boxscores()[-1] == ORL[-2].game.game_id
     assert store.attempts() == {newest: 1}
+
+
+def test_remaining_leaves_out_a_game_given_up_mid_run(store):
+    for box in ORL[:5]:
+        store.add(box)
+    sixth = ORL[5].game.game_id
+    store.failed(sixth)
+    store.failed(sixth)  # two runs already failed on it
+    result, _ = run(Nba(f"boxscore_{sixth}.json"), store, max_games=5)
+    # Games 7 to 10 read, so the sixth's third failure counts and it is given up: the
+    # games still to try are the nine after the tenth, not the sixth.
+    assert (result.fetched, result.failed, store.attempts()) == (4, (sixth,), {sixth: 3})
+    assert result.remaining == len(ORL[10:]) == 9

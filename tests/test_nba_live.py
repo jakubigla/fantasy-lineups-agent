@@ -418,3 +418,32 @@ def test_a_broken_response_is_a_source_failure_not_a_crash(error, caplog):
     t = Transport(error, error)
     assert NbaLive(transport=t).boxscore("0022600300") is None
     assert len(caplog.records) == 2
+
+
+def test_after_the_cdns_first_refusal_one_client_reads_only_the_origin():
+    t = Transport(
+        http_error(403),
+        recorded("scoreboard_2026-12-01.json"),
+        recorded("boxscore_0022600300.json"),
+    )
+    live = NbaLive(transport=t)
+    assert live.scoreboard() and live.boxscore("0022600300") is not None
+    hosts = [urllib.parse.urlsplit(req.full_url).hostname for req, _ in t.requests]
+    assert hosts == [CDN_HOST, ORIGIN_HOST, ORIGIN_HOST]
+    assert NbaLive(transport=Transport(recorded("scoreboard_2026-12-01.json"))).scoreboard()
+
+
+def test_a_recording_transport_logs_each_request_before_sending_it():
+    seen: list[tuple[str, str]] = []
+    t = Transport(b'{"ok": true}')
+    send = pinned.recording(lambda m, u: seen.append((m, u)), t)
+    assert get_json(SCOREBOARD_URL, host=CDN_HOST, timeout_s=1, transport=send) == {"ok": True}
+    assert seen == [("GET", SCOREBOARD_URL)] and len(t.requests) == 1
+
+
+def test_a_recording_transport_defaults_to_the_network(monkeypatch):
+    sent = []
+    monkeypatch.setattr(pinned, "_urlopen", lambda req, timeout_s: sent.append(req) or b"{}")
+    send = pinned.recording(lambda m, u: None)
+    assert get_json(SCOREBOARD_URL, host=CDN_HOST, timeout_s=1, transport=send) == {}
+    assert len(sent) == 1

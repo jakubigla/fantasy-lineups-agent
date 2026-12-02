@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-__all__ = ["USER_AGENT", "SourceError", "Transport", "get_json"]
+__all__ = ["USER_AGENT", "SourceError", "Transport", "get_json", "recording"]
 
 USER_AGENT = "fantasy-lineups-agent"
 
@@ -47,6 +47,18 @@ _OPENER = _build_opener()
 def _urlopen(req: urllib.request.Request, timeout_s: float) -> bytes:
     with _OPENER.open(req, timeout=timeout_s) as resp:
         return resp.read()
+
+
+def recording(sink: Callable[[str, str], None], transport: Transport | None = None) -> Transport:
+    """``transport`` (the network by default), telling ``sink`` the method and URL of each
+    request before it is sent: the request log of a watch pass."""
+    send = transport or _urlopen
+
+    def record(req: urllib.request.Request, timeout_s: float) -> bytes:
+        sink(req.get_method(), req.full_url)
+        return send(req, timeout_s)
+
+    return record
 
 
 def _check_url(url: str, host: str) -> None:

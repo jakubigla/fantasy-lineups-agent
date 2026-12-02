@@ -1,0 +1,915 @@
+"""Watch passes for overnight roto adds (ADR 0002): read the night, decide, record. No write.
+
+A pass runs for the roto account while ``[adds] mode`` is not ``off``: NBA.com's scoreboard and
+box scores, events (who gains when a player is out is learned from the season's box scores in
+``signals/nba_history``), then, only when there is an event, each roto league's team page and
+free-agent list, candidates, ``decide_add`` (Claude, with the posts of every post source) and
+``validate_add``. With ``off`` nothing is fetched at all.
+
+``shadow`` records each decision and writes nothing: the Yahoo session a pass gets is wrapped
+so it can only read a page (``fetch``), and the add page is never loaded. A shadow "would
+add" counts against the caps for the rest of the fantasy day, as a real add would: the player
+leaves the free agents and the drop leaves the droppable list. ``live`` is refused until #20
+gives the watcher its ``writer``: the one place a validated decision is handed on.
+
+Each pass saves its inputs under ``<data>/nights/<fantasy date>/<HHMMSS>/`` (Yahoo pages
+sanitized, as fixtures are; kept ``NIGHTS_KEPT_DAYS``) with what it decided and its request
+log, so ``replay`` re-runs the decision on a recorded night.
+"""
+
+import contextlib
+import gzip
+import hashlib
+import json
+import logging
+import shutil
+import sqlite3
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, datetime, timedelta, tzinfo
+from pathlib import Path
+from typing import Any, Protocol
+from zoneinfo import ZoneInfo
+
+from lineups_agent import paths
+from lineups_agent.adviser.adds import AddDecision, decide_add
+from lineups_agent.adviser.claude import AddAdviser, NoAnswer
+from lineups_agent.browser.session import (
+    BrowserBusy,
+    FetchFailed,
+    NeedsLogin,
+    PageBudgetExceeded,
+    PageResult,
+)
+from lineups_agent.config import AddsConfig, Config
+from lineups_agent.engine.droppable import Droppable, DroppableStore
+from lineups_agent.engine.events import detect
+from lineups_agent.models import (
+    AddAnswer,
+    Event,
+    FreeAgent,
+    LeagueInfo,
+    NbaBoxScore,
+    NbaGame,
+    NbaPlayerLine,
+    SocialPost,
+    TeamPage,
+)
+from lineups_agent.names import normalize_name
+from lineups_agent.sanitize import sanitize
+from lineups_agent.scheduler import WATCH_LEAD, Slate, fantasy_date
+from lineups_agent.signals.http import Transport, recording
+from lineups_agent.signals.nba_history import BackfillResult, BoxScoreStore, backfill
+from lineups_agent.signals.nba_live import NbaLive
+from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
+from lineups_agent.state import StateStore
+from lineups_agent.yahoo import urls
+from lineups_agent.yahoo.parsers import ParseError, parse_free_agents, parse_team_page
+
+__all__ = [
+    "AddsWatcher",
+    "LeagueDecision",
+    "LeagueRead",
+    "PassInputs",
+    "RecordedPass",
+    "WatchResult",
+    "decide_pass",
+    "load_night",
+    "replay",
+    "replay_lines",
+    "summary_lines",
+]
+
+log = logging.getLogger(__name__)
+
+NIGHTS_KEPT_DAYS = 30
+POSTS_WINDOW = timedelta(hours=12)  # posts older than this are no longer passed on
+BACKFILL_MAX_GAMES = 100  # per day pass, at one game a second
+LAST_PASS = "adds:last_pass"  # state DB key: the last watch pass, for status
+DECISION = "adds_decision"  # event kind: one league's decision in one pass
+PASS = "adds_pass"  # event kind: one watch pass
+_IN = "inputs.json.gz"
+_OUT = "result.json"
+_REQUESTS = "requests.json"
+
+
+class Reader(Protocol):
+    def fetch(self, url: str) -> PageResult: ...
+
+
+# Opens the roto account's Yahoo session: the session and the account's leagues.
+YahooOpener = Callable[[], AbstractContextManager[tuple[Any, Sequence[LeagueInfo]]]]
+
+
+class Writer(Protocol):
+    """#20's add/drop save: gets the open session and one validated decision; says what it
+    did, in one line for the summary."""
+
+    def __call__(self, session: Any, league: LeagueInfo, decision: AddDecision) -> str: ...
+
+
+class _Adviser(Protocol):
+    def decide(
+        self, league_id: str, packet: dict, timeout_s: int, today: date
+    ) -> AddAnswer | NoAnswer: ...
+
+
+@dataclass(frozen=True)
+class LeagueRead:
+    """One roto league as a pass read it."""
+
+    league: LeagueInfo
+    team_html: str  # sanitized
+    players_html: str  # the free-agent list, sanitized
+    adds_today: int  # adds in this league this fantasy day before the pass
+    added: tuple[str, ...] = ()  # Yahoo ids added today: no longer free agents
+    dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped
+
+
+@dataclass(frozen=True)
+class PassInputs:
+    """Everything a pass decides on: what it records and a replay reads back."""
+
+    at: datetime  # aware, in the local zone Yahoo showed tip times in
+    fdate: date
+    games: tuple[NbaBoxScore, ...]  # tonight's box scores: started, final, or about to tip
+    posts: tuple[SocialPost, ...]  # every post of the night so far, newest first
+    droppable: tuple[Droppable, ...]  # every league's list, after the pass's roster upkeep
+    leagues: tuple[LeagueRead, ...]
+    adds_tonight: int  # adds in every league this fantasy day before the pass
+    adds_per_league_day: int
+    adds_per_night: int | None
+
+
+@dataclass(frozen=True)
+class LeagueDecision:
+    league: LeagueInfo
+    decision: AddDecision
+    evidence: tuple[str, ...] = ()  # the events behind the add
+    outcome: str = ""  # what was done with it: "shadow", or the writer's line
+
+
+@dataclass(frozen=True)
+class WatchResult:
+    result: str  # "ok", "refused", "browser_busy", "needs_login", "page_budget", "yahoo: ..."
+    slate: Slate | None
+    events: tuple[Event, ...] = ()
+    decisions: tuple[LeagueDecision, ...] = ()
+    unread: tuple[tuple[str, str], ...] = ()  # (league id, why) for leagues not read
+    requests: tuple[tuple[str, str], ...] = ()  # (method, URL), every request of the pass
+
+
+@dataclass(frozen=True)
+class RecordedPass:
+    path: Path
+    inputs: PassInputs
+    answers: Mapping[str, AddAnswer | NoAnswer]  # what Claude said, per league asked
+    decisions: tuple[dict, ...]  # what the night decided, as recorded
+
+
+# --- the decision, shared by the night and the replay ------------------------------------
+
+
+class _Posts:
+    """A post source over the posts a pass already holds."""
+
+    def __init__(self, posts: Sequence[SocialPost]) -> None:
+        self._posts = tuple(posts)
+
+    def latest(self, since: datetime) -> tuple[SocialPost, ...]:
+        return tuple(p for p in self._posts if p.posted_at >= since)
+
+
+def _evidence(add: FreeAgent, events: Sequence[Event]) -> tuple[str, ...]:
+    name = normalize_name(add.name)
+    return tuple(
+        f"{e.player}: {e.reason}"
+        for e in events
+        if e.team.upper() == add.nba_team.upper()
+        and name in {normalize_name(b) for b in e.beneficiaries}
+    )
+
+
+def _none(league_id: str, reason: str) -> AddDecision:
+    return AddDecision(league_id, None, None, None, reason)
+
+
+def decide_pass(
+    inputs: PassInputs,
+    history: Sequence[NbaBoxScore],
+    adviser: _Adviser,
+    *,
+    timeout_s: int,
+) -> tuple[tuple[Event, ...], tuple[LeagueDecision, ...]]:
+    """Each league's decision on ``inputs``, with ``history`` (the season's earlier box
+    scores) for the events; the events too. Pure but for Claude. A league whose pages can't
+    be read gets no add and says why."""
+    tz = inputs.at.tzinfo
+    assert tz is not None
+    pages: list[tuple[LeagueRead, TeamPage, list[FreeAgent]] | tuple[LeagueRead, str]] = []
+    positions: dict[str, tuple[str, ...]] = {}
+    for read in inputs.leagues:
+        lg = read.league
+        try:
+            page = parse_team_page(read.team_html, lg.league_id, lg.team_id, inputs.fdate, tz)
+            agents = parse_free_agents(read.players_html, inputs.fdate)
+        except ParseError as e:
+            pages.append((read, f"no add: could not read Yahoo ({e})"))
+            continue
+        positions |= {a.name: a.positions for a in agents}
+        pages.append((read, page, agents))
+    events = detect(inputs.games, history, positions=positions)
+
+    caps = AddsConfig(
+        mode="shadow",
+        adds_per_league_day=inputs.adds_per_league_day,
+        adds_per_night=inputs.adds_per_night,
+    )
+    tonight = inputs.adds_tonight
+    decided: list[LeagueDecision] = []
+    for item in pages:
+        if len(item) == 2:
+            read, why = item
+            decided.append(LeagueDecision(read.league, _none(read.league.league_id, why)))
+            continue
+        read, page, agents = item
+        lid = read.league.league_id
+        dropped = {normalize_name(n) for n in read.dropped}
+        decision = decide_add(
+            adviser,  # type: ignore[arg-type]  # any object with AddAdviser.decide
+            read.league,
+            page,
+            [a for a in agents if a.yahoo_id not in read.added],
+            events,
+            [
+                e
+                for e in inputs.droppable
+                if e.league == lid and normalize_name(e.player) not in dropped
+            ],
+            sources=[_Posts(inputs.posts)],
+            since=inputs.at - POSTS_WINDOW,
+            adds_today=read.adds_today,
+            adds_tonight=tonight,
+            caps=caps,
+            timeout_s=timeout_s,
+            now=inputs.at,
+            games=inputs.games,
+        )
+        evidence = _evidence(decision.add, events) if decision.add else ()
+        if decision.add is not None:
+            tonight += 1
+        decided.append(LeagueDecision(read.league, decision, evidence))
+    return events, tuple(decided)
+
+
+# --- recording -----------------------------------------------------------------------------
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    raise TypeError(f"not JSON: {type(value).__name__}")
+
+
+def _dt(text: str, tz: tzinfo) -> datetime:
+    return datetime.fromisoformat(text).astimezone(tz)
+
+
+def _day(text: str | None) -> date | None:
+    return date.fromisoformat(text) if text else None
+
+
+def _league_from(raw: dict) -> LeagueInfo:
+    return LeagueInfo(
+        **{**raw, "season_start": _day(raw["season_start"]), "season_end": _day(raw["season_end"])}
+    )
+
+
+def _box_from(raw: dict) -> NbaBoxScore:
+    game = raw["game"]
+    return NbaBoxScore(
+        game=NbaGame(**{**game, "tip": datetime.fromisoformat(game["tip"])}),
+        players=tuple(NbaPlayerLine(**p) for p in raw["players"]),
+    )
+
+
+def _post_from(raw: dict) -> SocialPost:
+    return SocialPost(**{**raw, "posted_at": datetime.fromisoformat(raw["posted_at"])})
+
+
+def _droppable_from(raw: dict) -> Droppable:
+    return Droppable(**{**raw, "until": _day(raw["until"])})
+
+
+def _answer_json(answer: AddAnswer | NoAnswer) -> dict:
+    if isinstance(answer, NoAnswer):
+        return {"no_answer": answer.reason, "detail": answer.detail}
+    return {k: v for k, v in asdict(answer).items() if k != "league_id"}
+
+
+def _answer_from(league_id: str, raw: dict) -> AddAnswer | NoAnswer:
+    if "no_answer" in raw:
+        return NoAnswer(raw["no_answer"], raw["detail"])
+    return AddAnswer(league_id=league_id, **raw)
+
+
+def _inputs_json(inputs: PassInputs, tz_name: str) -> dict:
+    raw = asdict(inputs)
+    raw["tz"] = tz_name
+    for league in raw["leagues"]:
+        league.pop("team_html")
+        league.pop("players_html")
+    return raw
+
+
+def _inputs_from(raw: dict, folder: Path) -> PassInputs:
+    tz = ZoneInfo(raw["tz"])
+    reads = []
+    for item in raw["leagues"]:
+        league = _league_from(item["league"])
+        lid = league.league_id
+        reads.append(
+            LeagueRead(
+                league=league,
+                team_html=(folder / f"team_{lid}.html").read_text(encoding="utf-8"),
+                players_html=(folder / f"players_{lid}.html").read_text(encoding="utf-8"),
+                adds_today=item["adds_today"],
+                added=tuple(item["added"]),
+                dropped=tuple(item["dropped"]),
+            )
+        )
+    return PassInputs(
+        at=_dt(raw["at"], tz),
+        fdate=date.fromisoformat(raw["fdate"]),
+        games=tuple(_box_from(b) for b in raw["games"]),
+        posts=tuple(_post_from(p) for p in raw["posts"]),
+        droppable=tuple(_droppable_from(d) for d in raw["droppable"]),
+        leagues=tuple(reads),
+        adds_tonight=raw["adds_tonight"],
+        adds_per_league_day=raw["adds_per_league_day"],
+        adds_per_night=raw["adds_per_night"],
+    )
+
+
+def _decision_json(d: LeagueDecision) -> dict:
+    x = d.decision
+    return {
+        "league": x.league_id,
+        "league_name": d.league.name,
+        "add": {"id": x.add.yahoo_id, "name": x.add.name} if x.add else None,
+        "drop": {"id": x.drop.yahoo_id, "name": x.drop.name} if x.drop else None,
+        "reason": x.reason,
+        "problems": list(x.problems),
+        "confidence": x.answer.confidence if x.answer else None,
+        "horizon_days": x.answer.horizon_days if x.answer else None,
+        "evidence": list(d.evidence),
+        "outcome": d.outcome,
+    }
+
+
+def _event_json(e: Event) -> dict:
+    return {
+        "key": e.key,
+        "kind": e.kind,
+        "player": e.player,
+        "team": e.team,
+        "reason": e.reason,
+        "beneficiaries": list(e.beneficiaries),
+    }
+
+
+def _pass_dir(nights: Path, inputs: PassInputs) -> Path:
+    return nights / inputs.fdate.isoformat() / inputs.at.strftime("%H%M%S")
+
+
+def _record(
+    nights: Path,
+    inputs: PassInputs,
+    tz_name: str,
+    result: WatchResult,
+    answers: Mapping[str, AddAnswer | NoAnswer],
+) -> Path:
+    folder = _pass_dir(nights, inputs)
+    folder.mkdir(parents=True, exist_ok=True)
+    for read in inputs.leagues:
+        lid = read.league.league_id
+        (folder / f"team_{lid}.html").write_text(read.team_html, encoding="utf-8")
+        (folder / f"players_{lid}.html").write_text(read.players_html, encoding="utf-8")
+    body = json.dumps(_inputs_json(inputs, tz_name), default=_jsonable).encode()
+    (folder / _IN).write_bytes(gzip.compress(body))
+    out = {
+        "result": result.result,
+        "events": [_event_json(e) for e in result.events],
+        "decisions": [_decision_json(d) for d in result.decisions],
+        "answers": {lid: _answer_json(a) for lid, a in answers.items()},
+        "unread": [list(u) for u in result.unread],
+    }
+    (folder / _OUT).write_text(json.dumps(out, indent=1), encoding="utf-8")
+    (folder / _REQUESTS).write_text(
+        json.dumps([list(r) for r in result.requests], indent=0), encoding="utf-8"
+    )
+    return folder
+
+
+def load_night(nights: Path, fdate: date) -> list[RecordedPass]:
+    """The recorded passes of fantasy date ``fdate``, oldest first."""
+    night = nights / fdate.isoformat()
+    passes = []
+    for folder in sorted(p for p in night.glob("*") if (p / _IN).exists()):
+        inputs = _inputs_from(json.loads(gzip.decompress((folder / _IN).read_bytes())), folder)
+        out = json.loads((folder / _OUT).read_text(encoding="utf-8"))
+        answers = {lid: _answer_from(lid, raw) for lid, raw in out["answers"].items()}
+        passes.append(RecordedPass(folder, inputs, answers, tuple(out["decisions"])))
+    return passes
+
+
+def _prune(nights: Path, today: date) -> None:
+    """Remove the nights older than ``NIGHTS_KEPT_DAYS``."""
+    oldest = today - timedelta(days=NIGHTS_KEPT_DAYS)
+    for night in nights.glob("*"):
+        with contextlib.suppress(ValueError):
+            if night.is_dir() and date.fromisoformat(night.name) < oldest:
+                shutil.rmtree(night, ignore_errors=True)
+
+
+# --- replay -------------------------------------------------------------------------------
+
+
+class _Recorded:
+    """Claude's recorded answers, given back as they were."""
+
+    def __init__(self, answers: Mapping[str, AddAnswer | NoAnswer]) -> None:
+        self._answers = answers
+
+    def decide(
+        self, league_id: str, packet: dict, timeout_s: int, today: date
+    ) -> AddAnswer | NoAnswer:
+        return self._answers.get(league_id) or NoAnswer(
+            "exit", "replay: the night asked Claude nothing here"
+        )
+
+
+def replay(
+    nights: Path,
+    fdate: date,
+    history: Sequence[NbaBoxScore],
+    adviser: _Adviser | None = None,
+    *,
+    timeout_s: int = 180,
+) -> list[tuple[RecordedPass, tuple[LeagueDecision, ...]]]:
+    """Each recorded pass of ``fdate`` decided again: with ``adviser`` (the real add call),
+    else with the answers Claude gave that night, which gives the night's decisions back."""
+    out = []
+    for recorded in load_night(nights, fdate):
+        asked = adviser or _Recorded(recorded.answers)
+        _, decided = decide_pass(recorded.inputs, history, asked, timeout_s=timeout_s)
+        out.append((recorded, decided))
+    return out
+
+
+# --- the summary -----------------------------------------------------------------------------
+
+
+def decision_line(at: str, d: Mapping[str, Any]) -> str:
+    """One recorded decision as the summary shows it."""
+    where = d.get("league_name") or d["league"]
+    if d.get("add"):
+        drop = f" for {d['drop']['name']}" if d.get("drop") else " into an open spot"
+        verb = "would add" if d.get("outcome", "shadow") == "shadow" else "added"
+        parts = [d["reason"]]
+        if d.get("evidence"):
+            parts.append("evidence: " + "; ".join(d["evidence"]))
+        if d.get("confidence"):
+            parts.append(f"confidence {d['confidence']}, about {d['horizon_days']} days")
+        line = f"{at} {verb} {d['add']['name']}{drop} in {where} — " + ", ".join(parts)
+        if d.get("outcome") not in (None, "", "shadow"):
+            line += f" ({d['outcome']})"
+        return line
+    return f"{at} {where}: {d['reason']}"
+
+
+def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
+    """The night's adds for the summary, from the state DB's events: every add and every
+    rejected choice of Claude's, each with its time; a skip once per league and reason, with
+    how many passes gave it; and how many passes ran."""
+    lines: list[str] = []
+    skips: dict[tuple[str, str], list[str]] = {}
+    passes = 0
+    for e in events:
+        p = e["payload"]
+        if p.get("fdate") != fdate.isoformat():
+            continue
+        at = e["at"].astimezone(tz).strftime("%H:%M")
+        if e["kind"] == PASS:
+            passes += 1
+            continue
+        if p.get("add") or p.get("problems"):
+            lines.append(decision_line(at, p))
+        else:
+            skips.setdefault((p.get("league_name") or p["league"], p["reason"]), []).append(at)
+    for (where, reason), times in skips.items():
+        more = f", then {len(times) - 1} more passes" if len(times) > 1 else ""
+        lines.append(f"{where}: {reason} ({times[0]}{more})")
+    if passes:
+        lines.append(f"{passes} watch passes")
+    return lines
+
+
+# --- the watch pass ---------------------------------------------------------------------------
+
+
+class _Reading:
+    """The only face of the Yahoo session a watch pass uses: a page read, logged."""
+
+    def __init__(self, session: Reader, requests: list[tuple[str, str]]) -> None:
+        self._session = session
+        self._requests = requests
+
+    def fetch(self, url: str) -> PageResult:
+        self._requests.append(("GET", url))
+        return self._session.fetch(url)
+
+
+class _Remembering:
+    """The add call, asked again only when the packet changed (its time aside)."""
+
+    def __init__(self, adviser: _Adviser, store: StateStore, fdate: date) -> None:
+        self._adviser = adviser
+        self._store = store
+        self._fdate = fdate
+        self.answers: dict[str, AddAnswer | NoAnswer] = {}
+
+    def decide(
+        self, league_id: str, packet: dict, timeout_s: int, today: date
+    ) -> AddAnswer | NoAnswer:
+        same = {k: v for k, v in packet.items() if k != "generated_at"}
+        digest = hashlib.sha256(json.dumps(same, sort_keys=True).encode()).hexdigest()[:24]
+        key = f"add:{digest}"
+        cached = self._store.cached_answer(league_id, self._fdate, key)
+        if cached is not None:
+            answer: AddAnswer | NoAnswer = _answer_from(league_id, json.loads(cached))
+        else:
+            answer = self._adviser.decide(league_id, packet, timeout_s, today)
+            if isinstance(answer, AddAnswer):
+                self._store.cache_answer(
+                    league_id, self._fdate, key, json.dumps(_answer_json(answer))
+                )
+        self.answers[league_id] = answer
+        return answer
+
+
+def _slate(board: Sequence[NbaGame], now: datetime) -> Slate:
+    tips = [g.tip for g in board]
+    final = bool(board) and all(g.status == 3 for g in board)
+    return Slate(
+        game_ids=frozenset(g.game_id for g in board),
+        first_tip=min(tips, default=None),
+        last_tip=max(tips, default=None),
+        all_final_at=now if final else None,
+    )
+
+
+def _watched(game: NbaGame, now: datetime) -> bool:
+    """Its box score is worth reading: started, final, or about to tip (the inactive list)."""
+    return game.status >= 2 or game.tip - now <= WATCH_LEAD
+
+
+@dataclass
+class _Night:
+    """The posts seen so far on one fantasy date, kept across passes."""
+
+    fdate: date | None = None
+    posts: dict[tuple[str, str], SocialPost] = field(default_factory=dict)
+
+
+class AddsWatcher:
+    """Runs watch passes. Built once by the daemon; each ``run`` takes the config of the
+    moment, so a reload applies."""
+
+    def __init__(
+        self,
+        store: StateStore,
+        *,
+        droppable: DroppableStore,
+        history: BoxScoreStore,
+        nights: Path | None = None,
+        adviser: Callable[[Config], _Adviser] | None = None,
+        transport: Transport | None = None,
+        x_sources: Mapping[str, XFactory] = X_SOURCES,
+        writer: Writer | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        alert: Callable[[str, str, str, datetime], Any] | None = None,
+    ) -> None:
+        self._store = store
+        self._droppable = droppable
+        self._history = history
+        self._nights = nights or paths.data_dir() / "nights"
+        self._make_adviser = adviser or (
+            lambda cfg: AddAdviser(cfg.claude, store, cfg.adds.claude_daily_cap)
+        )
+        self._transport = transport
+        self._x_sources = x_sources
+        self._writer = writer  # None: nothing is ever written (#20 passes its save)
+        self._sleep = sleep
+        self._alert = alert
+        self._adviser: _Adviser | None = None
+        self._night = _Night()
+
+    def terminate_running(self) -> None:
+        """Stop a running add call; no-op when idle."""
+        stop = getattr(self._adviser, "terminate_running", None)
+        if stop is not None:
+            stop()
+
+    # -- the pass ----------------------------------------------------------------------------
+
+    def run(
+        self, now: datetime, cfg: Config, yahoo: YahooOpener, *, backfill: bool = False
+    ) -> WatchResult | None:
+        """One watch pass at ``now``. None with adds off: nothing is fetched. ``backfill``
+        (with the day passes) first fetches the season's final box scores the store lacks."""
+        mode = cfg.adds.mode
+        if mode == "off":
+            return None
+        fdate = fantasy_date(now, cfg.fantasy_day_tz)
+        writer = self._writer if mode == "live" else None  # shadow never writes
+        if mode != "shadow" and writer is None:
+            reason = f"adds mode {mode!r} refused: live arrives with #20"
+            self._log(
+                PASS, {"fdate": fdate.isoformat(), "result": "refused", "reason": reason}, now
+            )
+            self._status(now, {"mode": mode, "result": "refused", "reason": reason})
+            return WatchResult("refused", None)
+        requests: list[tuple[str, str]] = []
+        transport = recording(lambda m, u: requests.append((m, u)), self._transport)
+        nba = NbaLive(transport=transport)
+        if backfill:
+            self._backfill(nba, now)
+        board = nba.scoreboard()
+        slate = _slate(board, now)
+        games = tuple(
+            box for g in board if _watched(g, now) if (box := nba.boxscore(g.game_id)) is not None
+        )
+        posts = self._posts(cfg.adds, now, fdate, transport)
+        history = self._season({t for b in games for t in (b.game.home, b.game.away)})
+        events = detect(games, history, positions={})
+
+        empty = PassInputs(
+            at=now,
+            fdate=fdate,
+            games=games,
+            posts=posts,
+            droppable=(),
+            leagues=(),
+            adds_tonight=0,
+            adds_per_league_day=cfg.adds.adds_per_league_day,
+            adds_per_night=cfg.adds.adds_per_night,
+        )
+        self._adviser = None
+        outcome = _Outcome(empty, requests)
+        if events:
+            outcome = self._with_yahoo(empty, cfg, yahoo, history, requests, writer)
+        result = WatchResult(
+            result=outcome.result,
+            slate=slate,
+            events=outcome.events or events,
+            decisions=outcome.decisions,
+            unread=tuple(outcome.unread),
+            requests=tuple(requests),
+        )
+        self._finish(cfg, outcome.inputs, result, outcome.answers)
+        return result
+
+    def _with_yahoo(
+        self,
+        base: PassInputs,
+        cfg: Config,
+        yahoo: YahooOpener,
+        history: Sequence[NbaBoxScore],
+        requests: list[tuple[str, str]],
+        writer: Writer | None,
+    ) -> "_Outcome":
+        """Read each roto league and decide, inside one Yahoo session."""
+        out = _Outcome(base, requests)
+        try:
+            with yahoo() as (session, leagues):
+                reader = _Reading(session, requests)
+                reads: list[LeagueRead] = []
+                taken = self._taken(base.at, base.fdate)
+                for lg in leagues:
+                    if lg.scoring != "roto" or lg.league_id in cfg.skip_leagues:
+                        continue
+                    try:
+                        reads.append(self._read(reader, lg, base, taken.get(lg.league_id)))
+                    except (FetchFailed, ParseError) as e:
+                        out.unread.append((lg.league_id, f"could not read Yahoo: {e}"))
+                out.inputs = replace(
+                    base,
+                    droppable=tuple(self._droppable.all(base.fdate)),
+                    leagues=tuple(reads),
+                    adds_tonight=sum(len(t[0]) for t in taken.values()),
+                )
+                adviser = _Remembering(self._make_adviser(cfg), self._store, base.fdate)
+                self._adviser = adviser._adviser
+                out.events, decided = decide_pass(
+                    out.inputs, history, adviser, timeout_s=cfg.claude.day_timeout_s
+                )
+                out.answers = adviser.answers
+                out.decisions = tuple(_hand_off(writer, session, d) for d in decided)
+        except BrowserBusy:
+            out.result = "browser_busy"
+        except NeedsLogin as e:
+            out.result = "needs_login"
+            if self._alert is not None:
+                self._alert(
+                    "login:roto",
+                    "Yahoo login needed",
+                    f"The roto account needs a login: run `lineups login roto`. ({e.reason})",
+                    base.at,
+                )
+        except PageBudgetExceeded:
+            out.result = "page_budget"
+        except (FetchFailed, ParseError) as e:
+            out.result = f"yahoo: {e}"
+        return out
+
+    def _read(
+        self,
+        reader: _Reading,
+        lg: LeagueInfo,
+        base: PassInputs,
+        taken: tuple[list[str], list[str]] | None,
+    ) -> LeagueRead:
+        lid = lg.league_id
+        team = sanitize(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
+        players = sanitize(reader.fetch(urls.free_agents(lid)).html)
+        tz = base.at.tzinfo
+        assert tz is not None
+        page = parse_team_page(team, lid, lg.team_id, base.fdate, tz)
+        self.upkeep(lg, page, base.at)
+        added, dropped = taken or ([], [])
+        return LeagueRead(lg, team, players, len(added), tuple(added), tuple(dropped))
+
+    def upkeep(self, league: LeagueInfo, page: TeamPage, now: datetime) -> None:
+        """Droppable upkeep after a whole-roster read: retire who left the team. Never
+        raises: a broken droppable file must not stop a pass."""
+        try:
+            gone = self._droppable.retire(league.league_id, [r.name for r in page.rows])
+        except Exception as e:  # noqa: BLE001 - upkeep is best effort
+            log.warning("droppable upkeep failed for %s: %s", league.league_id, e)
+            return
+        for entry in gone:
+            self._log(
+                "droppable_retired",
+                {"league": league.league_id, "player": entry.player, "id": entry.id},
+                now,
+            )
+
+    def _taken(self, now: datetime, fdate: date) -> dict[str, tuple[list[str], list[str]]]:
+        """Per league, the adds of fantasy date ``fdate`` so far: (added ids, dropped
+        names)."""
+        taken: dict[str, tuple[list[str], list[str]]] = {}
+        for e in self._store.events(now - timedelta(days=2), [DECISION]):
+            p = e["payload"]
+            if p.get("fdate") != fdate.isoformat() or not p.get("add"):
+                continue
+            added, dropped = taken.setdefault(p["league"], ([], []))
+            added.append(p["add"]["id"])
+            if p.get("drop"):
+                dropped.append(p["drop"]["name"])
+        return taken
+
+    # -- signals -----------------------------------------------------------------------------
+
+    def _backfill(self, nba: NbaLive, now: datetime) -> None:
+        try:
+            done: BackfillResult | None = backfill(
+                nba, self._history, max_games=BACKFILL_MAX_GAMES, sleep=self._sleep
+            )
+        except sqlite3.Error as e:
+            log.warning("nba history: backfill failed: %s", e)
+            done = None
+        payload = {"error": "the history store failed"} if done is None else asdict(done)
+        self._store.set_value("adds:backfill", json.dumps({"at": now.isoformat(), **payload}))
+
+    def _season(self, teams: set[str]) -> tuple[NbaBoxScore, ...]:
+        """The season's box scores of ``teams``; none when the store fails, so who gains
+        falls back to the position rule."""
+        if not teams:
+            return ()
+        try:
+            return self._history.season(teams)
+        except sqlite3.Error as e:
+            log.warning("nba history: could not read the season (%s); by position tonight", e)
+            return ()
+
+    def _posts(
+        self, adds: AddsConfig, now: datetime, fdate: date, transport: Transport
+    ) -> tuple[SocialPost, ...]:
+        """The night's posts: those kept from earlier passes of ``fdate`` and the new ones,
+        within ``POSTS_WINDOW``. Sources poll from their own cursors, so a post read once is
+        not read again: it is kept here and in the night's recording."""
+        if self._night.fdate != fdate:
+            self._night = _Night(fdate, {(p.source, p.post_id): p for p in self._recorded(fdate)})
+        since = now - POSTS_WINDOW
+        sources = post_sources(adds, self._store, transport, self._x_sources)
+        with contextlib.suppress(Exception):  # a source broke its promise not to raise
+            for p in collect(sources, since):
+                self._night.posts[(p.source, p.post_id)] = p
+        kept = [p for p in self._night.posts.values() if p.posted_at >= since]
+        return tuple(sorted(kept, key=lambda p: p.posted_at, reverse=True))
+
+    def _recorded(self, fdate: date) -> tuple[SocialPost, ...]:
+        """The posts of the last recorded pass of ``fdate``, after a restart."""
+        night = self._nights / fdate.isoformat()
+        for folder in sorted(night.glob("*"), reverse=True):
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                raw = json.loads(gzip.decompress((folder / _IN).read_bytes()))
+                return tuple(_post_from(p) for p in raw["posts"])
+        return ()
+
+    # -- record --------------------------------------------------------------------------------
+
+    def _finish(
+        self,
+        cfg: Config,
+        inputs: PassInputs,
+        result: WatchResult,
+        answers: Mapping[str, AddAnswer | NoAnswer],
+    ) -> None:
+        now, fdate = inputs.at, inputs.fdate
+        for d in result.decisions:
+            self._log(DECISION, {"fdate": fdate.isoformat(), **_decision_json(d)}, now)
+        for lid, why in result.unread:
+            self._log(DECISION, {"fdate": fdate.isoformat(), "league": lid, "reason": why}, now)
+        try:
+            _prune(self._nights, fdate)
+            _record(self._nights, inputs, cfg.local_tz, result, answers)
+        except OSError as e:
+            log.warning("adds: could not record the pass: %s", e)
+        posts = len(inputs.posts)
+        would = sum(1 for d in result.decisions if d.decision.add is not None)
+        summary = {
+            "fdate": fdate.isoformat(),
+            "result": result.result,
+            "games": len(inputs.games),
+            "events": len(result.events),
+            "leagues": len(inputs.leagues),
+            "adds": would,
+            "posts": posts,
+            "requests": len(result.requests),
+            "posts_sent": sum(1 for m, _ in result.requests if m != "GET"),
+        }
+        self._log(PASS, summary, now)
+        self._status(now, {"mode": cfg.adds.mode, **summary})
+
+    def _status(self, now: datetime, payload: dict) -> None:
+        self._store.set_value(LAST_PASS, json.dumps({"at": now.isoformat(), **payload}))
+
+    def _log(self, kind: str, payload: dict, now: datetime) -> None:
+        self._store.log(kind, {"account": "roto", **payload}, now)
+
+
+def _hand_off(writer: Writer | None, session: Any, d: LeagueDecision) -> LeagueDecision:
+    """The one place a validated decision goes on: to #20's writer in live; in shadow
+    (``writer`` None) it is recorded only."""
+    if d.decision.add is None:
+        return d
+    if writer is None:
+        return replace(d, outcome="shadow")
+    return replace(d, outcome=writer(session, d.league, d.decision))
+
+
+@dataclass
+class _Outcome:
+    inputs: PassInputs
+    requests: list[tuple[str, str]]
+    result: str = "ok"
+    events: tuple[Event, ...] = ()
+    decisions: tuple[LeagueDecision, ...] = ()
+    unread: list[tuple[str, str]] = field(default_factory=list)
+    answers: Mapping[str, AddAnswer | NoAnswer] = field(default_factory=dict)
+
+
+def replay_lines(passes: Sequence[tuple[RecordedPass, Sequence[LeagueDecision]]]) -> list[str]:
+    """What a replay decided, pass by pass, each line saying whether the night decided the
+    same (the same add and drop)."""
+    lines = []
+    for recorded, decided in passes:
+        at = recorded.inputs.at.strftime("%H:%M")
+        if not decided:
+            lines.append(f"{at} no league read (no event, or Yahoo not read)")
+        night = {d["league"]: d for d in recorded.decisions}
+        for d in decided:
+            now = {**_decision_json(d), "outcome": "shadow"}
+            then = night.get(d.league.league_id)
+            if then is not None and (then["add"], then["drop"]) == (now["add"], now["drop"]):
+                verdict = "same as the night"
+            elif then is None:
+                verdict = "the night decided nothing here"
+            else:
+                verdict = "the night: " + decision_line(at, then)
+            lines.append(f"{decision_line(at, now)}  [{verdict}]")
+    return lines

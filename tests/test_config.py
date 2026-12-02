@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from lineups_agent import paths
-from lineups_agent.config import ClaudeConfig, load_config, set_mode
+from lineups_agent.config import ClaudeConfig, load_config, set_adds_mode, set_mode
 
 
 def test_missing_file_gives_defaults(tmp_path):
@@ -115,8 +115,8 @@ def test_claude_paths_overridable(tmp_path):
 def test_adds_section_defaults_to_off(tmp_path):
     a = load_config(tmp_path / "none.toml").adds
     assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("off", 2, None)
-    assert (a.subreddits, a.scrapecreators_key_file) == ([], None)
-    assert a.social_daily_calls == 50
+    assert (a.subreddits, a.scrapecreators_key_file) == (["fantasybball"], None)
+    assert (a.social_daily_calls, a.claude_daily_cap) == (50, 10)
     p = tmp_path / "c.toml"
     p.write_text('mode = "live"\n')
     assert load_config(p).adds.mode == "off"  # the lineup mode does not carry over
@@ -164,6 +164,12 @@ def test_adds_section_rejects_bad_modes(tmp_path, bad):
         ("adds_per_night = false", "adds_per_night must be a whole number"),
         ("social_daily_calls = -5", "social_daily_calls must be a whole number"),
         ("social_daily_calls = true", "social_daily_calls must be a whole number"),
+        ("claude_daily_cap = -1", "claude_daily_cap must be a whole number"),
+        ('claude_daily_cap = "5"', "claude_daily_cap must be a whole number"),
+        ("scrapecreators_key_file = 3", "scrapecreators_key_file must be a path or left out"),
+        ('scrapecreators_key_file = ""', "scrapecreators_key_file must be a path or left out"),
+        ('scrapecreators_key_file = "  "', "scrapecreators_key_file must be a path or left out"),
+        ('scrapecreators_key_file = ["/k"]', "scrapecreators_key_file must be a path or left out"),
         ('x_accounts = "@insider"', "x_accounts must be a list of strings"),
         ("x_accounts = [1, 2]", "x_accounts must be a list of strings"),
         ('subreddits = "fantasybball"', "subreddits must be a list of strings"),
@@ -237,3 +243,59 @@ def test_an_x_account_is_read_one_way_only(tmp_path):
     p.write_text('[adds]\nx_accounts = ["UnderdogNBA"]\nx_filtered_accounts = ["underdognba"]\n')
     with pytest.raises(ValueError, match=r"share \['underdognba'\]"):
         load_config(p)
+
+
+def test_set_adds_mode_adds_the_table_to_a_new_or_existing_file(tmp_path):
+    p = tmp_path / "sub" / "c.toml"
+    set_adds_mode("shadow", p)
+    assert p.read_text() == '\n[adds]\nmode = "shadow"\n'
+    assert load_config(p).adds.mode == "shadow"
+    q = tmp_path / "q.toml"
+    q.write_text('mode = "live"')  # no final newline
+    set_adds_mode("shadow", q)
+    c = load_config(q)
+    assert (c.mode, c.adds.mode) == ("live", "shadow")
+
+
+def test_set_adds_mode_rewrites_only_the_adds_mode_line(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        'mode = "live"\n\n[adds]  # overnight adds\nadds_per_league_day = 1\nmode = "shadow"\n'
+        '\n[claude]\nmodel = "m"\n'
+    )
+    set_adds_mode("off", p)
+    c = load_config(p)
+    assert (c.mode, c.adds.mode, c.adds.adds_per_league_day, c.claude.model) == (
+        "live",
+        "off",
+        1,
+        "m",
+    )
+    assert p.read_text().count("mode =") == 2
+
+
+def test_set_adds_mode_adds_the_line_under_a_table_without_one(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[adds]\nsubreddits = []\n[roto]\ntop_n = 90\n")
+    set_adds_mode("shadow", p)
+    c = load_config(p)
+    assert (c.adds.mode, c.adds.subreddits, c.roto.top_n) == ("shadow", [], 90)
+
+
+@pytest.mark.parametrize(("mode", "message"), [("live", "live arrives with #20"), ("on", "'on'")])
+def test_set_adds_mode_refuses_live_and_unknown_modes(tmp_path, mode, message):
+    p = tmp_path / "c.toml"
+    p.write_text('[adds]\nmode = "off"\n')
+    with pytest.raises(ValueError, match=message):
+        set_adds_mode(mode, p)
+    assert p.read_text() == '[adds]\nmode = "off"\n'
+
+
+def test_set_adds_mode_writes_nothing_it_cannot_check(tmp_path):
+    p = tmp_path / "c.toml"
+    # An array line that starts with "[" ends the table early: the result would not load.
+    text = '[adds]\nx_accounts = [\n["a"],\n]\nmode = "off"\n'
+    p.write_text(text)
+    with pytest.raises(ValueError):
+        set_adds_mode("shadow", p)
+    assert p.read_text() == text

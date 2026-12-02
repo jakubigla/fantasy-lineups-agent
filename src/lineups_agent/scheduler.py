@@ -1,11 +1,11 @@
-"""When to run: day passes, pre-game checks and the night summary.
+"""When to run: day passes, pre-game checks, the night summary and the adds watch passes.
 
 Pure planning over aware datetimes. Wall-clock times (day passes, the 08:00
 fallback summary) are built in ``cfg.local_tz``; offsets from a tip are
 subtracted in UTC, so a DST change never stretches or shrinks them.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -16,8 +16,10 @@ from lineups_agent.paths import Account
 __all__ = [
     "Event",
     "EventKind",
+    "Slate",
     "evening",
     "fantasy_date",
+    "next_watch",
     "night_of",
     "plan_events",
 ]
@@ -29,6 +31,14 @@ SUMMARY_AFTER_LAST_TIP = timedelta(minutes=15)
 SUMMARY_FALLBACK = time(8, 0)  # no tips known: the next morning
 _DEFAULT_EVENING = time(20, 0)
 _ORDER = {"day_pass": 0, "pregame": 1, "summary": 2}
+
+# Watch passes (overnight roto adds): every WATCH_EVERY from WATCH_LEAD before the first tip
+# until WATCH_TAIL after the last final. A game is taken as final FINAL_BY after its tip at
+# the latest, so a game that never reads final (postponed) can't hold the window open.
+WATCH_EVERY = timedelta(minutes=15)
+WATCH_LEAD = timedelta(hours=1)
+WATCH_TAIL = timedelta(hours=1)
+FINAL_BY = timedelta(hours=3)
 
 
 @dataclass(frozen=True)
@@ -113,3 +123,39 @@ def plan_events(now: datetime, tips: Tips, cfg: Config) -> list[Event]:
         events.append(Event(at, "summary", None, frozenset(), fantasy_date(at, cfg.fantasy_day_tz)))
 
     return sorted((e for e in events if e.at > now), key=_sort_key)
+
+
+@dataclass(frozen=True)
+class Slate:
+    """The NBA night a watch pass read on the scoreboard."""
+
+    game_ids: frozenset[str]
+    first_tip: datetime | None  # None: no games
+    last_tip: datetime | None
+    all_final_at: datetime | None = None  # when a pass first saw every game final
+
+    def after(self, previous: "Slate | None") -> "Slate":
+        """This slate, keeping when ``previous`` (the same games) first saw them all final."""
+        if (
+            previous is not None
+            and previous.game_ids == self.game_ids
+            and previous.all_final_at is not None
+            and self.all_final_at is not None
+        ):
+            return replace(self, all_final_at=min(previous.all_final_at, self.all_final_at))
+        return self
+
+
+def next_watch(now: datetime, slate: Slate | None) -> datetime | None:
+    """The next watch pass after one at ``now``: in ``WATCH_EVERY``, or at the window's
+    start, while the window lasts; at its end once more; then None until a new slate."""
+    if slate is None or slate.first_tip is None or slate.last_tip is None:
+        return None
+    final = slate.last_tip + FINAL_BY
+    if slate.all_final_at is not None:
+        final = min(final, slate.all_final_at)
+    end = final + WATCH_TAIL
+    at = max(now + WATCH_EVERY, slate.first_tip - WATCH_LEAD)
+    if at <= end:
+        return at
+    return end if now < end else None

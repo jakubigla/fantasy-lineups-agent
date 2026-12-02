@@ -147,3 +147,13 @@ def test_write_summary_not_saved(tmp_path):
     assert "2 leagues · 0 saved · 1 not saved · 0 late swaps · 1 problems" in text
     assert "### Not saved\n\n- Gobert: BN → Util" in text
     assert "### Moves" not in text and "### Late swaps" not in text
+
+
+def test_write_summary_shows_the_nights_adds_under_their_own_heading(tmp_path):
+    lines = ["02:14 would add A B for C D in League 1 — starts tonight", "3 watch passes"]
+    text = write_summary([], date(2026, 11, 26), tmp_path, lines).read_text()
+    assert "## Overnight adds (shadow)\n\nShadow mode: nothing was added or dropped.\n" in text
+    assert "- 02:14 would add A B for C D in League 1 — starts tonight\n- 3 watch passes\n" in text
+    live = write_summary([], date(2026, 11, 27), tmp_path, lines, "live").read_text()
+    assert "## Overnight adds (live)" in live and "Shadow mode" not in live
+    assert "Overnight adds" not in write_summary([], date(2026, 11, 28), tmp_path).read_text()

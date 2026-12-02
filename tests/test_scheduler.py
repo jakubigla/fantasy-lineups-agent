@@ -11,24 +11,40 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from lineups_agent import notify as notify_module
+from lineups_agent.adds_runner import WatchResult
 from lineups_agent.browser.session import (
     BrowserBusy,
     FetchFailed,
     NeedsLogin,
     PageBudgetExceeded,
 )
-from lineups_agent.config import Config, load_config
+from lineups_agent.config import AddsConfig, Config, load_config
 from lineups_agent.daemon import Daemon
+from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
-from lineups_agent.models import KeptChoices, LeagueInfo, Move
+from lineups_agent.models import KeptChoices, LeagueInfo, Move, RosterRow, TeamPage
 from lineups_agent.notify import Alerts
 from lineups_agent.runner import LeagueOutcome
-from lineups_agent.scheduler import Event, fantasy_date, plan_events
+from lineups_agent.scheduler import Event, Slate, fantasy_date, next_watch, plan_events
 from lineups_agent.state import StateStore
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 CFG = Config()
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def no_real_notifications(monkeypatch):
+    """No test here may run osascript: a notification would pop up on the owner's screen."""
+    shown: list[tuple[str, str]] = []
+
+    def fake_run(argv, **kw):
+        shown.append(tuple(argv))
+        raise AssertionError(f"a test tried to run {argv[0]}")
+
+    monkeypatch.setattr(notify_module.notify, "__defaults__", (fake_run,))
+    return shown
 
 
 def dt(y, m, d, h, mi, tz=WARSAW) -> datetime:
@@ -285,7 +301,17 @@ class FakeClock:
 class H:
     """Builds a Daemon over fakes; ``run(until)`` drives it on the fake clock."""
 
-    def __init__(self, tmp_path, start: datetime, *, tips=TIPS, cfg=CFG, ac=True):
+    def __init__(
+        self,
+        tmp_path,
+        start: datetime,
+        *,
+        tips=TIPS,
+        cfg=CFG,
+        ac=True,
+        watcher=None,
+        droppable=None,
+    ):
         self.tmp = tmp_path
         self.clock = FakeClock(start)
         self.tips = dict(tips)
@@ -330,7 +356,10 @@ class H:
             caffeinate=self.caf,
             ac_power=self.ac_power,
             summaries_dir=self.summaries,
+            watcher=watcher,
+            droppable=droppable,
         )
+        self.roster_rows: dict[str, list[str]] = {}  # league -> names a team page shows
 
     # fakes
     def reload(self) -> Config:
@@ -377,8 +406,12 @@ class H:
         cfg,
         pregame=False,
         only_leagues=None,
+        on_roster=None,
     ):
         assert session.account == account
+        for lg in leagues:
+            if on_roster is not None and lg.league_id in self.roster_rows:
+                on_roster(lg, page_of(lg, self.roster_rows[lg.league_id]))
         assert session.own_teams is None or session.own_teams == {
             (lg.league_id, lg.team_id) for lg in leagues
         }
@@ -1082,3 +1115,184 @@ def test_main_smoke_builds_the_real_wiring_without_a_browser(tmp_path, monkeypat
     assert d.blocks.drain("roto")[0] == {"ads.example.com": 1}
     assert (tmp_path / ".local/share/fantasy-lineups-agent/state.sqlite3").exists()
     assert added and all(isinstance(h, RotatingFileHandler) for h in added)
+
+
+# --- adds watch passes ----------------------------------------------------------------------
+
+
+def slate(first: datetime, last: datetime, final: datetime | None = None) -> Slate:
+    return Slate(frozenset({"g1", "g2"}), first, last, final)
+
+
+def test_watch_waits_for_an_hour_before_the_first_tip_then_runs_every_15_minutes():
+    s = slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0))
+    assert next_watch(dt(2026, 11, 25, 20, 0), s) == dt(2026, 11, 26, 0, 0)
+    assert next_watch(dt(2026, 11, 26, 0, 0), s) == dt(2026, 11, 26, 0, 15)
+    assert next_watch(dt(2026, 11, 26, 6, 40), s) == dt(2026, 11, 26, 6, 55)
+
+
+def test_watch_ends_an_hour_after_the_last_final_with_one_pass_at_the_end():
+    s = slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0), dt(2026, 11, 26, 6, 20))
+    assert next_watch(dt(2026, 11, 26, 7, 0), s) == dt(2026, 11, 26, 7, 15)
+    assert next_watch(dt(2026, 11, 26, 7, 10), s) == dt(2026, 11, 26, 7, 20)
+    assert next_watch(dt(2026, 11, 26, 7, 20), s) is None
+
+
+def test_a_game_that_never_reads_final_ends_the_window_three_hours_after_its_tip():
+    s = slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0))
+    assert next_watch(dt(2026, 11, 26, 7, 50), s) == dt(2026, 11, 26, 8, 0)
+    assert next_watch(dt(2026, 11, 26, 8, 0), s) is None
+
+
+def test_a_night_already_over_or_without_games_has_no_watch():
+    over = slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0), dt(2026, 11, 26, 12, 0))
+    assert next_watch(dt(2026, 11, 26, 12, 0), over) is None
+    assert next_watch(dt(2026, 11, 26, 12, 0), Slate(frozenset(), None, None)) is None
+    assert next_watch(dt(2026, 11, 26, 12, 0), None) is None
+
+
+def test_a_slate_keeps_when_its_games_were_first_seen_final():
+    first = slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0), dt(2026, 11, 26, 6, 20))
+    later = replace(first, all_final_at=dt(2026, 11, 26, 6, 35))
+    assert later.after(first).all_final_at == dt(2026, 11, 26, 6, 20)
+    assert later.after(None) == later
+    other = replace(later, game_ids=frozenset({"g3"}))
+    assert other.after(first) == other
+    still = replace(first, all_final_at=None)
+    assert still.after(first) == still
+
+
+def page_of(lg: LeagueInfo, names: list[str]) -> TeamPage:
+    rows = tuple(
+        RosterRow(str(i), n, "MIL", "BN", ("BN",), None, None, False, None, None)
+        for i, n in enumerate(names)
+    )
+    return TeamPage(lg.league_id, lg.team_id, FD, rows, {"BN": len(rows)}, None, False)
+
+
+class Watcher:
+    """A fake AddsWatcher: the slate it reads, and the calls the daemon made."""
+
+    def __init__(
+        self, h_ref: list, final_at: datetime | None = None, crash_at=None, open_yahoo=False
+    ):
+        self.h_ref = h_ref
+        self.runs: list[tuple[datetime, bool]] = []
+        self.final_at = final_at
+        self.crash_at = crash_at
+        self.open_yahoo = open_yahoo
+        self.stopped = 0
+        self.leagues: list = []
+
+    def run(self, now, cfg, yahoo, *, backfill=False):
+        self.runs.append((now, backfill))
+        if self.crash_at is not None and now >= self.crash_at:
+            raise RuntimeError("watch broke")
+        if self.open_yahoo:
+            with yahoo() as (session, leagues):
+                assert session.account == "roto"
+                self.leagues.append([lg.league_id for lg in leagues])
+        h = self.h_ref[0]
+        h.store.log(
+            "adds_decision",
+            {
+                "fdate": FD.isoformat(),
+                "league": "83009",
+                "league_name": "League 83009",
+                "add": {"id": "1", "name": "A B"},
+                "drop": {"id": "2", "name": "C D"},
+                "reason": "starts tonight",
+                "outcome": "shadow",
+            },
+            now,
+        )
+        final = self.final_at is not None and now >= self.final_at
+        return WatchResult(
+            "ok",
+            slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0), now if final else None),
+        )
+
+    def terminate_running(self):
+        self.stopped += 1
+
+
+SHADOW_CFG = replace(CFG, adds=AddsConfig(mode="shadow"))
+
+
+def test_watch_passes_run_with_the_day_pass_and_every_15_minutes_in_the_window(make):
+    ref: list = []
+    w = Watcher(ref, final_at=dt(2026, 11, 26, 6, 30))
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 11, 0))
+    times = [(n.strftime("%H:%M"), b) for n, b in w.runs]
+    assert times[0] == ("21:04", True)  # after both accounts' two-minute passes
+    assert times[1][0] == "00:00" and not times[1][1]
+    window = [n for n, _ in w.runs[1:]]
+    assert all(
+        timedelta(minutes=15) <= b - a <= timedelta(minutes=17)
+        for a, b in itertools.pairwise(window)
+    )
+    assert dt(2026, 11, 26, 7, 30) <= window[-1] < dt(2026, 11, 26, 7, 46)
+    assert len(window) == 31
+    summary = (h.summaries / "2026-11-25.md").read_text()
+    assert "## Overnight adds (shadow)" in summary
+    assert "would add A B for C D in League 83009 — starts tonight" in summary
+
+
+def test_adds_off_runs_no_watch_pass(make):
+    ref: list = []
+    w = Watcher(ref)
+    h = make(dt(2026, 11, 25, 21, 0), watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 2, 0))
+    assert w.runs == []
+    assert (
+        "Overnight adds" not in (h.summaries / "2026-11-25.md").read_text()
+        if (h.summaries / "2026-11-25.md").exists()
+        else True
+    )
+
+
+def test_a_crashing_watch_pass_is_logged_and_the_watch_goes_on(make):
+    ref: list = []
+    w = Watcher(ref, crash_at=dt(2026, 11, 26, 0, 30))
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 1, 10))
+    crashes = [e["payload"]["where"] for e in h.events("crash")]
+    assert crashes and set(crashes) == {"watch"}
+    assert len([n for n, _ in w.runs if n >= dt(2026, 11, 26, 0, 30)]) >= 3
+
+
+def test_a_watch_pass_gets_the_roto_session_and_its_leagues(make):
+    ref: list = []
+    w = Watcher(ref, open_yahoo=True)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 25, 21, 10))
+    assert w.leagues == [["83009"]]
+    assert h.sessions[-2:] == [("roto", "open"), ("roto", "close")]
+
+
+def test_stopping_the_daemon_stops_a_running_add_call(make):
+    ref: list = []
+    w = Watcher(ref)
+    h = make(dt(2026, 11, 25, 21, 0), watcher=w)
+    h.daemon.request_stop()
+    assert w.stopped == 1
+
+
+def test_lineup_passes_retire_droppable_players_who_left_the_team(make, tmp_path):
+    store = DroppableStore(tmp_path / "d.json")
+    store.add("83009", "Gone Player", FD)
+    store.add("83009", "Stays", FD)
+    h = make(dt(2026, 11, 25, 13, 0), droppable=store)
+    h.roster_rows["83009"] = ["Gone Player", "Stays"]
+    h.run(dt(2026, 11, 25, 13, 5))
+    h.roster_rows["83009"] = ["Stays"]
+    h.daemon._stop = False
+    h.daemon._day_pass("scheduled")
+    assert [e.player for e in store.all(FD)] == ["Stays"]
+    (retired,) = h.events("droppable_retired")
+    assert retired["payload"]["player"] == "Gone Player"

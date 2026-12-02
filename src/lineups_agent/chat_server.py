@@ -7,6 +7,7 @@ must never import the browser package (a test pins that).
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -15,7 +16,8 @@ from zoneinfo import ZoneInfo
 from mcp.server.mcpserver import MCPServer
 
 from lineups_agent import paths
-from lineups_agent.config import load_config
+from lineups_agent.config import LIVE_REFUSED, SETTABLE_ADDS_MODES, load_config
+from lineups_agent.config import set_adds_mode as _set_adds_mode
 from lineups_agent.config import set_mode as _set_mode
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.notes import Note, NotesStore
@@ -23,6 +25,7 @@ from lineups_agent.scheduler import fantasy_date
 from lineups_agent.state import StateStore
 
 HEARTBEAT_MAX_AGE_S = 300
+_PICKUP = "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart."
 KINDS = ("bench", "start", "guidance")
 ACCOUNTS = ("h2h", "roto")
 
@@ -171,7 +174,10 @@ def status() -> dict:
                     "result": e["payload"].get("result"),
                     "at": e["at"].astimezone(local).isoformat(),
                 }
-            used = store.count("claude", fantasy_date(now, cfg.fantasy_day_tz))
+            today = fantasy_date(now, cfg.fantasy_day_tz)
+            used = store.count("claude", today)
+            adds_used = store.count("claude_adds", today)
+            last_watch = store.value("adds:last_pass")
             alerts = [
                 {
                     "key": e["payload"].get("key"),
@@ -194,6 +200,11 @@ def status() -> dict:
         "daemon": daemon,
         "logins": logins,
         "claude": {"used_today": used, "cap": cfg.claude.daily_cap},
+        "adds": {
+            "claude_used_today": adds_used,
+            "claude_cap": cfg.adds.claude_daily_cap,
+            "last_watch_pass": json.loads(last_watch) if last_watch else None,
+        },
         "alerts": alerts,
     }
 
@@ -212,18 +223,29 @@ def last_night() -> dict:
 
 
 @mcp.tool()
-def set_mode(mode: str) -> dict:
-    """Switch to "live" or "shadow". Only when the user explicitly asks."""
+def set_mode(mode: str, target: str = "lineups") -> dict:
+    """Switch a mode, only when the user explicitly asks. target "lineups" (the default):
+    "live" or "shadow". target "adds" (overnight roto adds): "off" or "shadow"; "live" is
+    refused until it arrives with #20."""
+    if target == "adds":
+        if mode == "live":
+            return {"error": LIVE_REFUSED}
+        if mode not in SETTABLE_ADDS_MODES:
+            return {"error": f"adds mode must be 'off' or 'shadow', got {mode!r}"}
+        try:
+            _set_adds_mode(mode)
+        except Exception as exc:  # noqa: BLE001
+            return {"error": str(exc)}
+        return {"target": "adds", "mode": mode, "message": _PICKUP}
+    if target != "lineups":
+        return {"error": f"target must be 'lineups' or 'adds', got {target!r}"}
     if mode not in ("live", "shadow"):
         return {"error": f"mode must be 'live' or 'shadow', got {mode!r}"}
     try:
         _set_mode(mode)  # type: ignore[arg-type]
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc)}
-    return {
-        "mode": mode,
-        "message": "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart.",
-    }
+    return {"target": "lineups", "mode": mode, "message": _PICKUP}
 
 
 def serve() -> None:
