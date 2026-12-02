@@ -25,21 +25,48 @@ with at most one drop, and the drop only from the owner's droppable list.
 - **A drop comes only from the droppable list**: per league, the players the owner marked
   droppable (local, from the CLI or the plugin, with an optional `until` fantasy date), plus
   the players the agent itself added, which join that league's list so a short stream can be
-  replaced. Never a player off the list, a player whose game is locked, or a player Yahoo
-  won't let go.
+  replaced. The owner can take any of them off the list. Never a player off the list, a player
+  whose game is locked, or a player Yahoo won't let go.
+- **Which drop:** the weakest player on that league's list, by the same Yahoo season and
+  last-14-days ranks the roto planner uses. With an open roster spot the agent may add without a
+  drop.
 - **Caps:** at most `adds_per_league_day` (default 2) adds per league per fantasy day, and an
   optional `adds_per_night` across leagues, unset by default.
 - **Its own mode,** `[adds] mode = "off" | "shadow" | "live"`, `off` by default and separate
-  from the lineup mode. It changes only on the owner's word. Shadow writes nothing and the
-  summary says what it would have added and dropped.
-- **Claude decides, rules validate.** When Claude fails, times out or is capped, nothing is
-  added. Doing nothing is the fallback, and no lineup is left unset because of this feature.
+  from the lineup mode. It changes only on the owner's word: `lineups adds-mode`, or `set_mode`
+  with an explicit adds target. Nothing the agent reads or decides changes it. Shadow writes
+  nothing, and the summary says "would add X, drop Y".
+- **Claude decides, rules validate.** Claude gets the events, the candidates, the league's
+  droppable players and the team's category picture, and answers with one add and one drop (or
+  none). Rules then check every answer: the add is a current `FA` candidate in that league, the
+  drop is on that league's list and not locked, the caps hold, and the account is roto. A
+  failing check means no write, and the summary says why. When Claude fails, times out or is
+  capped, nothing is added. Doing nothing is the fallback, and no lineup is left unset because
+  of this feature.
 - **A guard shape tied to the validated pair.** The guard gets a new `[add_drop_post]` shape:
   roto account, own team, and the add and drop ids exactly the pair validate registered with
   the session for that one request. The add/drop confirmation page GET is allowed in its exact
   shape only. Every other add, drop, claim or trade request stays denied.
 - Each save is re-read (the roster must show the add and the drop) and a rejected save is
-  retried at most once. A live add/drop raises a `roster:` notification.
+  retried at most once. A live add/drop raises a `roster:` notification and appears in `status`
+  and the night summary.
+
+### Signals, all read-only
+
+What the agent reads to find an add widens too, within these limits. None of them can write.
+
+- **Yahoo:** each roto league's free-agent list (availability `FA` or `W`, status, news flag,
+  change in % rostered) through the guarded session, on the hosts the guard already allows. No
+  new Yahoo host.
+- **NBA.com live data:** the scoreboard and box scores from `cdn.nba.com` only, GET only, no
+  cookies.
+- **X and Reddit through ScrapeCreators:** recent posts from a configured list of accounts
+  (`x_accounts`) and subreddits (`subreddits`). The owner's key is read from a local file
+  (`scrapecreators_key_file`) and never committed or logged. Calls are capped per day
+  (`social_daily_calls`).
+- **Claude web search:** allowed for the add decision's call only, to confirm a role change. The
+  lineup call gets no web search.
+- With `[adds] mode = "off"`, none of these is fetched.
 
 ## What this supersedes
 
