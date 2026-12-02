@@ -1,16 +1,24 @@
-"""Headless `claude -p` adviser. Any failure returns None so the rules decide.
+"""Headless `claude -p` calls: the lineup adviser and the add decision.
 
 Probe of the real CLI (Claude Code 2.1.332, `--output-format json`): stdout is one
 JSON object with ``type: "result"``, ``subtype``, ``is_error``, ``result`` (the
 answer as a string) and ``structured_output`` (the parsed object that matches
 ``--json-schema``). Exit code 0 on success.
 
-Isolation: ``--allowedTools``/``--disallowedTools``/``dontAsk`` only gate
-permissions; they do not remove tools. So the run also drops every built-in tool
-(``--tools ""``), loads no settings, plugins, hooks or claude.ai connectors, and
-gets exactly one MCP server, h2h-advisor, from a config file it writes itself.
-Re-probed with the full flag set: every flag accepted, ``structured_output``
-still returned with ``--tools ""`` (no built-in needed for it).
+Both calls run one at a time in their own process group, with a timeout and a daily cap
+on their own counter. ``--allowedTools``/``--disallowedTools``/``dontAsk`` only gate
+permissions; they do not remove tools, so ``--tools`` names the built-ins each run gets.
+Both load no settings, plugins, hooks or claude.ai connectors (``--setting-sources ""``,
+``--strict-mcp-config``, connectors switched off in the child env).
+
+- ``Adviser`` (lineups): no built-in tool (``--tools ""``) and exactly one MCP server,
+  h2h-advisor, from a config file it writes itself; counter ``claude``, cap
+  ``[claude] daily_cap``. Any failure returns None so the rules decide. Re-probed with
+  the full flag set: every flag accepted, ``structured_output`` still returned with
+  ``--tools ""`` (no built-in needed for it).
+- ``AddAdviser`` (roto adds, ADR 0002): WebSearch and WebFetch only, to check the
+  chatter, and no MCP server at all; counter ``claude_adds``, its own cap. The packet
+  names no league. Any failure returns a ``NoAnswer``, and nothing is added.
 """
 
 import contextlib
