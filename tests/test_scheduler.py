@@ -1415,6 +1415,22 @@ def test_the_watch_pass_due_with_a_check_runs_right_after_it_in_the_same_tick(ma
     assert dt(2026, 11, 26, 1, 57) in [n for n, _ in w.runs]
 
 
+def test_a_backfill_a_check_stopped_goes_on_with_the_next_pass_until_done(make):
+    class StoppedOnce(Watcher):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+            out = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
+            left = backfill and sum(b for _, b in self.runs) < 3  # done on the third try
+            return replace(out, backfill_left=left)
+
+    ref: list = []
+    w = StoppedOnce(ref)
+    h = make(dt(2026, 11, 26, 0, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 1, 50))
+    assert [b for _, b in w.runs[:4]] == [True, True, True, False]
+    assert [b for _, b in w.runs[4:]] == [False] * (len(w.runs) - 4)
+
+
 def test_a_day_pass_backfill_waits_for_the_checks_due_and_runs_with_the_next_pass(make):
     ref: list = []
     w = Watcher(ref)

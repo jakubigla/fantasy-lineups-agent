@@ -717,6 +717,8 @@ class Daemon:
         )
         if result is not None and result.slate is not None:
             self._slate = result.slate.after(self._slate)
+        if result is not None and result.backfill_left:
+            self._watch_backfill = True  # stopped for a check: the next pass goes on with it
         if result is not None and result.result == adds_runner.YIELDED_RESULT:
             self._watch_at = self._now()
             return

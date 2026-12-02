@@ -1024,6 +1024,62 @@ def test_a_check_due_before_the_yahoo_session_starts_stops_the_pass_before_it(ho
     ] == ["yielded"]
 
 
+def test_a_backfill_stopped_for_a_check_goes_on_with_the_next_pass(home):
+    schedule = (FIX / "nba" / "schedule_orl_2026-27.json").read_bytes()
+    boxes = json.loads((FIX / "nba" / "boxscores_orl_2026-27.json").read_text())
+    by_id = {b["game"]["gameId"]: b for b in boxes}
+
+    class Season(Transport):
+        def __call__(self, req, timeout_s):
+            url = req.full_url
+            if "scheduleLeagueV2" in url:
+                self.requests.append(req)
+                return schedule
+            for game_id, box in by_id.items():
+                if url.endswith(f"boxscore_{game_id}.json"):
+                    self.requests.append(req)
+                    return json.dumps(box).encode()
+            return super().__call__(req, timeout_s)
+
+    w = World(home)
+    w.transport = Season()
+    w.watcher = w.make()
+    asks: list[int] = []
+    first = w.run(backfill=True, must_yield=lambda: asks.append(1) or len(asks) > 1)
+    done = json.loads(w.store.value("adds:backfill"))
+    assert (done["fetched"], done["stopped"]) == (1, True) and done["remaining"] > 0
+    assert first.backfill_left and first.result == "yielded"
+
+    second = w.run(backfill=True)
+    done = json.loads(w.store.value("adds:backfill"))
+    assert (done["remaining"], done["stopped"]) == (0, False)
+    assert not second.backfill_left and second.result == "ok"
+    assert len(w.history.game_ids()) == len(boxes)
+
+
+def test_a_backfill_resumed_across_passes_keeps_to_one_cap(home, monkeypatch):
+    w = World(home)
+    caps: list[int] = []
+    results = iter(
+        [
+            adds_runner.BackfillResult(30, 70, "x", failed=("a", "b"), stopped=True),
+            adds_runner.BackfillResult(20, 50, None, stopped=True),
+            adds_runner.BackfillResult(48, 2, None),
+            adds_runner.BackfillResult(2, 0, None),
+        ]
+    )
+
+    def fake_backfill(live, store, **kw):
+        caps.append(kw["max_games"])
+        return next(results)
+
+    monkeypatch.setattr(adds_runner, "backfill", fake_backfill)
+    left = [w.run(backfill=True).backfill_left for _ in range(4)]
+    assert left == [True, True, False, False]
+    cap = adds_runner.BACKFILL_MAX_GAMES
+    assert caps == [cap, cap - 32, cap - 52, cap]  # a new day pass gets the whole cap again
+
+
 def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):
     w = World(home)
     seen = {}

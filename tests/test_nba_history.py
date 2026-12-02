@@ -316,3 +316,9 @@ def test_stop_ends_the_run_before_the_next_box_score(store):
     result, waits = run(nba, store, stop=lambda: next(calls))
     assert (result.fetched, result.remaining) == (2, 17)
     assert nba.boxscores() == [b.game.game_id for b in ORL[:2]] and len(waits) == 2
+    assert result.stopped
+
+
+def test_a_run_that_tried_all_it_could_was_not_stopped(store):
+    result, _ = run(Nba(), store, max_games=3, stop=lambda: False)
+    assert (result.fetched, result.stopped) == (3, False)

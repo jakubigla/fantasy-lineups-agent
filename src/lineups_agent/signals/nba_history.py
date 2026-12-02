@@ -174,6 +174,7 @@ class BackfillResult:
     remaining: int  # finals still missing and still to be tried, after this run
     error: str | None  # the last failure of this run; None when there was none
     failed: tuple[str, ...] = ()  # the game ids this run could not read
+    stopped: bool = False  # ``stop()`` ended the run before ``max_games`` were tried
 
 
 def backfill(
@@ -210,8 +211,10 @@ def backfill(
         key=lambda g: (g.tip, g.game_id),
     )
     fetched, failed, unproven, last_read = 0, [], [], max(have, default=None)
+    stopped = False
     for game in todo[:max_games]:
         if stop is not None and stop():
+            stopped = True
             break
         sleep(pace_s)
         box = live.boxscore(game.game_id)
@@ -239,6 +242,7 @@ def backfill(
         remaining=len(todo) - fetched - gave_up,
         error=f"could not read the final box score of {failed[-1]}" if failed else None,
         failed=tuple(failed),
+        stopped=stopped,
     )
 
 

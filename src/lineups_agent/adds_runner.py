@@ -172,6 +172,9 @@ class WatchResult:
     # (method, URL, "sent" or "blocked: <reason>"): every request of the pass, Yahoo's as
     # its guarded session handed them on or blocked them.
     requests: tuple[tuple[str, str, str], ...] = ()
+    # A backfill stopped for a lineup check, with games of its day pass's cap left: the
+    # daemon asks the next pass to go on with it.
+    backfill_left: bool = False
 
 
 @dataclass(frozen=True)
@@ -685,6 +688,7 @@ class AddsWatcher:
         self._alert = alert
         self._adviser: _Adviser | None = None
         self._night = _Night()
+        self._backfill_tried = 0  # box scores the unfinished backfill has tried so far
 
     def terminate_running(self) -> None:
         """Stop a running add call; no-op when idle."""
@@ -725,8 +729,7 @@ class AddsWatcher:
         requests: Sent = []
         transport = recording(lambda m, u: requests.append((m, u, "sent")), self._transport)
         nba = NbaLive(transport=transport)
-        if backfill:
-            self._backfill(nba, now, must_yield)
+        backfill_left = backfill and self._backfill(nba, now, must_yield)
         signals = self._signals(nba, cfg.adds, now, fdate, transport, must_yield)
         games = signals.games
         history = self._season({t for b in games for t in (b.game.home, b.game.away)})
@@ -758,6 +761,7 @@ class AddsWatcher:
             decisions=outcome.decisions,
             unread=tuple(outcome.unread),
             requests=tuple(requests),
+            backfill_left=backfill_left,
         )
         self._finish(cfg, outcome.inputs, result, outcome.answers)
         return result
@@ -894,12 +898,15 @@ class AddsWatcher:
 
     # -- signals -----------------------------------------------------------------------------
 
-    def _backfill(self, nba: NbaLive, now: datetime, must_yield: Callable[[], bool]) -> None:
+    def _backfill(self, nba: NbaLive, now: datetime, must_yield: Callable[[], bool]) -> bool:
+        """Fetch the history's missing box scores, at most ``BACKFILL_MAX_GAMES`` tried per
+        day pass across the runs it takes; True when a lineup check stopped it with some
+        of them left."""
         try:
             done: BackfillResult | None = backfill(
                 nba,
                 self._history,
-                max_games=BACKFILL_MAX_GAMES,
+                max_games=BACKFILL_MAX_GAMES - self._backfill_tried,
                 sleep=self._sleep,
                 stop=must_yield,
             )
@@ -908,6 +915,11 @@ class AddsWatcher:
             done = None
         payload = {"error": "the history store failed"} if done is None else asdict(done)
         self._store.set_value("adds:backfill", json.dumps({"at": now.isoformat(), **payload}))
+        if done is None or not done.stopped:
+            self._backfill_tried = 0
+            return False
+        self._backfill_tried += done.fetched + len(done.failed)
+        return True
 
     def _season(self, teams: set[str]) -> tuple[NbaBoxScore, ...]:
         """The season's box scores of ``teams``; none when the store fails, so who gains
