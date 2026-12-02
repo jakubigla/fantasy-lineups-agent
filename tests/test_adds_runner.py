@@ -715,6 +715,28 @@ def test_pages_are_recorded_sanitized_like_fixtures(home, page):
     assert "owner@mail.example.com" not in saved and "<script" not in saved
 
 
+# What only ``sanitize`` removes, and only from the page as Yahoo sent it: the account's name,
+# cookie text, and a crumb in a single-quoted JSON attribute (which re-serializing would
+# escape out of its reach).
+ACCOUNT_LEAK = (
+    '<div aria-label="Manage your Yahoo accounts: Jan Kowalski (">a</div>'
+    '<div data-x="document.cookie">c</div>'
+    '<div data-c=\'{"crumb":"SECRETCRUMB4"}\'>d</div></body>'
+)
+
+
+@pytest.mark.parametrize("page", ["team", "players"])
+def test_pages_are_recorded_with_no_account_name_cookie_or_crumb(home, page):
+    yahoo = Yahoo()
+    url = urls.team(LID, "5", FDATE) if page == "team" else urls.free_agents(LID)
+    yahoo.pages[url] = yahoo.pages[url].replace("</body>", ACCOUNT_LEAK)
+    result = World(home).run(yahoo=yahoo)
+    assert result.decisions[0].decision.add is not None
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    saved = (folder / f"{page}_{LID}.html").read_text()
+    assert [x for x in ("Jan Kowalski", "document.cookie", "SECRETCRUMB4") if x in saved] == []
+
+
 def test_a_recording_names_no_league(home):
     World(home).run()
     folder = home / "nights" / FDATE.isoformat() / "043000"

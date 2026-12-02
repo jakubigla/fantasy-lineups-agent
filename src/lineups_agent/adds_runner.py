@@ -339,9 +339,11 @@ def _answer_from(league_id: str, raw: dict) -> AddAnswer | NoAnswer:
 
 
 def _as_fixture(html: str) -> str:
-    """A Yahoo page as a fixture is kept: no scripts, tokens, emails, or league, team and
-    manager names (``fixture_sanitize``), and no crumbs or cookies (``sanitize``)."""
-    return sanitize(fixture_sanitize.sanitize(html, "yahoo"))
+    """A Yahoo page as a fixture is kept: no crumbs, cookies or account name (``sanitize``,
+    on the page as sent, before re-serializing can move them out of its patterns' reach),
+    then no scripts, tokens, emails, or league, team and manager names
+    (``fixture_sanitize``)."""
+    return fixture_sanitize.sanitize(sanitize(html), "yahoo")
 
 
 def _label(league_id: str) -> str:
