@@ -1,8 +1,10 @@
 """NBA.com live data: the day's scoreboard and each game's box score.
 
 Public JSON on ``cdn.nba.com``, read with GETs only, no cookies, a timeout and one retry.
-Any failure, a changed layout included, logs one line and returns nothing: this source
-never raises and never alerts.
+When the CDN refuses (HTTP 403, as Akamai does from some networks), the same file is read
+from NBA.com's origin storage, ``nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com``, and
+only then. Those are the only two hosts. Any failure, a changed layout included, logs one
+line and returns nothing: this source never raises and never alerts.
 
 Shapes, from recorded responses (``tests/fixtures/nba/``): the scoreboard is
 ``{"scoreboard": {"games": [...]}}``; a box score is ``{"game": {...}}`` with
@@ -21,9 +23,10 @@ from lineups_agent.models import NbaBoxScore, NbaGame, NbaPlayerLine
 from lineups_agent.signals.http import SourceError, Transport, get_json
 
 __all__ = [
-    "BOXSCORE_URL",
-    "HOST",
-    "SCOREBOARD_URL",
+    "BOXSCORE_PATH",
+    "CDN_HOST",
+    "ORIGIN_HOST",
+    "SCOREBOARD_PATH",
     "NbaLive",
     "parse_boxscore",
     "parse_minutes",
@@ -32,9 +35,13 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-HOST = "cdn.nba.com"
-SCOREBOARD_URL = f"https://{HOST}/static/json/liveData/scoreboard/todaysScoreboard_00.json"
-BOXSCORE_URL = f"https://{HOST}/static/json/liveData/boxscore/boxscore_{{game_id}}.json"
+CDN_HOST = "cdn.nba.com"
+ORIGIN_HOST = "nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com"
+_CDN_PREFIX = f"https://{CDN_HOST}/static/json/"
+_ORIGIN_PREFIX = f"https://{ORIGIN_HOST}/NBA/"
+SCOREBOARD_PATH = "liveData/scoreboard/todaysScoreboard_00.json"
+BOXSCORE_PATH = "liveData/boxscore/boxscore_{game_id}.json"
+_CDN_REFUSED = 403
 
 _GAME_ID = re.compile(r"\d{10}")
 _MINUTES = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?")
@@ -49,7 +56,7 @@ class NbaLive:
 
     def scoreboard(self) -> tuple[NbaGame, ...]:
         try:
-            return parse_scoreboard(self._get(SCOREBOARD_URL))
+            return parse_scoreboard(self._get(SCOREBOARD_PATH))
         except SourceError as e:
             log.warning("nba.com: could not read the scoreboard: %s", e)
             return ()
@@ -58,14 +65,25 @@ class NbaLive:
         try:
             if not _GAME_ID.fullmatch(game_id):
                 raise SourceError(f"bad game id {game_id!r}")
-            return parse_boxscore(self._get(BOXSCORE_URL.format(game_id=game_id)))
+            return parse_boxscore(self._get(BOXSCORE_PATH.format(game_id=game_id)))
         except SourceError as e:
             log.warning("nba.com: could not read box score %s: %s", game_id, e)
             return None
 
-    def _get(self, url: str) -> Any:
+    def _get(self, path: str) -> Any:
+        try:
+            return self._read(_CDN_PREFIX + path, CDN_HOST)
+        except SourceError as e:
+            if e.status != _CDN_REFUSED:
+                raise
+        try:
+            return self._read(_ORIGIN_PREFIX + path, ORIGIN_HOST)
+        except SourceError as e:
+            raise SourceError(f"cdn HTTP 403, origin {e}", status=e.status) from None
+
+    def _read(self, url: str, host: str) -> Any:
         return get_json(
-            url, host=HOST, timeout_s=self._timeout_s, retries=1, transport=self._transport
+            url, host=host, timeout_s=self._timeout_s, retries=1, transport=self._transport
         )
 
 

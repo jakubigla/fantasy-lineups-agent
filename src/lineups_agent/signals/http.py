@@ -20,7 +20,12 @@ Transport = Callable[[urllib.request.Request, float], bytes]
 
 
 class SourceError(Exception):
-    """A signal source could not be read. The message is short and safe to log."""
+    """A signal source could not be read. The message is short and safe to log; ``status``
+    is the HTTP status when the server answered with an error."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -72,7 +77,7 @@ def get_json(
             break
         except urllib.error.HTTPError as e:
             if e.code < 500 or last:
-                raise SourceError(f"HTTP {e.code}") from None
+                raise SourceError(f"HTTP {e.code}", status=e.code) from None
         except (OSError, ValueError) as e:  # URLError, timeouts, a broken connection
             if last:
                 raise SourceError(_describe(e)) from None

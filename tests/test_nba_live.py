@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 from email.message import Message
@@ -14,8 +15,8 @@ import pytest
 from lineups_agent.signals import http
 from lineups_agent.signals.http import SourceError, get_json
 from lineups_agent.signals.nba_live import (
-    BOXSCORE_URL,
-    SCOREBOARD_URL,
+    CDN_HOST,
+    ORIGIN_HOST,
     NbaLive,
     parse_boxscore,
     parse_minutes,
@@ -23,6 +24,9 @@ from lineups_agent.signals.nba_live import (
 )
 
 NBA = Path(__file__).parent / "fixtures" / "nba"
+SCOREBOARD_URL = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
+BOXSCORE_URL = "https://cdn.nba.com/static/json/liveData/boxscore/boxscore_{game_id}.json"
+ORIGIN = "https://nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com/NBA/liveData/"
 
 
 def recorded(name: str) -> bytes:
@@ -154,7 +158,7 @@ def test_a_5xx_is_retried_once_then_given_up():
 
 
 def test_a_4xx_is_not_retried():
-    t = Transport(http_error(403))
+    t = Transport(http_error(404))
     assert NbaLive(transport=t).scoreboard() == ()
     assert len(t.requests) == 1
 
@@ -231,3 +235,74 @@ def test_an_oserror_is_described_without_a_trace():
     t = Transport(ConnectionResetError("reset by peer"))
     with pytest.raises(SourceError, match="ConnectionResetError: reset by peer"):
         get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=1, transport=t)
+
+
+# --- the origin fallback -----------------------------------------------------------------
+
+
+def urls(t: Transport) -> list[str]:
+    return [req.full_url for req, _ in t.requests]
+
+
+def test_the_origin_is_read_after_the_cdn_refuses():
+    t = Transport(http_error(403), recorded("scoreboard_2026-12-01.json"))
+    assert len(NbaLive(transport=t).scoreboard()) == 8
+    assert urls(t) == [SCOREBOARD_URL, ORIGIN + "scoreboard/todaysScoreboard_00.json"]
+
+
+def test_a_box_score_falls_back_to_the_same_file_on_the_origin(caplog):
+    t = Transport(http_error(403), recorded("boxscore_0022600300.json"))
+    with caplog.at_level(logging.WARNING):
+        box = NbaLive(transport=t).boxscore("0022600300")
+    assert box is not None and box.game.game_id == "0022600300"
+    assert urls(t) == [
+        BOXSCORE_URL.format(game_id="0022600300"),
+        ORIGIN + "boxscore/boxscore_0022600300.json",
+    ]
+    assert caplog.records == []  # a refused CDN is expected on some networks
+
+
+def test_the_origin_is_not_read_when_the_cdn_answers():
+    t = Transport(recorded("scoreboard_2026-12-01.json"))
+    NbaLive(transport=t).scoreboard()
+    assert urls(t) == [SCOREBOARD_URL]
+
+
+@pytest.mark.parametrize(
+    "failure", [http_error(404), http_error(429), TimeoutError("timed out"), b"<html>"]
+)
+def test_the_origin_is_read_only_after_a_refusal(failure):
+    t = Transport(failure, failure)
+    assert NbaLive(transport=t).scoreboard() == ()
+    assert all(urllib.parse.urlsplit(u).hostname == CDN_HOST for u in urls(t))
+
+
+def test_both_hosts_failing_logs_once_with_both_reasons(caplog):
+    t = Transport(http_error(403), http_error(503), http_error(503))
+    with caplog.at_level(logging.WARNING):
+        assert NbaLive(transport=t).scoreboard() == ()
+    assert [urllib.parse.urlsplit(u).hostname for u in urls(t)] == [
+        CDN_HOST,
+        ORIGIN_HOST,
+        ORIGIN_HOST,  # the origin retries once too
+    ]
+    assert len(caplog.records) == 1
+    assert "cdn HTTP 403, origin HTTP 503" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com/NBA/x.json",
+        "https://s3.amazonaws.com/nba-prod-us-east-1-mediaops-stats/NBA/x.json",
+        "https://other-bucket.s3.amazonaws.com/NBA/x.json",
+    ],
+)
+def test_the_cdn_pin_refuses_the_origin_and_the_origin_pin_refuses_the_rest(url):
+    t = Transport(b"{}")
+    with pytest.raises(SourceError, match="refused"):
+        get_json(url, host=CDN_HOST, timeout_s=1, transport=t)
+    if urllib.parse.urlsplit(url).hostname != ORIGIN_HOST:
+        with pytest.raises(SourceError, match="refused"):
+            get_json(url, host=ORIGIN_HOST, timeout_s=1, transport=t)
+    assert t.requests == []
