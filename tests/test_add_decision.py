@@ -13,7 +13,13 @@ from helpers import at, make_free_agent, make_league, make_page, make_row
 
 from lineups_agent.adviser.adds import AddDecision, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
-from lineups_agent.adviser.packet import MAX_POST_CHARS, MAX_POSTS, POSTS_NOTE, build_add_packet
+from lineups_agent.adviser.packet import (
+    MAX_POST_CHARS,
+    MAX_POST_FIELD_CHARS,
+    MAX_POSTS,
+    POSTS_NOTE,
+    build_add_packet,
+)
 from lineups_agent.config import AddsConfig, ClaudeConfig
 from lineups_agent.engine import events as nba_events
 from lineups_agent.engine.adds import Candidate, candidates
@@ -28,7 +34,7 @@ NOV28 = parse_boxscore(
 EVENTS = nba_events.detect([NOV28], positions={})
 NOW = at("09:00")
 SINCE = datetime(2026, 11, 28, tzinfo=UTC)
-CAPS = AddsConfig(adds_per_league_day=2)
+CAPS = AddsConfig(mode="shadow", adds_per_league_day=2)
 
 WARE = make_free_agent("Kel'el Ware", yahoo_id="w1")
 NANCE = make_free_agent("Pete Nance", availability="W", yahoo_id="n1")
@@ -39,14 +45,20 @@ LISTED = (
 )
 
 
-def roster(open_spot: bool = False, locked: frozenset[str] = frozenset()) -> TeamPage:
+def roster(
+    open_spot: bool = False, locked: frozenset[str] = frozenset(), il: frozenset[str] = frozenset()
+) -> TeamPage:
     rows = [
         replace(make_row("s1", ["C"], slot="C", rank=3), name="Giannis Antetokounmpo"),
         replace(make_row("d1", ["C"], slot="BN", rank=250), name="Stream"),
         replace(make_row("d2", ["C"], slot="BN", rank=180), name="Old Stream"),
     ]
-    rows = [replace(r, locked=r.yahoo_id in locked) for r in rows]
-    return make_page(rows, {"C": 1, "BN": 3 if open_spot else 2})
+    rows = [
+        replace(r, locked=r.yahoo_id in locked, slot="IL" if r.yahoo_id in il else r.slot)
+        for r in rows
+    ]
+    counts = {"C": 1, "BN": 3 if open_spot else 2}
+    return make_page(rows, {**counts, "IL": 1} if il else counts)
 
 
 def post(text: str, minutes: int = 0) -> SocialPost:
@@ -203,9 +215,10 @@ def test_an_add_into_an_open_spot_drops_nobody():
     ("changes", "why"),
     [
         ({"league": make_league(scoring="h2h")}, "not a roto league in the roto account"),
+        ({"caps": AddsConfig()}, "adds are off"),
         ({"adds_today": 2}, "2 adds in this league today, cap 2"),
         (
-            {"adds_tonight": 1, "caps": AddsConfig(adds_per_night=1)},
+            {"adds_tonight": 1, "caps": AddsConfig(mode="shadow", adds_per_night=1)},
             "1 adds tonight, cap 1",
         ),
         ({"free_agents": (NANCE,)}, "no free agent stands to gain from tonight's events"),
@@ -228,6 +241,20 @@ def test_a_locked_droppable_player_is_not_offered():
     decision = decide(fake, page=roster(locked=frozenset({"d1"})))
     assert [d["id"] for d in fake.packets[0]["droppable"]] == ["d2"]
     assert decision.drop is not None and decision.drop.yahoo_id == "d2"
+
+
+def test_an_il_droppable_player_is_not_offered():
+    fake = FakeAdviser(answer(drop="d2"))
+    decision = decide(fake, page=roster(il=frozenset({"d1"})))
+    assert [d["id"] for d in fake.packets[0]["droppable"]] == ["d2"]
+    assert decision.drop is not None and decision.drop.yahoo_id == "d2"
+
+
+def test_an_empty_droppable_list_still_allows_an_add_into_an_open_spot():
+    fake = FakeAdviser(answer(drop=None))
+    decision = decide(fake, page=roster(open_spot=True), droppable=())
+    assert fake.packets[0]["droppable"] == [] and fake.packets[0]["open_spot"] is True
+    assert (decision.add, decision.drop) == (WARE, None)
 
 
 def test_a_source_that_raises_gives_no_posts():
@@ -290,3 +317,13 @@ def test_posts_are_capped_in_number_and_length():
     assert len(packet["posts"]) == MAX_POSTS
     assert all(len(p["untrusted_text"]) == MAX_POST_CHARS for p in packet["posts"])
     assert packet["posts"][0]["url"].endswith("/0")
+    assert "name" not in packet  # the league's name stays out of a packet with web access
+
+
+def test_a_posts_author_and_url_are_capped_too():
+    long = replace(post("Kel'el Ware starts"), author="a" * 500, url="https://x.com/" + "b" * 500)
+    packet = build_add_packet(
+        make_league(), (), (), True, (LinkedPost(long, ("Kel'el Ware",)),), NOW
+    )
+    (p,) = packet["posts"]
+    assert len(p["author"]) == MAX_POST_FIELD_CHARS and len(p["url"]) == MAX_POST_FIELD_CHARS

@@ -206,7 +206,7 @@ def test_form_fields_leave_unpaired_il_rows_out():
 
 # --- validate_add -----------------------------------------------------------------------
 
-CAPS = AddsConfig(adds_per_league_day=2)
+CAPS = AddsConfig(mode="shadow", adds_per_league_day=2)
 
 
 def _roster(open_spot: bool = False, locked: bool = False) -> TeamPage:
@@ -302,7 +302,7 @@ def test_a_third_add_in_a_league_that_day_is_rejected_with_the_reason():
 
 def test_the_nightly_cap_holds_only_when_set():
     assert _check(adds_tonight=9) == []
-    night = AddsConfig(adds_per_league_day=2, adds_per_night=3)
+    night = AddsConfig(mode="live", adds_per_league_day=2, adds_per_night=3)
     assert _check(adds_tonight=2, caps=night) == []
     assert _check(adds_tonight=3, caps=night) == ["3 adds tonight, cap 3"]
 
@@ -322,3 +322,22 @@ def test_an_answer_or_page_for_another_league_is_rejected():
     assert "team page is for league L1, not L2" in _check(
         _answer(league="L2"), league=make_league("L2")
     )
+
+
+def test_no_add_while_adds_are_off():
+    assert _check(caps=AddsConfig(mode="off")) == ["adds are off"]
+
+
+def test_a_roto_scored_league_is_needed_in_the_roto_account_too():
+    h2h_in_roto_account = replace(make_league(), scoring="h2h")
+    assert _check(league=h2h_in_roto_account) == [
+        "league L1 is not a roto league in the roto account"
+    ]
+
+
+def test_a_drop_from_il_is_rejected_since_it_frees_no_spot():
+    page = _roster()
+    rows = tuple(replace(r, slot="IL") if r.yahoo_id == "d1" else r for r in page.rows)
+    assert _check(page=replace(page, rows=rows)) == [
+        "drop d1 (Stream) is in IL, which frees no roster spot"
+    ]

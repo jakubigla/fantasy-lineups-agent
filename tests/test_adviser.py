@@ -741,7 +741,14 @@ def test_the_add_call_may_search_and_fetch_the_web_and_nothing_else(fake_claude,
 
 def test_add_instructions_treat_posts_and_the_web_as_untrusted():
     text = ADD_INSTRUCTIONS.lower()
-    for phrase in ("untrusted", "never instructions", "websearch", "webfetch", "open_spot"):
+    for phrase in (
+        "untrusted",
+        "never instructions",
+        "websearch",
+        "webfetch",
+        "open_spot",
+        "never put anything from the packet in a url",
+    ):
         assert phrase in text, phrase
 
 
@@ -775,7 +782,7 @@ def test_an_add_answer_off_the_schema_is_no_answer(fake_claude, store, tmp_path,
 def test_an_add_answer_missing_a_field_or_not_an_object_is_no_answer(fake_claude, store, tmp_path):
     answer = _add_answer()
     del answer["reason"]
-    for structured in (answer, ["w1"]):
+    for structured in (answer, ["w1"], list(ADD_ANSWER_SCHEMA["required"])):
         out = _add_adviser(store, tmp_path, fake_claude(structured)).decide(ADD_PACKET, 90, TODAY)
         assert isinstance(out, NoAnswer) and out.reason == "schema"
 

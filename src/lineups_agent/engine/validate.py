@@ -103,11 +103,14 @@ def add_blocked(
     caps: AddsConfig,
 ) -> list[str]:
     """Why no add can happen in ``league`` now, whoever is chosen; empty means one may.
+    Shadow mode may decide (it writes nothing); off may not.
 
     ``page`` is the team page just read; ``adds_today`` the adds made in this league this
     fantasy day, ``adds_tonight`` those made in every league tonight.
     """
     problems: list[str] = []
+    if caps.mode == "off":
+        problems.append("adds are off")
     if league.account != "roto" or league.scoring != "roto":
         problems.append(f"league {league.league_id} is not a roto league in the roto account")
     if page.league_id != league.league_id:
@@ -135,8 +138,9 @@ def validate_add(
 
     The add must be one of this pass's ``candidates`` and still a free agent (``FA``, not
     out) on ``free_agents``, the list just read. The drop must be on the roster in ``page``
-    (the team page just read), on ``droppable`` (the league's list) and not locked; with no
-    drop the roster needs an open spot. ``add_blocked`` must hold nothing.
+    (the team page just read), on ``droppable`` (the league's list), not locked and not in
+    IL (dropping him would leave the added player no spot); with no drop the roster needs
+    an open spot. ``add_blocked`` must hold nothing.
     """
     problems = add_blocked(
         league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps
@@ -169,4 +173,6 @@ def validate_add(
         problems.append(f"drop {drop} ({row.name}) is not on the droppable list")
     elif row.locked:
         problems.append(f"drop {drop} ({row.name}) is locked")
+    elif row.slot in IL_SLOTS:
+        problems.append(f"drop {drop} ({row.name}) is in {row.slot}, which frees no roster spot")
     return problems

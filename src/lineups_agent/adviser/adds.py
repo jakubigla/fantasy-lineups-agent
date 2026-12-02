@@ -19,6 +19,7 @@ from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.events import link_posts
 from lineups_agent.engine.validate import add_blocked, validate_add
 from lineups_agent.models import (
+    IL_SLOTS,
     AddAnswer,
     Event,
     FreeAgent,
@@ -91,7 +92,9 @@ def decide_add(
     found = candidates(events, free_agents, games)
     if not found:
         return none("no add: no free agent stands to gain from tonight's events")
-    drops = tuple(r for r in droppable_rows(page, droppable) if not r.locked)
+    drops = tuple(
+        r for r in droppable_rows(page, droppable) if not r.locked and r.slot not in IL_SLOTS
+    )
     open_spot = has_open_spot(page)
     if not drops and not open_spot:
         return none("no add: nobody on the droppable list can be dropped, and no open spot")
