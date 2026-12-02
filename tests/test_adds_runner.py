@@ -28,6 +28,7 @@ from lineups_agent.adds_runner import (
     AddsWatcher,
     LeagueRead,
     PassInputs,
+    WatchResult,
     decide_pass,
     decision_line,
     load_night,
@@ -44,7 +45,7 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import AddsConfig, Config
-from lineups_agent.engine.droppable import DroppableStore
+from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.models import AddAnswer, SocialPost
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals.nba_history import BoxScoreStore
@@ -410,6 +411,50 @@ def test_after_a_shadow_add_the_player_and_the_drop_are_off_the_table(home):
     # Kuzma is no longer a free agent and Nesmith no longer to be dropped: nothing to ask.
     assert w.adviser.packets == []
     assert later.decisions[0].decision.reason.startswith("no add: no free agent stands to gain")
+
+
+def test_a_player_dropped_earlier_tonight_is_not_offered_again():
+    team = (ROTO / "live" / "team_2902.html").read_text()
+    players = (ROTO / "adds" / "players_2902.html").read_text()
+
+    def inputs(dropped: tuple[str, ...]) -> PassInputs:
+        return PassInputs(
+            at=NOW,
+            fdate=FDATE,
+            games=(parse_boxscore(BOX),),
+            posts=(),
+            droppable=(Droppable(1, LID, "Aaron Nesmith", "owner", None),),
+            leagues=(LeagueRead(LEAGUE, team, players, 0, (), dropped),),
+            adds_tonight=0,
+            adds_per_league_day=2,
+            adds_per_night=None,
+        )
+
+    assert decide_pass(inputs(()), (), Adviser(), timeout_s=1)[1][0].decision.add is not None
+    adviser = Adviser()
+    _, (d,) = decide_pass(inputs(("aaron  NESMITH",)), (), adviser, timeout_s=1)
+    assert adviser.packets == []
+    assert (
+        d.decision.reason == "no add: nobody on the droppable list can be dropped, and no open spot"
+    )
+
+
+def test_the_last_pass_status_counts_any_request_that_is_not_a_read(home):
+    w = World(home)
+    empty = PassInputs(
+        at=NOW,
+        fdate=FDATE,
+        games=(),
+        posts=(),
+        droppable=(),
+        leagues=(),
+        adds_tonight=0,
+        adds_per_league_day=2,
+        adds_per_night=None,
+    )
+    sent = (("GET", "https://a.example"), ("POST", "https://b.example"))
+    w.watcher._finish(SHADOW, empty, WatchResult("ok", None, requests=sent), {})
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["posts_sent"] == 1
 
 
 def test_an_unchanged_packet_is_not_asked_again(home):
