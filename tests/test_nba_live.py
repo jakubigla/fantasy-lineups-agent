@@ -96,6 +96,47 @@ def test_boxscore_reads_starters_minutes_and_who_sat():
     rollins = by_name["Ryan Rollins"]
     assert (rollins.fouls, rollins.technicals) == (2, 1)
     assert by_name["Kenrich Williams"].fouls == 5
+    burries = by_name["Brayden Burries"]
+    assert (burries.fgm, burries.fga, burries.ftm, burries.fta) == (6, 15, 7, 9)
+
+
+SCHEDULE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
+
+
+def test_the_schedule_is_read_from_the_origin_after_the_cdn_refuses(caplog):
+    t = Transport(http_error(403), recorded("schedule_orl_2026-27.json"))
+    with caplog.at_level(logging.WARNING):
+        games = NbaLive(transport=t).schedule()
+    assert urls(t) == [
+        SCHEDULE_URL,
+        ORIGIN.removesuffix("liveData/") + "staticData/scheduleLeagueV2.json",
+    ]
+    assert caplog.records == []
+    # Every Orlando game but the Cup semifinals and final, whose teams aren't known yet.
+    assert len(games) == 86
+    first = games[0]
+    assert (first.game_id, first.status, first.status_text) == ("0012600031", 3, "Final")
+    regular = [g for g in games if g.game_id.startswith("002")]
+    assert len(regular) == 82 and sum(g.status == 3 for g in regular) == 19
+    opener = next(g for g in games if g.game_id == "0022600085")
+    assert (opener.away, opener.home, opener.period, opener.clock) == ("ATL", "ORL", 0, "")
+    assert opener.tip == datetime(2026, 10, 21, 23, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"leagueSchedule": {"gameDates": [{"games": [{"gameId": "1"}]}]}},
+        {"leagueSchedule": {"gameDates": "x"}},
+    ],
+)
+def test_a_changed_schedule_gives_no_games_and_logs_once(data, caplog):
+    t = Transport(json.dumps(data).encode())
+    with caplog.at_level(logging.WARNING):
+        assert NbaLive(transport=t).schedule() == ()
+    assert len(caplog.records) == 1
+    assert "could not read the schedule: schedule layout changed" in caplog.text
 
 
 def test_parse_minutes():

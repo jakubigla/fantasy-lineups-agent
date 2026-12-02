@@ -12,8 +12,12 @@ __all__ = [
     "Account",
     "AddForm",
     "Availability",
+    "Beneficiaries",
+    "Confidence",
     "DropOption",
     "FreeAgent",
+    "Gain",
+    "GainBasis",
     "ChoiceKind",
     "ChoicePoint",
     "Event",
@@ -196,6 +200,10 @@ class NbaPlayerLine:
     turnovers: int
     fouls: int  # personal; 6 fouls him out
     technicals: int  # 2 eject him
+    fgm: int
+    fga: int
+    ftm: int
+    fta: int
 
 
 @dataclass(frozen=True)
@@ -230,6 +238,8 @@ class Event:
     # Who stands to gain: his backups for ``starter_out``, the player himself for the
     # other kinds. NBA names, best first.
     beneficiaries: tuple[str, ...]
+    # ``starter_out`` only: how the backups were found, with what they did when he was out.
+    gains: "Beneficiaries | None" = None
 
     @property
     def key(self) -> str:
@@ -286,3 +296,75 @@ class AddForm:
     add_name: str
     drop_field: str  # the checkbox name that carries the drop's id ("dpid")
     drop_options: tuple[DropOption, ...]
+
+
+Confidence = Literal["low", "medium", "high"]
+# "learned": from the games the out players missed (all of them together when several are
+# out); "summed": each out player's split added up; "position": no usable split, so backups
+# by position and minutes.
+GainBasis = Literal["learned", "summed", "position"]
+
+
+@dataclass(frozen=True)
+class Gain:
+    """What one teammate did in the games the out players missed, against the games they
+    played: per-game deltas, recency-weighted, and the samples behind them."""
+
+    person_id: int
+    name: str
+    games_without: int
+    games_with: int
+    confidence: Confidence
+    minutes: float
+    usage: float | None  # (FGA + 0.44 FTA + TOV) per minute; None with no minutes in a set
+    points: float
+    rebounds: float
+    assists: float
+    steals: float
+    blocks: float
+    threes: float
+    turnovers: float
+    fg_pct: float | None  # of the share made: 0.05 is 5 points; None with no attempt in a set
+    ft_pct: float | None
+
+
+@dataclass(frozen=True)
+class Beneficiaries:
+    """Who gains when ``out`` are out, and how that was found."""
+
+    # By NBA name: the out players the split is over, or for "position" all those asked about.
+    out: tuple[str, ...]
+    basis: GainBasis
+    gains: tuple[Gain, ...]  # best first; empty for "position"
+    note: str  # one line: the games it was learned from, or why it fell back
+
+    def lines(self) -> tuple[str, ...]:
+        """One line per teammate, for Claude and the summary."""
+        joined = " and ".join(self.out)
+        without = f"{joined}, each one's added up" if self.basis == "summed" else joined
+        return tuple(_gain_line(g, without) for g in self.gains)
+
+
+def _signed(value: float | None, unit: str, digits: int = 1) -> str | None:
+    return None if value is None else f"{value:+.{digits}f} {unit}"
+
+
+def _gain_line(g: Gain, without: str) -> str:
+    parts = [
+        _signed(g.minutes, "min"),
+        _signed(g.points, "pts"),
+        _signed(g.rebounds, "reb"),
+        _signed(g.assists, "ast"),
+        _signed(g.threes, "3pm"),
+        _signed(g.steals, "stl"),
+        _signed(g.blocks, "blk"),
+        _signed(g.turnovers, "to"),
+        _signed(None if g.fg_pct is None else g.fg_pct * 100, "fg%"),
+        _signed(None if g.ft_pct is None else g.ft_pct * 100, "ft%"),
+        _signed(g.usage, "usage/min", 2),
+    ]
+    stats = ", ".join(p for p in parts if p is not None)
+    return (
+        f"{g.name}: {stats} per game over {g.games_without} games without {without} "
+        f"(vs {g.games_with} with), {g.confidence} confidence"
+    )

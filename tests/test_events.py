@@ -311,6 +311,12 @@ def test_an_active_starter_held_out_with_a_reason_is_starter_out():
     assert of(detect([held], [NOV25, NOV27]), "starter_out", "Tyler Herro")
 
 
+@pytest.mark.parametrize("reason", [None, "DNP_COACH"])
+def test_a_starter_the_coach_left_on_the_bench_is_not_out(reason):
+    benched = with_player(NOV28, "Tyler Herro", status="ACTIVE", not_playing_reason=reason)
+    assert not of(detect([benched], [NOV25, NOV27]), "starter_out", "Tyler Herro")
+
+
 def test_a_bench_player_who_sits_is_not_a_starter_out():
     sat = with_player(NOV30, "Pete Nance", status="INACTIVE", played=False, minutes=0.0)
     assert not of(detect([sat], [NOV25, NOV27, NOV28]), "starter_out", "Pete Nance")
@@ -452,3 +458,94 @@ def test_without_positions_a_center_ranks_after_the_guard_who_matches():
 def test_a_starter_ruled_out_after_lineups_is_no_lineup_change():
     scratched = with_player(NOV28, "Gary Trent Jr.", status="INACTIVE", played=False, minutes=0.0)
     assert not of(detect([scratched], [NOV25, NOV27]), "lineup_change", "Gary Trent Jr.")
+
+
+# --- who gains, learned from the season (Orlando, 21 Oct to 29 Nov 2026) -----------------
+
+ORL = sorted(
+    (
+        parse_boxscore(b)
+        for b in json.loads((FIXTURES / "nba" / "boxscores_orl_2026-27.json").read_text())
+    ),
+    key=lambda b: b.game.tip,
+)
+ORL_SEASON, ORL_TONIGHT = ORL[:-1], ORL[-1]  # 29 Nov at DET; all three started on 28 Nov
+
+
+def sit(b: NbaBoxScore, *names: str) -> NbaBoxScore:
+    for name in names:
+        b = with_player(
+            b, name, status="INACTIVE", played=False, minutes=0.0, not_playing_reason="X"
+        )
+    return b
+
+
+def starter_out(games, history, name):
+    (event,) = of(detect(games, history), "starter_out", name)
+    return event
+
+
+def test_a_starter_out_names_who_gained_when_he_missed_games_this_season():
+    suggs = starter_out([sit(ORL_TONIGHT, "Jalen Suggs")], ORL_SEASON, "Jalen Suggs")
+    assert suggs.beneficiaries == ("Jase Richardson", "Jamal Cain", "Alex Morales")
+    gains = suggs.gains
+    assert (gains.basis, gains.out) == ("learned", ("Jalen Suggs",))
+    # Banchero is out tonight too, but out nearly all season: the baseline, not a split.
+    assert gains.note == (
+        "learned from 8 games without Jalen Suggs (vs 10 with); not counted: "
+        "Paolo Banchero: 16 games missed, 2 played (needs 3 of each)"
+    )
+    assert [g.name for g in gains.gains] == list(suggs.beneficiaries)
+    assert gains.gains[0].minutes > 15
+
+
+def test_learned_gainers_out_tonight_or_without_more_minutes_are_left_out():
+    tonight = sit(ORL_TONIGHT, "Jalen Suggs", "Jase Richardson")
+    suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
+    assert suggs.beneficiaries == ("Jamal Cain", "Alex Morales", "Franz Wagner")
+    assert all(g.minutes > 0 for g in suggs.gains.gains)
+
+
+def test_with_nobody_available_who_gained_the_backups_are_by_position():
+    gainers = ("Jase Richardson", "Jamal Cain", "Alex Morales", "Franz Wagner")
+    gainers += ("Tristan da Silva", "Desmond Bane", "Anthony Black", "Wendell Carter Jr.")
+    gainers += ("Colin Castleton",)
+    tonight = sit(ORL_TONIGHT, "Jalen Suggs", *gainers)
+    suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
+    assert suggs.gains.basis == "position" and suggs.gains.gains == ()
+    assert suggs.gains.note.startswith(
+        "nobody available tonight gained minutes (learned from 8 games without Jalen Suggs"
+    )
+    assert suggs.beneficiaries  # still named, by position and minutes
+
+
+def test_a_starter_who_never_missed_a_game_gets_backups_by_position_labelled():
+    carter = starter_out([sit(ORL_TONIGHT, "Wendell Carter Jr.")], ORL_SEASON, "Wendell Carter Jr.")
+    assert carter.gains.basis == "position"
+    assert carter.gains.note == (
+        "Wendell Carter Jr.: 0 games missed, 18 played (needs 3 of each); "
+        "Paolo Banchero: 16 games missed, 2 played (needs 3 of each)"
+    )
+    # #18's rule: off the bench tonight or new starters, by position, then minutes.
+    assert carter.beneficiaries == ("Tristan da Silva", "Anthony Black", "Alex Morales")
+
+
+def test_out_with_a_teammate_who_has_a_split_but_none_of_his_own_is_position():
+    tonight = sit(ORL_TONIGHT, "Wendell Carter Jr.", "Jalen Suggs")
+    carter = starter_out([tonight], ORL_SEASON, "Wendell Carter Jr.")
+    assert carter.gains.basis == "position" and carter.gains.gains == ()
+    assert carter.gains.note.startswith("no split of his own; learned from 8 games without")
+    suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
+    assert suggs.gains.basis == "learned"
+
+
+def test_only_starter_out_events_carry_gains():
+    events = detect([sit(ORL_TONIGHT, "Jalen Suggs")], ORL_SEASON)
+    assert {e.kind for e in events if e.gains is not None} == {"starter_out"}
+
+
+def test_a_learned_gainer_missing_from_tonights_box_score_is_left_out():
+    tonight = sit(ORL_TONIGHT, "Jalen Suggs")
+    tonight = replace(tonight, players=tuple(q for q in tonight.players if q.name != "Jamal Cain"))
+    suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
+    assert suggs.beneficiaries == ("Jase Richardson", "Alex Morales", "Franz Wagner")
