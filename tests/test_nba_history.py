@@ -4,8 +4,11 @@ from the owner's network."""
 
 import io
 import json
+import logging
+import sqlite3
 import urllib.error
 import urllib.request
+from contextlib import closing
 from dataclasses import replace
 from email.message import Message
 from pathlib import Path
@@ -83,12 +86,28 @@ def test_the_backfill_fetches_every_final_regular_season_game_paced_from_two_hos
     assert store.season() == tuple(ORL)
 
 
-def test_a_failure_stops_the_run_and_the_next_one_carries_on(store):
+def test_one_unreadable_final_is_skipped_and_the_next_run_tries_it_again(store):
     sixth = ORL[5].game.game_id
-    result, _ = run(Nba(f"boxscore_{sixth}.json"), store)
+    result, waits = run(Nba(f"boxscore_{sixth}.json"), store)
     assert result == BackfillResult(
-        fetched=5, remaining=14, error=f"could not read the final box score of {sixth}"
+        fetched=18,
+        remaining=1,
+        error=f"could not read the final box score of {sixth}",
+        failed=(sixth,),
     )
+    assert len(waits) == 19
+    assert store.game_ids() == {b.game.game_id for b in ORL} - {sixth}
+
+    nba = Nba()
+    assert run(nba, store)[0] == BackfillResult(fetched=1, remaining=0, error=None)
+    assert nba.boxscores() == [sixth]
+    assert store.attempts() == {}
+
+
+def test_failures_in_a_row_end_the_run_and_the_next_one_carries_on(store):
+    broken = [b.game.game_id for b in ORL[5:8]]
+    result, _ = run(Nba(*(f"boxscore_{g}.json" for g in broken)), store)
+    assert (result.fetched, result.remaining, result.failed) == (5, 14, tuple(broken))
     assert store.game_ids() == {b.game.game_id for b in ORL[:5]}
 
     nba = Nba()
@@ -96,6 +115,22 @@ def test_a_failure_stops_the_run_and_the_next_one_carries_on(store):
     assert result == BackfillResult(fetched=14, remaining=0, error=None)
     assert nba.boxscores() == [b.game.game_id for b in ORL[5:]]
     assert len(waits) == 14
+
+
+def test_a_final_that_never_reads_is_given_up_after_three_runs(store, caplog):
+    sixth = ORL[5].game.game_id
+    broken = Nba(f"boxscore_{sixth}.json")
+    run(broken, store)
+    assert run(broken, store)[0].remaining == 1
+    with caplog.at_level(logging.WARNING, logger="lineups_agent.signals.nba_history"):
+        third, _ = run(broken, store)
+    assert (third.fetched, third.remaining, third.failed) == (0, 0, (sixth,))
+    assert f"giving up on box score {sixth} after 3 failed runs" in caplog.text
+    assert broken.boxscores().count(sixth) == 6  # 3 runs, each read retried once
+
+    nba = Nba()
+    assert run(nba, store)[0] == BackfillResult(fetched=0, remaining=0, error=None)
+    assert nba.boxscores() == []
 
 
 def test_a_later_run_fetches_only_new_finals(store):
@@ -159,3 +194,42 @@ def test_adding_a_game_twice_keeps_one(store):
     store.add(ORL[0])
     store.add(ORL[0])
     assert store.season() == (ORL[0],)
+
+
+def test_a_stored_game_of_an_older_layout_is_dropped_and_fetched_again(tmp_path, caplog):
+    path = tmp_path / "history.sqlite3"
+    BoxScoreStore(path, layout="an older layout").add(ORL[0])
+    store = BoxScoreStore(path)
+    store.add(ORL[1])
+    assert store.game_ids() == {ORL[1].game.game_id}
+    with caplog.at_level(logging.WARNING, logger="lineups_agent.signals.nba_history"):
+        assert store.season() == (ORL[1],)
+    assert len(caplog.records) == 1
+    assert "dropped 1 stored games of an older or unreadable layout" in caplog.text
+
+    nba = Nba()
+    run(nba, store, max_games=1)
+    assert nba.boxscores() == [ORL[0].game.game_id]
+    assert store.season() == tuple(ORL[:2])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "not json",
+        "{}",
+        lambda b: {**b, "fields": b["fields"][:-1], "players": [r[:-1] for r in b["players"]]},
+        lambda b: {**b, "game": {**b["game"], "arena": "x"}},
+    ],
+)
+def test_an_unreadable_stored_game_is_dropped_not_raised(store, body):
+    store.add(ORL[0])
+    store.add(ORL[1])
+    with closing(sqlite3.connect(store._path)) as db, db:
+        (raw,) = db.execute(
+            "SELECT body FROM boxscores WHERE game_id = ?", (ORL[0].game.game_id,)
+        ).fetchone()
+        new = body if isinstance(body, str) else json.dumps(body(json.loads(raw)))
+        db.execute("UPDATE boxscores SET body = ? WHERE game_id = ?", (new, ORL[0].game.game_id))
+    assert store.season() == (ORL[1],)
+    assert store.game_ids() == {ORL[1].game.game_id}
