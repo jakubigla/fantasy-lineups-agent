@@ -293,15 +293,15 @@ class _Poll:
         log.warning(
             "x: monthly budget $%.2f reached ($%.2f spent); X waits for next month", budget, spent
         )
+        # Once per month: from now on ``latest`` returns before any call until the 1st.
         month = self.month.isoformat()
-        if self.store.value(BUDGET_REACHED) != month:
-            self.store.set_value(BUDGET_REACHED, month)
-            Alerts(self.store).alert(
-                f"x-budget:{month[:7]}",
-                "X budget reached",
-                f"${spent:.2f} of ${budget:.2f} spent; X is not read again until next month.",
-                self.now,
-            )
+        self.store.set_value(BUDGET_REACHED, month)
+        Alerts(self.store).alert(
+            f"x-budget:{month[:7]}",
+            "X budget reached",
+            f"${spent:.2f} of ${budget:.2f} spent; X is not read again until next month.",
+            self.now,
+        )
         raise _Stop
 
     def failed(self, what: str, e: SourceError, note: str = "") -> None:
