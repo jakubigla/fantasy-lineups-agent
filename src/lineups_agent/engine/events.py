@@ -290,7 +290,8 @@ def _learned(
     if p.name not in found.out:
         note = f"no split of his own; {found.note}"
         return replace(found, basis="position", gains=(), note=note)
-    here = {q.person_id for q in players if q.person_id != p.person_id and not _out(q)}
+    # Those out tonight, him included, were in the split's out set, so it never ranks them.
+    here = {q.person_id for q in players}
     gains = tuple(x for x in found.gains if x.person_id in here and x.minutes > 0)
     if not gains:
         note = f"nobody available tonight gained minutes ({found.note})"

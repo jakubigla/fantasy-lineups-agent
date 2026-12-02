@@ -533,3 +533,10 @@ def test_out_with_a_teammate_who_has_a_split_but_none_of_his_own_is_position():
 def test_only_starter_out_events_carry_gains():
     events = detect([sit(ORL_TONIGHT, "Jalen Suggs")], ORL_SEASON)
     assert {e.kind for e in events if e.gains is not None} == {"starter_out"}
+
+
+def test_a_learned_gainer_missing_from_tonights_box_score_is_left_out():
+    tonight = sit(ORL_TONIGHT, "Jalen Suggs")
+    tonight = replace(tonight, players=tuple(q for q in tonight.players if q.name != "Jamal Cain"))
+    suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
+    assert suggs.beneficiaries == ("Jase Richardson", "Alex Morales", "Franz Wagner")

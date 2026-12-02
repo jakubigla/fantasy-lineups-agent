@@ -8,6 +8,7 @@ come from a separate recomputation from NBA.com's full box scores, not from this
 """
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -170,14 +171,15 @@ def star(day: int, out: bool) -> NbaPlayerLine:
 
 
 def season(missed: range, games: int = 8, *extra) -> list[NbaBoxScore]:
-    """Star misses the days in ``missed``; Backup plays 25 then, 10 otherwise."""
+    """Star misses the days in ``missed``; Backup plays 25 then, 10 otherwise. Each of
+    ``extra`` gives a row for a day, or None."""
     return [
         game(
             d,
             star(d, d in missed),
             line(BACKUP, 25 if d in missed else 10, points=12 if d in missed else 4),
             line(WING, 30, points=10),
-            *(e(d) for e in extra),
+            *(row for e in extra if (row := e(d)) is not None),
         )
         for d in range(games)
     ]
@@ -370,26 +372,86 @@ def test_two_out_with_too_few_games_together_are_summed_and_labelled():
     assert "each one's added up" in result.lines()[0]
 
 
-def test_summed_shares_are_none_when_any_part_has_none():
-    games = two_out(range(8, 9))
+def apart(star_out: set[int], other_out: set[int], backup, days: int = 12) -> list[NbaBoxScore]:
+    """Star and Other out on the given days; ``backup(d)`` is Backup's row or None."""
+    return [
+        game(
+            d,
+            star(d, d in star_out),
+            line(OTHER, status="INACTIVE") if d in other_out else line(OTHER, 30),
+            *((row,) if (row := backup(d)) is not None else ()),
+            line(WING, 30),
+        )
+        for d in range(days)
+    ]
+
+
+def test_summed_samples_are_the_smaller_of_the_parts():
+    # Star misses 4 games, Other 6, never together; Star played 8, Other 6.
+    games = apart({0, 1, 2, 9}, {3, 4, 5, 6, 7, 8}, lambda d: line(BACKUP, 20))
     result = beneficiaries(games, "AAA", {STAR: "Star", OTHER: "Other"})
+    assert result.basis == "summed"
+    backup = by_name(result)["Backup"]
+    assert (backup.games_without, backup.games_with) == (4, 6)
+
+
+def test_summed_shares_are_none_when_any_part_has_none():
+    # Free throws only on days 4-7 and 9-11: none in the games Star missed (0-3).
+    def backup(d: int) -> NbaPlayerLine:
+        shoots = 4 <= d < 8 or d >= 9
+        return line(BACKUP, 20, fta=2 if shoots else 0, ftm=1 if shoots else 0)
+
+    games = apart({0, 1, 2, 3, 8}, {4, 5, 6, 7, 8}, backup)
+    result = beneficiaries(games, "AAA", {STAR: "Star", OTHER: "Other"})
+    assert result.basis == "summed"
+    assert by_name(beneficiaries(games, "AAA", {OTHER: "Other"}))["Backup"].ft_pct is not None
+    assert by_name(result)["Backup"].ft_pct is None
     assert {g.fg_pct for g in result.gains} == {None}
-    assert {g.usage for g in result.gains} == {0.0}
+    assert by_name(result)["Wing"].usage == 0.0  # 0 + 0: minutes but no shots
 
 
 def test_summed_with_no_teammate_in_every_part_is_position():
-    games = [
-        game(
-            d,
-            star(d, d < 4),
-            line(OTHER, status="INACTIVE") if 4 <= d < 8 else line(OTHER, 30),
-            *((line(BACKUP, 20),) if d < 8 and d >= 2 else ()),
-        )
-        for d in range(12)
-    ]
+    # Backup has a split of Star's games but too few of Other's (he missed 6 and 7).
+    games = apart({0, 1, 2, 3}, {4, 5, 6, 7}, lambda d: None if d in (6, 7) else line(BACKUP, 20))
+    games = [replace(b, players=b.players[:-1]) for b in games]  # no Wing either
+    assert "Backup" in by_name(beneficiaries(games, "AAA", {STAR: "Star"}))
     result = beneficiaries(games, "AAA", {STAR: "Star", OTHER: "Other"})
     assert result.basis == "position"
     assert result.note == "no teammate has 3 games on each side of each of Star and Other"
+
+
+def test_a_teammate_who_joined_during_the_absences_has_no_split():
+    games = season(range(5, 8), 8, lambda d: line(5, 30) if d >= 5 else None)
+    assert "Newcomer" not in by_name(beneficiaries(games, "AAA", {STAR: "Star"}))
+
+
+def test_equal_minutes_rank_by_points():
+    games = season(range(5, 8), 8, lambda d: line(OTHER, 25 if d >= 5 else 10, points=20))
+    ranked = [g.name for g in beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT).gains]
+    assert ranked[:2] == ["Backup", "Other"]  # both +15 min; Backup +8 pts, Other +0
+
+
+@pytest.mark.parametrize(
+    ("missed", "games", "confidence"), [(4, 9, "low"), (5, 10, "medium"), (10, 20, "high")]
+)
+def test_default_confidence(missed, games, confidence):
+    result = beneficiaries(season(range(games - missed, games), games), "AAA", {STAR: "Star"})
+    assert by_name(result)["Backup"].confidence == confidence
+
+
+def test_one_missed_game_reads_as_one():
+    result = beneficiaries(season(range(7, 8)), "AAA", {STAR: "Star"})
+    assert result.note == "Star: 1 game missed, 7 played (needs 3 of each)"
+
+
+def test_a_line_leaves_out_what_has_no_value():
+    morales = next(
+        line
+        for line in beneficiaries(ORL, "ORL", {SUGGS: "Jalen Suggs"}).lines()
+        if line.startswith("Alex Morales")
+    )
+    assert "ft%" not in morales and ", ," not in morales
+    assert "+50.0 fg%, -0.12 usage/min per game" in morales
 
 
 def test_others_out_who_are_not_regulars_are_neither_counted_nor_named():
