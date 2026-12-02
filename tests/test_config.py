@@ -115,7 +115,7 @@ def test_claude_paths_overridable(tmp_path):
 def test_adds_section_defaults_to_off(tmp_path):
     a = load_config(tmp_path / "none.toml").adds
     assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("off", 2, None)
-    assert (a.x_accounts, a.subreddits, a.scrapecreators_key_file) == ([], [], None)
+    assert (a.subreddits, a.scrapecreators_key_file) == ([], None)
     assert a.social_daily_calls == 50
     p = tmp_path / "c.toml"
     p.write_text('mode = "live"\n')
@@ -182,3 +182,58 @@ def test_adds_caps_may_be_zero(tmp_path):
     p.write_text("[adds]\nadds_per_league_day = 0\nadds_per_night = 0\nsocial_daily_calls = 0\n")
     a = load_config(p).adds
     assert (a.adds_per_league_day, a.adds_per_night, a.social_daily_calls) == (0, 0, 0)
+
+
+def test_x_and_bluesky_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    a = load_config(tmp_path / "none.toml").adds
+    assert a.x_source == "api"
+    assert a.x_accounts == ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]
+    assert a.x_filtered_accounts == ["ShamsCharania", "UnderdogNBA"]
+    assert {"out", "questionable", "returning", "starting", "will play"} <= set(a.x_filter_keywords)
+    assert a.x_bearer_token_file == str(paths.data_dir() / "x-token.txt")
+    assert (a.x_monthly_budget_usd, a.x_post_price_usd, a.x_user_price_usd) == (20, 0.005, 0.01)
+    assert a.bluesky_accounts == []
+
+
+def test_x_and_bluesky_overrides(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '[adds]\nx_accounts = ["a"]\nx_filtered_accounts = ["b"]\nx_filter_keywords = ["out"]\n'
+        'x_bearer_token_file = "/t.txt"\nx_monthly_budget_usd = 5\nx_post_price_usd = 0.01\n'
+        'x_user_price_usd = 0\nbluesky_accounts = ["someone.bsky.social"]\n'
+    )
+    a = load_config(p).adds
+    assert (a.x_accounts, a.x_filtered_accounts, a.x_filter_keywords) == (["a"], ["b"], ["out"])
+    assert (a.x_bearer_token_file, a.x_monthly_budget_usd) == ("/t.txt", 5)
+    assert (a.x_post_price_usd, a.x_user_price_usd) == (0.01, 0)
+    assert a.bluesky_accounts == ["someone.bsky.social"]
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('x_source = "chrome"', "x_source must be 'api'"),
+        ('x_source = "API"', "x_source must be 'api'"),
+        ('x_filtered_accounts = "UnderdogNBA"', "x_filtered_accounts must be a list of strings"),
+        ("x_filter_keywords = [1]", "x_filter_keywords must be a list of strings"),
+        ('bluesky_accounts = "a.bsky.social"', "bluesky_accounts must be a list of strings"),
+        ("x_bearer_token_file = 1", "x_bearer_token_file must be a path"),
+        ("x_monthly_budget_usd = -1", "x_monthly_budget_usd must be a number >= 0"),
+        ('x_monthly_budget_usd = "20"', "x_monthly_budget_usd must be a number >= 0"),
+        ("x_post_price_usd = true", "x_post_price_usd must be a number >= 0"),
+        ("x_user_price_usd = -0.01", "x_user_price_usd must be a number >= 0"),
+    ],
+)
+def test_x_and_bluesky_settings_refuse_bad_values(tmp_path, line, message):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[adds]\n{line}\n")
+    with pytest.raises(ValueError, match=rf"\[adds\] {message}"):
+        load_config(p)
+
+
+def test_an_x_account_is_read_one_way_only(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[adds]\nx_accounts = ["UnderdogNBA"]\nx_filtered_accounts = ["underdognba"]\n')
+    with pytest.raises(ValueError, match=r"share \['underdognba'\]"):
+        load_config(p)

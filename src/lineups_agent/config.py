@@ -14,6 +14,8 @@ from lineups_agent import paths
 
 Mode = Literal["shadow", "live"]
 AddsMode = Literal["off", "shadow", "live"]
+# How X is read. "chrome" (a guarded-Chrome reader) is reserved until its story exists.
+XSourceName = Literal["api"]
 
 
 H2H_ADVISOR_PLUGIN = "h2h-advisor@h2h-advisor"
@@ -85,8 +87,30 @@ class AddsConfig:
     adds_per_league_day: int = 2
     # No cap across leagues unless set.
     adds_per_night: int | None = None
-    # Social signals: X handles and subreddit names, read through ScrapeCreators.
-    x_accounts: list[str] = field(default_factory=list)
+    # X through the official X API (signals/x_api.py), capped by x_monthly_budget_usd; the
+    # same limit is set in X's console. Analysts' timelines are read whole (x_accounts); news
+    # accounts only through recent search for posts holding one of x_filter_keywords.
+    x_source: str = "api"
+    x_accounts: list[str] = field(
+        default_factory=lambda: ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]
+    )
+    x_filtered_accounts: list[str] = field(default_factory=lambda: ["ShamsCharania", "UnderdogNBA"])
+    x_filter_keywords: list[str] = field(
+        default_factory=lambda: [
+            *("out", "questionable", "doubtful", "probable", "injury", "injured"),
+            *("return", "returns", "returning", "start", "starts", "starting"),
+            *("available", "will play"),
+        ]
+    )
+    # A local file holding the X app's Bearer token, never committed or logged.
+    x_bearer_token_file: str = field(default_factory=lambda: str(paths.data_dir() / "x-token.txt"))
+    x_monthly_budget_usd: float = 20.0
+    # X's published pay-per-use prices: per post returned, per user looked up.
+    x_post_price_usd: float = 0.005
+    x_user_price_usd: float = 0.010
+    # Bluesky handles, read from the public AppView with no key (signals/bluesky.py).
+    bluesky_accounts: list[str] = field(default_factory=list)
+    # Reddit through ScrapeCreators (signals/social.py).
     subreddits: list[str] = field(default_factory=list)
     # Path of a local file holding the ScrapeCreators key; unset means no social signal.
     scrapecreators_key_file: str | None = None
@@ -140,10 +164,26 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
     for name, value in caps.items():
         if not _is_count(value):
             raise ValueError(f"[adds] {name} must be a whole number >= 0, got {value!r}")
-    for name in ("x_accounts", "subreddits"):
+    lists = ("x_accounts", "x_filtered_accounts", "x_filter_keywords", "bluesky_accounts")
+    for name in (*lists, "subreddits"):
         value = getattr(adds, name)
         if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
             raise ValueError(f"[adds] {name} must be a list of strings, got {value!r}")
+    both = {h.lower() for h in adds.x_accounts} & {h.lower() for h in adds.x_filtered_accounts}
+    if both:
+        raise ValueError(f"[adds] x_accounts and x_filtered_accounts share {sorted(both)}")
+    if adds.x_source not in get_args(XSourceName):
+        raise ValueError(
+            f"[adds] x_source must be 'api' ('chrome' is not built), got {adds.x_source!r}"
+        )
+    if not isinstance(adds.x_bearer_token_file, str):
+        raise ValueError(
+            f"[adds] x_bearer_token_file must be a path, got {adds.x_bearer_token_file!r}"
+        )
+    for name in ("x_monthly_budget_usd", "x_post_price_usd", "x_user_price_usd"):
+        value = getattr(adds, name)
+        if not (isinstance(value, int | float) and not isinstance(value, bool) and value >= 0):
+            raise ValueError(f"[adds] {name} must be a number >= 0, got {value!r}")
     return adds
 
 

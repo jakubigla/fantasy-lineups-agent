@@ -58,12 +58,23 @@ What the agent reads to find an add widens too, within these limits. None of the
 - **Yahoo:** each roto league's free-agent list (availability `FA` or `W`, status, news flag,
   change in % rostered) through the guarded session, on the hosts the guard already allows. No
   new Yahoo host.
-- **NBA.com live data:** the scoreboard and box scores from `cdn.nba.com` only, GET only, no
-  cookies.
-- **X and Reddit through ScrapeCreators:** recent posts from a configured list of accounts
-  (`x_accounts`) and subreddits (`subreddits`). The owner's key is read from a local file
-  (`scrapecreators_key_file`) and never committed or logged. Calls are capped per day
-  (`social_daily_calls`).
+- **NBA.com live data:** the scoreboard and box scores from `cdn.nba.com`, GET only, no
+  cookies. When the CDN refuses with a 403, as it does from the owner's network, the same public
+  JSON is read from NBA.com's origin storage host
+  (`nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com`) under the same rules.
+- **Reddit through ScrapeCreators:** new posts in the configured subreddits (`subreddits`). The
+  owner's key is read from a local file (`scrapecreators_key_file`) and never committed or
+  logged. Calls are capped per day (`social_daily_calls`). ScrapeCreators' X endpoints run hours
+  to days behind, so X is not read through it.
+- **X through the official X API** (`api.x.com`, GET only, an app-only Bearer token read from
+  `x_bearer_token_file`, never committed or logged): analysts' timelines whole (`x_accounts`),
+  news accounts only through recent search for posts holding a status keyword
+  (`x_filtered_accounts`, `x_filter_keywords`). X bills per post and user returned; the month's
+  estimated spend is capped locally (`x_monthly_budget_usd`, $20) and by the same limit in X's
+  console. Every post source sits behind one seam (`signals/posts.py`), so a guarded-Chrome
+  reader can replace the API by config (`x_source`).
+- **Bluesky** (`public.api.bsky.app`, GET only, no key): the configured accounts' own posts
+  (`bluesky_accounts`).
 - **Claude web search:** allowed for the add decision's call only, to confirm a role change. The
   lineup call gets no web search.
 - With `[adds] mode = "off"`, none of these is fetched.
@@ -144,7 +155,7 @@ changes only by a balanced swap, shadow writes nothing, and nothing works around
 - The owner controls the downside per league: an empty droppable list and a full roster mean no
   add can happen there.
 - The agent reads more: each roto league's free-agent list on Yahoo, and read-only signals off
-  Yahoo (NBA.com live data, X and Reddit through ScrapeCreators with a daily credit cap). None of
-  them can lead to a write by itself.
+  Yahoo (NBA.com live data; Reddit through ScrapeCreators with a daily credit cap; X through the
+  official API with a monthly budget; Bluesky). None of them can lead to a write by itself.
 - With `[adds] mode = "off"`, the default, none of this runs and the lineup passes behave as
   before.

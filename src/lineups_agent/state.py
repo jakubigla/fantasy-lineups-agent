@@ -1,5 +1,5 @@
 """SQLite state store: saved lineups, the agent's fills, Claude answer cache,
-daily counters, event log, alert throttle."""
+daily counters, event log, alert throttle, and small named values (signal cursors)."""
 
 import json
 import sqlite3
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS events (
     at_ts REAL NOT NULL, payload TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS events_at ON events (at_ts, id);
 CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, last_ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -110,12 +111,12 @@ class StateStore:
         )
         return row[0] if row else None
 
-    def bump(self, counter: str, day: date) -> int:
+    def bump(self, counter: str, day: date, by: int = 1) -> int:
         with self._lock:
             row = self._db.execute(
-                "INSERT INTO counters VALUES (?, ?, 1) "
-                "ON CONFLICT(counter, day) DO UPDATE SET n = n + 1 RETURNING n",
-                (counter, day.isoformat()),
+                "INSERT INTO counters VALUES (?, ?, ?) "
+                "ON CONFLICT(counter, day) DO UPDATE SET n = n + excluded.n RETURNING n",
+                (counter, day.isoformat(), by),
             ).fetchone()
         return int(row[0])
 
@@ -125,6 +126,13 @@ class StateStore:
             (counter, day.isoformat()),
         )
         return int(row[0]) if row else 0
+
+    def value(self, key: str) -> str | None:
+        row = self._one("SELECT value FROM kv WHERE key=?", (key,))
+        return row[0] if row else None
+
+    def set_value(self, key: str, value: str) -> None:
+        self._write("INSERT OR REPLACE INTO kv VALUES (?, ?)", (key, value))
 
     def page_counter(self, today: Callable[[], date]) -> Callable[[Account], int]:
         """A BrowserSession PageCounter: bumps ``pages:<account>`` for today."""

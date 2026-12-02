@@ -275,7 +275,9 @@ def test_a_recorded_post_is_passed_on_as_text_linked_by_full_name():
 
 
 def post(text: str) -> SocialPost:
-    return SocialPost("fantasybball", "1", text, "https://www.reddit.com/", datetime.now(UTC))
+    return SocialPost(
+        "reddit", "r/fantasybball", "1", text, "https://www.reddit.com/", datetime.now(UTC)
+    )
 
 
 @pytest.mark.parametrize(
