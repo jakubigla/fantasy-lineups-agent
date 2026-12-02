@@ -467,24 +467,11 @@ def test_add_page_other_shapes_denied_even_when_armed(url):
     assert not add_page(get(url), armed=url).allowed
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/nba/51006/9/dropplayer",
-        "/nba/51006/dropplayer?dpid=5765",
-        "/nba/51006/9/editwaiverclaim",
-        "/nba/51006/claimplayer?apid=6632",
-        "/nba/51006/players?waiver=1",
-        "/nba/51006/9/proposetrade",
-        "/nba/51006/9/pendingtransactions",
-        "/nba/51006/9/canceltransaction",
-        "/nba/51006/9/editroster",
-        "/nba/51006/startactiveplayers",
-        "/nba/51006/9?crumb=abc",
-    ],
-)
-def test_action_pages_stay_denied_for_the_roto_account(path):
-    assert not add_page(get(BASE + path), armed=BASE + path).allowed
+@pytest.mark.parametrize("pattern", R.action_patterns)
+def test_every_action_pattern_stays_denied_for_the_roto_account(pattern):
+    url = BASE + "/nba/51006/9" + (pattern if pattern.startswith("/") else "/" + pattern)
+    assert not add_page(get(url), armed=url).allowed
+    assert not add_page(get(url)).allowed
 
 
 def test_denied_add_pages_are_alarming():
