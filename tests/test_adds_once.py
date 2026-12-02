@@ -150,7 +150,27 @@ def test_pages_are_kept_sanitized(store, tmp_path):
     assert not done.saved
     text = done.saved_pages[0].read_text()
     assert "s3cr3t" not in text and "a@b.com" not in text
-    assert store.count(adds_counter(LEAGUE), FDATE) == 0  # not saved: not counted
+    assert store.count(adds_counter(LEAGUE), FDATE) == 1  # sent: it counts, kept or not
+
+
+def test_a_pair_refused_before_any_post_is_not_counted(store, tmp_path):
+    refused = AddDropResult(False, 0, "Yahoo won't let Damian Lillard (5012) be dropped now", ())
+    done = run(FakeSession(refused), store, tmp_path)
+    assert not done.saved and "won't let" in done.result.problem
+    assert store.count(adds_counter(LEAGUE), FDATE) == 0
+
+
+def test_an_unconfirmed_save_is_raised_even_when_it_cannot_be_recorded(
+    store, tmp_path, monkeypatch
+):
+    unconfirmed = AddDropUnconfirmed(LEAGUE, AddDrop(LEAGUE, ADD, DROP), 1, "budget spent")
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "bump", broken)
+    with pytest.raises(AddDropUnconfirmed):
+        run(FakeSession(unconfirmed), store, tmp_path)
 
 
 @pytest.mark.parametrize(

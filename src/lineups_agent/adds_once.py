@@ -10,6 +10,7 @@ and re-reads the team page. Every page read on the way is kept, sanitized, in ``
 for the record: the response settles the open questions in docs/discovery.md.
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -32,6 +33,7 @@ from lineups_agent.yahoo.parsers import parse_free_agents, parse_team_page
 
 __all__ = ["AddsOnce", "adds_counter", "effective_date", "run_adds_once"]
 
+log = logging.getLogger(__name__)
 OWNER_REASON = "supervised save the owner chose (lineups adds-once)"
 
 
@@ -133,7 +135,9 @@ def run_adds_once(
     session.expect_add_drop(league_id, add_id, drop_id)
 
     def record(saved: bool | None, posts: int, problem: str | None) -> None:
-        if saved is not False:  # kept, or perhaps kept: the caps count it
+        # Kept, perhaps kept, or sent at all (a slow roster may hide a kept save):
+        # every add/drop that reached Yahoo counts against the caps.
+        if saved is not False or posts:
             store.bump(adds_counter(league_id), fdate)
         store.log(
             "add_drop",
@@ -154,7 +158,10 @@ def run_adds_once(
     try:
         result = session.submit_add_drop(league_id, league.team_id, on, alert=alert)
     except AddDropUnconfirmed as exc:
-        record(None, exc.posts, str(exc))
+        try:
+            record(None, exc.posts, str(exc))
+        except Exception:  # noqa: BLE001 - the owner must still hear "unconfirmed"
+            log.exception("could not record an unconfirmed add/drop")
         raise
     record(result.saved, result.posts, result.problem)
     return AddsOnce([], result, _keep(result, out_dir))

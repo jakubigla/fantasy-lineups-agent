@@ -1101,6 +1101,21 @@ def test_add_drop_unconfirmed_on_any_error_once_a_post_left(kwargs):
     assert "Check the roster" in body and "Damian Lillard" in body
 
 
+def test_a_failing_alert_sink_never_hides_the_outcome():
+    def broken(key, title, body):
+        raise RuntimeError("store locked")
+
+    session = add_session()
+    FakeYahoo(session, team_pages=[KEPT_HTML])
+    session.expect_add_drop("2902", ADD, DROP)
+    assert session.submit_add_drop("2902", "5", DEC_3, alert=broken).saved
+    session = add_session()
+    FakeYahoo(session, read_error=FetchFailed("roto", 503))
+    session.expect_add_drop("2902", ADD, DROP)
+    with pytest.raises(AddDropUnconfirmed):
+        session.submit_add_drop("2902", "5", DEC_3, alert=broken)
+
+
 def test_add_drop_error_before_any_post_is_raised_as_it_is():
     session = add_session()
     yahoo = FakeYahoo(session, add_errors={1: NeedsLogin("roto", "redirected to login")})

@@ -828,6 +828,13 @@ class BrowserSession:
         def done(saved: bool, why: str | None) -> AddDropResult:
             return AddDropResult(saved, posts, why, tuple(pages))
 
+        def tell(key: str, title: str, body: str) -> None:
+            """A failing alert sink must not hide the outcome from the caller."""
+            try:
+                alert(key, title, body)
+            except Exception:
+                log.exception("roster alert failed: %s", key)
+
         try:
             while posts < MAX_ADD_DROP_POSTS:
                 page = self.fetch_add_page(league, pair.add_id)
@@ -856,7 +863,7 @@ class BrowserSession:
                 pages.append(("team", after))
                 ids = roster_ids(after.html)
                 if pair.add_id in ids and (pair.drop_id is None or pair.drop_id not in ids):
-                    alert(
+                    tell(
                         f"roster:{league}:{pair.add_id}",
                         "Roster changed",
                         f"League {league}: {what}.",
@@ -867,7 +874,7 @@ class BrowserSession:
             sent = self._posts_out - left
             if not sent:
                 raise  # nothing left the machine: an ordinary failure
-            alert(
+            tell(
                 f"roster:{league}",
                 "Add/drop not confirmed",
                 f"League {league}: {what} was sent, but the save could not be checked "
@@ -875,7 +882,7 @@ class BrowserSession:
             )
             raise AddDropUnconfirmed(league, pair, sent, str(exc)) from exc
         if posts:
-            alert(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
+            tell(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
         return done(False, problem)
 
     def _post_add_drop(self, form: AddForm, pair: AddDrop) -> PageResult:
