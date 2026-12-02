@@ -820,3 +820,43 @@ def test_a_store_error_in_the_add_call_is_no_answer(tmp_path, fake_claude):
         assert _calls(tmp_path) == []
     finally:
         broken.close()
+
+
+def test_json_that_is_not_an_object_is_unparsable(store, tmp_path):
+    exe = _write_fake(tmp_path, "print('[1, 2]')\n")
+    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    assert isinstance(out, NoAnswer) and out.reason == "unparsable"
+
+
+def test_is_error_without_a_limit_is_an_exit(store, tmp_path):
+    exe = _printing(tmp_path, {"type": "result", "is_error": True, "result": "API Error: 500"})
+    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    assert out == NoAnswer("exit", "is_error: API Error: 500")
+
+
+def test_an_interrupt_while_waiting_stops_the_child_and_propagates(
+    fake_claude_sleep, store, tmp_path, monkeypatch
+):
+    import subprocess
+
+    real = subprocess.Popen.communicate
+    interrupted: list[int] = []
+
+    def communicate(self, *args, **kwargs):
+        if not interrupted:
+            interrupted.append(self.pid)
+            raise KeyboardInterrupt
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    with pytest.raises(KeyboardInterrupt):
+        _add_adviser(store, tmp_path, fake_claude_sleep).decide(ADD_PACKET, 90, TODAY)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:  # the whole group goes, grandchild included
+        try:
+            os.killpg(interrupted[0], 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the child's group survived the interrupt")
