@@ -1261,8 +1261,10 @@ def test_a_crashing_watch_pass_is_logged_and_the_watch_goes_on(make):
     h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
     ref.append(h)
     h.run(dt(2026, 11, 26, 1, 10))
-    crashes = [e["payload"]["where"] for e in h.events("crash")]
-    assert crashes and set(crashes) == {"watch"}
+    crashes = h.events("adds_crash")
+    assert crashes and {e["payload"]["where"] for e in crashes} == {"watch"}
+    assert {e["payload"]["fdate"] for e in crashes} == {"2026-11-25"}
+    assert h.events("crash") == [] and h.alerted == []  # quiet: status and the summary
     assert len([n for n, _ in w.runs if n >= dt(2026, 11, 26, 0, 30)]) >= 3
 
 
@@ -1470,3 +1472,26 @@ def test_a_request_the_guard_blocks_in_a_watch_pass_alerts_at_the_end_of_that_pa
     ]
     (block,) = h.events("guard_block")
     assert block["payload"]["account"] == "roto"
+
+
+def test_watch_crashes_never_silence_a_lineup_crash(make):
+    """Watch passes crash all night; the roto pre-game pass's crash still notifies."""
+    ref: list = []
+    w = Watcher(ref, crash_at=dt(2026, 11, 26, 0, 0))
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    run_pass = h.run_pass
+
+    def crashing(session, account, *a, pregame=False, **kw):
+        if pregame and account == "roto" and h.clock.now() >= dt(2026, 11, 26, 1, 50):
+            raise RuntimeError("lineup pass crashed")
+        return run_pass(session, account, *a, pregame=pregame, **kw)
+
+    h.daemon._run_pass = crashing
+    h.run(dt(2026, 11, 26, 8, 30))
+    assert len(h.events("adds_crash")) > 5
+    assert [body for _, body in h.alerted] == ["pregame roto: RuntimeError('lineup pass crashed')"]
+    keys = {(e["payload"]["key"], e["payload"]["notified"]) for e in h.events("alert")}
+    assert keys == {("adds:crash", False), ("crash", True)}  # status shows the quiet one
+    summary = (h.summaries / "2026-11-25.md").read_text()
+    assert "- watch pass: crashed: RuntimeError('watch broke') (00:00, then " in summary

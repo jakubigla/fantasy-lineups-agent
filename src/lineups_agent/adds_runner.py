@@ -92,6 +92,8 @@ YIELDED = "yielded to a lineup check"  # why a league went undecided: a check wa
 YIELDED_RESULT = "yielded"  # a pass's result when it stopped for a lineup check
 DECISION = "adds_decision"  # event kind: one league's decision in one pass
 PASS = "adds_pass"  # event kind: one watch pass
+CRASH = "adds_crash"  # event kind: a watch pass that raised
+CRASH_ALERT = "adds:crash"  # its alert key: quiet (status), never the lineups' ``crash``
 _IN = "inputs.json.gz"
 _OUT = "result.json"
 _REQUESTS = "requests.json"
@@ -520,7 +522,7 @@ def decision_line(at: str, d: Mapping[str, Any]) -> str:
 def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
     """The night's adds for the summary, from the state DB's events: every add and every
     rejected choice of Claude's, each with its time; a skip once per league and reason, with
-    how many passes gave it; and how many passes ran."""
+    how many passes gave it; passes that crashed, the same way; and how many passes ran."""
     lines: list[str] = []
     skips: dict[tuple[str, str], list[str]] = {}
     passes = 0
@@ -531,6 +533,9 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
         at = e["at"].astimezone(tz).strftime("%H:%M")
         if e["kind"] == PASS:
             passes += 1
+            continue
+        if e["kind"] == CRASH:
+            skips.setdefault(("watch pass", f"crashed: {p['error']}"), []).append(at)
             continue
         if p.get("add") or p.get("problems"):
             lines.append(decision_line(at, p))
@@ -752,7 +757,7 @@ class AddsWatcher:
                         out.unread.append((lg.league_id, f"could not read Yahoo: {e}"))
                 out.inputs = replace(
                     base,
-                    droppable=tuple(self._droppable.all(base.fdate)),
+                    droppable=self._droppable_now(base.fdate),
                     leagues=tuple(reads),
                     adds_tonight=sum(len(t[0]) for t in taken.values()),
                 )
@@ -820,6 +825,15 @@ class AddsWatcher:
                 {"league": league.league_id, "player": entry.player, "id": entry.id},
                 now,
             )
+
+    def _droppable_now(self, fdate: date) -> tuple[Droppable, ...]:
+        """Every league's droppable list; none when the file can't be read, so a broken
+        file means no drop, not a crashed pass."""
+        try:
+            return tuple(self._droppable.all(fdate))
+        except Exception as e:  # noqa: BLE001 - the list is best effort
+            log.warning("droppable list unreadable: %s", e)
+            return ()
 
     def _taken(self, now: datetime, fdate: date) -> dict[str, tuple[list[str], list[str]]]:
         """Per league, the adds of fantasy date ``fdate`` so far: (added ids, dropped

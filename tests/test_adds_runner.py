@@ -736,7 +736,10 @@ def test_a_broken_droppable_file_never_stops_a_pass(home, monkeypatch):
         raise ValueError("bad json")
 
     monkeypatch.setattr(w.droppable, "retire", broken)
-    assert w.run().result == "ok"
+    monkeypatch.setattr(w.droppable, "all", broken)
+    result = w.run()
+    assert result.result == "ok"
+    assert result.decisions[0].decision.reason.startswith("no add: nobody on the droppable list")
 
 
 def test_terminate_running_stops_the_add_call_of_the_pass(home):

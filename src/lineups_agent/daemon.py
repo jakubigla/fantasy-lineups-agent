@@ -659,11 +659,16 @@ class Daemon:
             return
         backfill, self._watch_backfill = self._watch_backfill, False
         now = self._now()
+        # A crash is the adds feature's own: logged for the summary and a quiet alert, never
+        # the lineup passes' notifying ``crash`` (nor its throttle).
         result = self._guard(
             "watch",
             lambda: self._watcher.run(
                 now, self._cfg, self._adds_yahoo, backfill=backfill, must_yield=self._must_yield
             ),
+            event=adds_runner.CRASH,
+            alert=adds_runner.CRASH_ALERT,
+            payload={"fdate": fantasy_date(now, self._cfg.fantasy_day_tz).isoformat()},
         )
         if result is not None and result.slate is not None:
             self._slate = result.slate.after(self._slate)
@@ -791,7 +796,7 @@ class Daemon:
     def _adds_lines(self, now: datetime) -> list[str]:
         """The night's adds for the summary, from the state DB (they survive a restart)."""
         assert self._night_fdate is not None  # set with the night
-        kinds = [adds_runner.DECISION, adds_runner.PASS]
+        kinds = [adds_runner.DECISION, adds_runner.PASS, adds_runner.CRASH]
         events = self._store.events(now - timedelta(days=2), kinds)
         return adds_runner.summary_lines(events, self._night_fdate, ZoneInfo(self._cfg.local_tz))
 
@@ -858,8 +863,17 @@ class Daemon:
         with contextlib.suppress(Exception):
             self._alerts.alert(key, title, body, self._now())
 
-    def _guard(self, where: str, step: Callable[[], Any]) -> Any:
-        """Run ``step``; any Exception is logged, alerted as ``crash`` and swallowed.
+    def _guard(
+        self,
+        where: str,
+        step: Callable[[], Any],
+        *,
+        event: str = "crash",
+        alert: str = "crash",
+        payload: dict | None = None,
+    ) -> Any:
+        """Run ``step``; any Exception is logged as ``event``, alerted as ``alert`` and
+        swallowed.
 
         KeyboardInterrupt and SystemExit are BaseExceptions and pass through.
         """
@@ -868,8 +882,9 @@ class Daemon:
         except Exception as exc:  # the loop must survive
             tail = traceback.format_exc()[-_TB_TAIL:]
             log.exception("crash in %s", where)
-            self._log("crash", {"where": where, "error": repr(exc), "traceback": tail})
-            self._alert("crash", "Lineups agent error", f"{where}: {exc!r}"[:300])
+            row = {"where": where, "error": repr(exc), "traceback": tail, **(payload or {})}
+            self._log(event, row)
+            self._alert(alert, "Lineups agent error", f"{where}: {exc!r}"[:300])
             return None
 
 
