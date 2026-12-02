@@ -360,3 +360,18 @@ def test_a_teammate_held_out_with_a_reason_is_never_a_backup():
     )
     [turner] = of(detect([held]), "starter_out", "Myles Turner")
     assert "Pete Nance" not in turner.beneficiaries
+
+
+def test_a_starter_back_from_any_absence_is_returning_not_a_lineup_change():
+    leave = with_player(
+        NOV28, "Kyle Kuzma", not_playing_reason="INACTIVE_PERSONAL", not_playing_description=None
+    )
+    events = detect([NOV30], [NOV25, NOV27, leave])
+    [kuzma] = of(events, "returning", "Kyle Kuzma")
+    assert kuzma.reason == "back after missing the last game (INACTIVE_PERSONAL)"
+    assert not of(events, "lineup_change", "Kyle Kuzma")
+
+
+def test_a_bench_player_back_from_a_non_injury_absence_is_not_returning():
+    # Pete Nance was inactive with no reason on 25 Nov and played off the bench on 27 Nov.
+    assert not of(detect([NOV27], [NOV25]), "returning")

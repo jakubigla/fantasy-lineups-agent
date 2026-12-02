@@ -11,7 +11,8 @@ them, his usual minutes and points (with fewer, he has no usual line):
   4th may be resting. His backups stand to gain: teammates
   who came off the bench tonight, whose position overlaps his or is unknown, most minutes
   first.
-- ``returning``: out injured in his team's previous game, active tonight.
+- ``returning``: active tonight after missing his team's previous game injured, or, for a
+  starter tonight, for any reason (personal leave, a suspension).
 - ``lineup_change``: a starter tonight who did not start his team's previous game.
 - ``breakout``: minutes or points far above his usual line. With no usual line only a bench
   player counts, and he needs both ``breakout_minutes`` and ``breakout_points``.
@@ -228,7 +229,7 @@ def _player_events(
 
     returning = (
         before is not None
-        and _out_injured(before)
+        and (_out_injured(before) or (p.starter and _out(before)))
         and p.status == "ACTIVE"
         and (p.played or g.status == SCHEDULED)
     )
