@@ -3,7 +3,8 @@
 A local JSON file beside the notes. Nothing here touches Yahoo. An entry lasts until the
 owner removes it, through its ``until`` fantasy date when one is given, or until a roster read
 shows the player has left the team (``retire``): entries are kept by name, so a player traded
-away and later re-acquired is not silently droppable again.
+away and later re-acquired is not silently droppable again. The file also keeps each league's
+roster as last read, so a player listed while on it counts as seen from the start.
 
 The daemon and the owner's plugin or CLI change the file from different processes: every
 change re-reads it under an exclusive lock on a file beside it, so neither loses the other's.
@@ -55,13 +56,24 @@ class DroppableStore:
         ]
         return entries, raw["next_id"]
 
-    def _save(self, entries: list[Droppable], next_id: int) -> None:
+    def _rosters(self) -> dict[str, list[str]]:
+        """Per league, the normalized names its last roster read showed."""
+        if not self._path.exists():
+            return {}
+        return json.loads(self._path.read_text()).get("rosters", {})
+
+    def _save(
+        self, entries: list[Droppable], next_id: int, rosters: dict[str, list[str]] | None = None
+    ) -> None:
+        """Write the file; ``rosters`` None keeps the rosters it holds."""
+        rosters = self._rosters() if rosters is None else rosters
         self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "droppable": [
                 {**asdict(e), "until": e.until.isoformat() if e.until else None} for e in entries
             ],
             "next_id": next_id,
+            "rosters": rosters,
         }
         tmp = self._path.with_name(self._path.name + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2))
@@ -95,11 +107,14 @@ class DroppableStore:
         old = next(
             (e for e in entries if e.league == league and normalize_name(e.player) == key), None
         )
+        # On the team as last read, or just added by the agent: seen from the start, so he is
+        # retired once a read no longer shows him.
+        on_team = added_by == "agent" or key in self._rosters().get(league, [])
         if old is None:
-            entry = Droppable(next_id, league, player.strip(), added_by, until)
+            entry = Droppable(next_id, league, player.strip(), added_by, until, on_team)
             self._save([*entries, entry], next_id + 1)
         else:
-            entry = Droppable(old.id, league, player.strip(), added_by, until, old.seen)
+            entry = Droppable(old.id, league, player.strip(), added_by, until, old.seen or on_team)
             self._save([entry if e is old else e for e in entries], next_id)
         return entry
 
@@ -141,8 +156,9 @@ class DroppableStore:
                     gone.append(e)
                 else:
                     kept.append(e)
-            if kept != entries:
-                self._save(kept, next_id)
+            rosters = self._rosters()
+            if kept != entries or rosters.get(league) != sorted(on_team):
+                self._save(kept, next_id, {**rosters, league: sorted(on_team)})
             return gone
 
     def all(self, today: date) -> list[Droppable]:
