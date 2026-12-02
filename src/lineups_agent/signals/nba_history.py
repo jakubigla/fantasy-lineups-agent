@@ -5,8 +5,10 @@ learned from them (``engine/impact.py``).
 store doesn't hold yet, through ``NbaLive`` (its CDN, then its origin on a 403: no other
 host), one request at a time with a pause between them. The first run fetches the season so
 far; each later run fetches only the new finals. A box score that can't be read is skipped
-and tried again on later runs, ``max_attempts`` runs in all; ``stop_after`` failures in a
-row (the network is down) end the run, and the next one carries on from there.
+and tried again on later runs; ``stop_after`` failures in a row end the run, and the next
+one carries on from there. A failure counts against its game only when a later read in the
+same run succeeds, so NBA.com being down never does; after ``max_attempts`` counted
+failures the game is given up.
 
 The store is its own SQLite file under the data dir, one row per game, each stamped with the
 layout of the models it was written from. A row of another layout, or one that can't be
@@ -53,9 +55,9 @@ class BoxScoreStore:
     """Final box scores by game id, and the games that could not be read, in one SQLite
     file."""
 
-    def __init__(self, path: Path | None = None, *, layout: str = _LAYOUT) -> None:
+    def __init__(self, path: Path | None = None) -> None:
         self._path = path or history_db()
-        self._layout = layout  # tests write an older layout with it
+        self._layout = _LAYOUT
 
     def _connect(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,9 +187,10 @@ def backfill(
     sleep: Callable[[float], None] = time.sleep,
 ) -> BackfillResult:
     """Fetch the final regular-season box scores ``store`` lacks, oldest first, waiting
-    ``pace_s`` before each one, at most ``max_games`` of them. A game that fails is skipped;
-    one that has failed on ``max_attempts`` runs is no longer tried. ``stop_after``
-    failures in a row end the run."""
+    ``pace_s`` before each one, at most ``max_games`` of them. A game that fails is skipped,
+    and counted as failed only once a later read in this run succeeds: the next box score,
+    or a stored game read again at the end. One with ``max_attempts`` counted failures is no
+    longer tried. ``stop_after`` failures in a row end the run."""
     schedule = live.schedule()
     if not schedule:
         return BackfillResult(fetched=0, remaining=0, error="could not read the schedule")
@@ -204,30 +207,42 @@ def backfill(
         ),
         key=lambda g: (g.tip, g.game_id),
     )
-    fetched, failed, gave_up, in_a_row = 0, [], 0, 0
+    fetched, failed, unproven, last_read = 0, [], [], max(have, default=None)
     for game in todo[:max_games]:
         sleep(pace_s)
         box = live.boxscore(game.game_id)
         if box is None or box.game.status != FINAL:
             failed.append(game.game_id)
-            attempts = store.failed(game.game_id)
-            if attempts >= max_attempts:
-                gave_up += 1
-                log.warning(
-                    "nba history: giving up on box score %s after %d failed runs",
-                    game.game_id,
-                    attempts,
-                )
-            in_a_row += 1
-            if in_a_row >= stop_after:
+            unproven.append(game.game_id)
+            if len(unproven) >= stop_after:
                 break
             continue
         store.add(box)
         fetched += 1
-        in_a_row = 0
+        last_read = game.game_id
+        _count(store, unproven, max_attempts)
+        unproven = []
+    # Failures with no success after them: one read of a stored game tells a bad game from
+    # NBA.com being down.
+    if unproven and last_read is not None:
+        sleep(pace_s)
+        if live.boxscore(last_read) is not None:
+            _count(store, unproven, max_attempts)
+    attempts = store.attempts()
+    gave_up = sum(1 for g in set(failed) if attempts.get(g, 0) >= max_attempts)
     return BackfillResult(
         fetched=fetched,
         remaining=len(todo) - fetched - gave_up,
         error=f"could not read the final box score of {failed[-1]}" if failed else None,
         failed=tuple(failed),
     )
+
+
+def _count(store: BoxScoreStore, game_ids: list[str], max_attempts: int) -> None:
+    """Count one failed run against each of ``game_ids``."""
+    for game_id in game_ids:
+        attempts = store.failed(game_id)
+        if attempts >= max_attempts:
+            log.warning(
+                "nba history: giving up on box score %s after %d failed runs", game_id, attempts
+            )

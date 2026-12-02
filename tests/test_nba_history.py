@@ -33,11 +33,15 @@ ORL = sorted((parse_boxscore(b) for b in RAW.values()), key=lambda b: b.game.tip
 
 class Nba:
     """NBA.com as the owner's network sees it: the CDN answers 403, the origin serves the
-    recorded files. ``broken`` names files the origin can't serve."""
+    recorded files. ``broken`` names files the origin can't serve; after ``down_after`` box
+    scores it serves no more."""
 
-    def __init__(self, *broken: str, status: int | None = None) -> None:
+    def __init__(
+        self, *broken: str, status: int | None = None, down_after: int | None = None
+    ) -> None:
         self.broken = set(broken)
         self.status = status
+        self.left = down_after
         self.requests: list[tuple[str, str]] = []
 
     def __call__(self, req: urllib.request.Request, timeout_s: float) -> bytes:
@@ -49,6 +53,10 @@ class Nba:
             raise urllib.error.URLError("connection reset")
         if name == "scheduleLeagueV2.json":
             return SCHEDULE
+        if self.left is not None:
+            if self.left == 0:
+                raise urllib.error.URLError("connection reset")
+            self.left -= 1
         raw = RAW[name.removeprefix("boxscore_").removesuffix(".json")]
         if self.status is not None:
             raw = {"game": {**raw["game"], "gameStatus": self.status}}
@@ -127,8 +135,11 @@ def test_failures_apart_do_not_end_the_run(store):
 def test_a_final_that_never_reads_is_given_up_after_three_runs(store, caplog):
     sixth = ORL[5].game.game_id
     broken = Nba(f"boxscore_{sixth}.json")
-    run(broken, store)
-    assert run(broken, store)[0].remaining == 1
+    run(broken, store)  # counted: later games read
+    assert store.attempts() == {sixth: 1}
+    second, waits = run(broken, store)  # counted: a stored game reads, so NBA.com is up
+    assert second.remaining == 1 and store.attempts() == {sixth: 2}
+    assert len(waits) == 2 and broken.boxscores()[-1] == ORL[-1].game.game_id
     with caplog.at_level(logging.WARNING, logger="lineups_agent.signals.nba_history"):
         third, _ = run(broken, store)
     assert (third.fetched, third.remaining, third.failed) == (0, 0, (sixth,))
@@ -204,10 +215,13 @@ def test_adding_a_game_twice_keeps_one(store):
 
 
 def test_a_stored_game_of_an_older_layout_is_dropped_and_fetched_again(tmp_path, caplog):
-    path = tmp_path / "history.sqlite3"
-    BoxScoreStore(path, layout="an older layout").add(ORL[0])
-    store = BoxScoreStore(path)
+    store = BoxScoreStore(tmp_path / "history.sqlite3")
+    store.add(ORL[0])
     store.add(ORL[1])
+    with closing(sqlite3.connect(store._path)) as db, db:
+        db.execute(
+            "UPDATE boxscores SET layout = 'older' WHERE game_id = ?", (ORL[0].game.game_id,)
+        )
     assert store.game_ids() == {ORL[1].game.game_id}
     with caplog.at_level(logging.WARNING, logger="lineups_agent.signals.nba_history"):
         assert store.season() == (ORL[1],)
@@ -240,3 +254,44 @@ def test_an_unreadable_stored_game_is_dropped_not_raised(store, body):
         db.execute("UPDATE boxscores SET body = ? WHERE game_id = ?", (new, ORL[0].game.game_id))
     assert store.season() == (ORL[1],)
     assert store.game_ids() == {ORL[1].game.game_id}
+
+
+ALL = [f"boxscore_{b.game.game_id}.json" for b in ORL]
+
+
+def test_an_outage_gives_up_no_game(store):
+    """Box scores fail for 6 runs while the schedule reads; then a healthy run gets all."""
+    down = Nba(*ALL)
+    for _ in range(6):
+        result, _ = run(down, store)
+        assert (result.fetched, result.remaining, len(result.failed)) == (0, 19, 3)
+    assert store.attempts() == {}
+    assert run(Nba(), store)[0] == BackfillResult(fetched=19, remaining=0, error=None)
+
+
+def test_an_outage_with_games_stored_costs_one_more_read_and_gives_up_none(store):
+    run(Nba(), store, max_games=16)
+    newest = [b.game.game_id for b in ORL[-3:]]
+    down = Nba(*ALL)
+    for _ in range(3):
+        result, waits = run(down, store)
+        assert (result.fetched, result.failed, len(waits)) == (0, tuple(newest), 4)
+    assert down.boxscores()[-1] == ORL[15].game.game_id  # the stored game read again
+    assert store.attempts() == {}
+    assert run(Nba(), store)[0].fetched == 3
+
+
+def test_failures_that_end_a_run_after_a_success_are_not_counted(store):
+    down = Nba(down_after=5)  # NBA.com goes down after the 5th game
+    result, waits = run(down, store)
+    assert (result.fetched, len(result.failed), len(waits)) == (5, 3, 9)  # 5 + 3 + a re-read
+    assert store.attempts() == {}
+
+
+def test_a_bad_newest_final_is_counted_by_reading_the_game_before_it_again(store):
+    newest = ORL[-1].game.game_id
+    nba = Nba(f"boxscore_{newest}.json")
+    result, waits = run(nba, store)
+    assert (result.fetched, result.failed, len(waits)) == (18, (newest,), 20)
+    assert nba.boxscores()[-1] == ORL[-2].game.game_id
+    assert store.attempts() == {newest: 1}
