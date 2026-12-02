@@ -34,8 +34,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
 
 
-# No HTTPCookieProcessor: nothing is stored or sent back.
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No HTTPCookieProcessor: nothing is stored or sent back. An empty ProxyHandler replaces
+# urllib's default, which reads https_proxy and the macOS proxy settings, so every request
+# connects to its pinned host itself.
+def _build_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+_OPENER = _build_opener()
 
 
 def _urlopen(req: urllib.request.Request, timeout_s: float) -> bytes:

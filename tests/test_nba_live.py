@@ -204,6 +204,13 @@ def test_the_real_opener_follows_no_redirect_and_keeps_no_cookies():
         )
 
 
+def test_the_real_opener_ignores_proxy_settings(monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    assert urllib.request.ProxyHandler().proxies.get("https") == "http://127.0.0.1:9"
+    for opener in (pinned._build_opener(), pinned._OPENER):
+        assert not any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers)
+
+
 def test_the_real_transport_reads_the_body(monkeypatch):
     class Resp(io.BytesIO):
         def __enter__(self):
