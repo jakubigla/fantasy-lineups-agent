@@ -670,7 +670,25 @@ class Daemon:
         if result is not None and result.result == adds_runner.YIELDED_RESULT:
             self._watch_at = self._now()
             return
-        self._watch_at = next_watch(self._now(), self._slate)
+        self._watch_at = self._next_watch()
+
+    def _next_watch(self) -> datetime | None:
+        """When the next pass is due: from NBA.com's slate, or, when that slate is not
+        tonight's (empty, failed, or still last night's), from tonight's tips as Yahoo showed
+        them, so one bad scoreboard read never costs the night."""
+        now = self._now()
+        at = next_watch(now, self._slate)
+        if at is not None:
+            return at
+        fdate = fantasy_date(now, self._cfg.fantasy_day_tz)
+        tips = [t for entries in self._tips.values() for d, t in entries if d == fdate]
+        if not tips:
+            return None
+        tonight = Slate(frozenset(), min(tips), max(tips))
+        nba = self._slate
+        if nba is not None and nba.last_tip is not None and nba.last_tip >= min(tips):
+            return None  # NBA.com's slate is tonight's, and its window is over
+        return next_watch(now, tonight)
 
     def _must_yield(self) -> bool:
         """A lineup check (or day pass, or summary) is due before an add call started now

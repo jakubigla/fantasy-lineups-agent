@@ -1391,3 +1391,59 @@ def test_turning_adds_off_drops_a_waiting_backfill(make):
     h.daemon._cfg = CFG
     h.daemon._watch(backfill=False)
     assert h.daemon._watch_backfill is False and h.daemon._watch_at is None
+
+
+# --- a bad scoreboard read never costs the night ---------------------------------------------
+
+
+class FirstReadFails(Watcher):
+    """The 20:00 day pass's read gives ``first`` (no games, or last night's); every later
+    read sees tonight's games."""
+
+    def __init__(self, h_ref: list, first: Slate | None, crash: bool = False) -> None:
+        super().__init__(h_ref)
+        self.first, self.crash = first, crash
+
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        result = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
+        if len(self.runs) == 1:
+            if self.crash:
+                raise RuntimeError("scoreboard broke")
+            return replace(result, slate=self.first)
+        return result
+
+
+YESTERDAY = Slate(
+    frozenset({"old1"}), dt(2026, 11, 25, 1, 0), dt(2026, 11, 25, 4, 30), dt(2026, 11, 25, 7, 0)
+)
+
+
+@pytest.mark.parametrize(
+    ("first", "crash"),
+    [
+        (Slate(frozenset(), None, None), False),  # NBA.com failed: no games read
+        (YESTERDAY, False),  # the scoreboard has not rolled over to tonight yet
+        (None, True),  # the pass crashed
+    ],
+)
+def test_tonights_yahoo_tips_keep_the_watch_going_after_a_bad_scoreboard_read(make, first, crash):
+    ref: list = []
+    w = FirstReadFails(ref, first, crash)
+    h = make(dt(2026, 11, 25, 20, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 8, 0))
+    times = [n for n, _ in w.runs]
+    assert times[0] == dt(2026, 11, 25, 20, 4)
+    # From Yahoo's 02:00 roto tip: from 01:00, after that minute's two-minute check; then
+    # NBA.com's slate (first tip 01:00) takes over.
+    assert times[1] == dt(2026, 11, 26, 1, 2)
+    assert len(times) > 20 and times[-1] < dt(2026, 11, 26, 7, 46)
+
+
+def test_no_yahoo_tips_tonight_and_no_slate_means_no_watch(make):
+    ref: list = []
+    w = FirstReadFails(ref, Slate(frozenset(), None, None))
+    h = make(dt(2026, 11, 25, 20, 0), cfg=SHADOW_CFG, watcher=w, tips={})
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 8, 0))
+    assert [n for n, _ in w.runs] == [dt(2026, 11, 25, 20, 4)]
