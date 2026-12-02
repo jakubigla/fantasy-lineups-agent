@@ -528,12 +528,11 @@ def test_free_agents_ranks_view_reads_average_season_and_l14_ranks():
     assert klintman.percent_rostered is None
 
 
-def test_free_agents_current_rank_and_rostered_without_change():
-    html = (ADDS / "players_2902.html").read_text().replace(">Rating<", ">Current<", 1)
+def test_free_agents_rostered_without_a_change():
+    html = (ADDS / "players_2902.html").read_text()
     html = html.replace('41% (<span class="F-negative">-1</span>)', "41%", 1)
     fa = parse_free_agents(html, DEC_2)[2]
     assert (fa.percent_rostered, fa.percent_rostered_change) == (41, None)
-    assert fa.rank_season is None  # the Rating cell holds stars, not a number
 
 
 def test_waiver_date_is_placed_in_the_nearest_year():
@@ -597,6 +596,21 @@ def test_add_form_reads_action_fields_and_drop_options():
         ("PG",),
         "O",
     )
+
+
+def test_add_form_drop_checkboxes_without_a_name_raise():
+    html = add_form_html().replace('name="dpid" ', "")
+    with pytest.raises(ParseError, match="drop checkboxes"):
+        parse_add_form(html)
+
+
+def test_add_form_skips_unnamed_hidden_inputs():
+    html = add_form_html().replace(
+        '<input type="hidden" name="stage"',
+        '<input type="hidden" value="x"><input type="hidden" name="stage"',
+        1,
+    )
+    assert [name for name, _ in parse_add_form(html).hidden][0] == "stage"
 
 
 def test_add_form_drop_row_without_an_enabled_checkbox_is_not_droppable():

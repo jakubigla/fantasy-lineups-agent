@@ -567,8 +567,8 @@ def parse_free_agents(html: str, today: date) -> list[FreeAgent]:
     """Rows of ``/nba/{L}/players?status=A`` (see ``urls.free_agents``), in page order.
 
     Columns are found by header text. ``Players`` and ``Roster Status`` are
-    required; ``% Ros`` (Research and Stats views), ``Current`` (Stats) and the
-    ``Rankings (Average Stats)`` group (Ranks) are read where the view has them.
+    required; ``% Ros`` (Research view) and the ``Rankings (Average Stats)`` group
+    (Ranks view) are read where the view has them.
     ``today`` places the yearless waiver date. Anything unexpected raises.
     """
     page = "players (available)"
@@ -582,7 +582,7 @@ def parse_free_agents(html: str, today: date) -> list[FreeAgent]:
     if player is None or roster_status is None:
         raise ParseError(page, f"no Players / Roster Status header in {headers!r}")
     average = _average_columns(table, headers, page)
-    rank_season, rank_l14 = average if average else (_column(headers, "Current"), None)
+    rank_season, rank_l14 = average or (None, None)
     rows = table.css("tbody tr")
     if not rows:
         raise ParseError(page, "no player rows")

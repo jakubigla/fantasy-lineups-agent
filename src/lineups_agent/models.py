@@ -164,7 +164,7 @@ class FreeAgent:
     news: bool  # Yahoo's "New Player Note" icon
     percent_rostered: int | None  # None when the view has no "% Ros" column
     percent_rostered_change: int | None  # Research view only; 0 for Yahoo's "(–)"
-    rank_season: int | None  # per-game season rank (Ranks view, or "Current")
+    rank_season: int | None  # per-game season rank (Ranks view only)
     rank_l14: int | None  # per-game last-14-days rank (Ranks view only)
 
 
