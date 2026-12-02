@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
 from helpers import make_free_agent, make_league, make_page, make_row
 
 from lineups_agent.config import AddsConfig
@@ -335,9 +336,10 @@ def test_a_roto_scored_league_is_needed_in_the_roto_account_too():
     ]
 
 
-def test_a_drop_from_il_is_rejected_since_it_frees_no_spot():
+@pytest.mark.parametrize("slot", ["IL", "IL+"])
+def test_a_drop_from_il_is_rejected_since_it_frees_no_spot(slot):
     page = _roster()
-    rows = tuple(replace(r, slot="IL") if r.yahoo_id == "d1" else r for r in page.rows)
+    rows = tuple(replace(r, slot=slot) if r.yahoo_id == "d1" else r for r in page.rows)
     assert _check(page=replace(page, rows=rows)) == [
-        "drop d1 (Stream) is in IL, which frees no roster spot"
+        f"drop d1 (Stream) is in {slot}, which frees no roster spot"
     ]

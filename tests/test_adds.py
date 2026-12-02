@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from helpers import make_free_agent, make_page, make_row
 
 from lineups_agent.engine import events
@@ -109,8 +110,9 @@ def test_a_listed_name_two_roster_players_share_matches_neither():
     assert droppable_rows(make_page(rows, {"BN": 2}), [entry("Twin")]) == ()
 
 
-def test_an_open_spot_is_an_empty_place_outside_il():
-    rows = [make_row("1", ["C"], slot="C"), make_row("2", ["C"], slot="IL")]
-    assert has_open_spot(make_page(rows, {"C": 1, "BN": 1, "IL": 1}))
-    assert not has_open_spot(make_page(rows, {"C": 1, "IL": 1}))
-    assert not has_open_spot(make_page(rows, {"C": 1, "IL": 2}))
+@pytest.mark.parametrize("slot", ["IL", "IL+"])
+def test_an_open_spot_is_an_empty_place_outside_il(slot):
+    rows = [make_row("1", ["C"], slot="C"), make_row("2", ["C"], slot=slot)]
+    assert has_open_spot(make_page(rows, {"C": 1, "BN": 1, slot: 1}))
+    assert not has_open_spot(make_page(rows, {"C": 1, slot: 1}))
+    assert not has_open_spot(make_page(rows, {"C": 1, slot: 2}))

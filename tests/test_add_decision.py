@@ -46,7 +46,10 @@ LISTED = (
 
 
 def roster(
-    open_spot: bool = False, locked: frozenset[str] = frozenset(), il: frozenset[str] = frozenset()
+    open_spot: bool = False,
+    locked: frozenset[str] = frozenset(),
+    il: frozenset[str] = frozenset(),
+    il_slot: str = "IL",
 ) -> TeamPage:
     rows = [
         replace(make_row("s1", ["C"], slot="C", rank=3), name="Giannis Antetokounmpo"),
@@ -54,11 +57,11 @@ def roster(
         replace(make_row("d2", ["C"], slot="BN", rank=180), name="Old Stream"),
     ]
     rows = [
-        replace(r, locked=r.yahoo_id in locked, slot="IL" if r.yahoo_id in il else r.slot)
+        replace(r, locked=r.yahoo_id in locked, slot=il_slot if r.yahoo_id in il else r.slot)
         for r in rows
     ]
     counts = {"C": 1, "BN": 3 if open_spot else 2}
-    return make_page(rows, {**counts, "IL": 1} if il else counts)
+    return make_page(rows, {**counts, il_slot: 1} if il else counts)
 
 
 def post(text: str, minutes: int = 0) -> SocialPost:
@@ -243,9 +246,10 @@ def test_a_locked_droppable_player_is_not_offered():
     assert decision.drop is not None and decision.drop.yahoo_id == "d2"
 
 
-def test_an_il_droppable_player_is_not_offered():
+@pytest.mark.parametrize("slot", ["IL", "IL+"])
+def test_an_il_droppable_player_is_not_offered(slot):
     fake = FakeAdviser(answer(drop="d2"))
-    decision = decide(fake, page=roster(il=frozenset({"d1"})))
+    decision = decide(fake, page=roster(il=frozenset({"d1"}), il_slot=slot))
     assert [d["id"] for d in fake.packets[0]["droppable"]] == ["d2"]
     assert decision.drop is not None and decision.drop.yahoo_id == "d2"
 
