@@ -807,3 +807,44 @@ def test_slate_of_a_finished_night(home):
 def test_only_dates_and_times_are_written_as_text():
     with pytest.raises(TypeError, match="not JSON: object"):
         adds_runner._jsonable(object())
+
+
+# --- a watch pass yields to a lineup check ---------------------------------------------------
+
+
+def test_a_check_due_before_a_league_is_read_stops_the_pass_before_yahoo(home):
+    w = World(home)
+    result = w.run(must_yield=lambda: True)
+    assert result.result == "yielded" and result.decisions == ()
+    assert result.unread == ((LID, adds_runner.YIELDED),)
+    assert w.yahoo.log == [] and w.adviser.packets == []
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert status["result"] == "yielded"
+
+
+def test_a_check_due_before_the_add_call_stops_the_pass_and_replays_the_same(home):
+    w = World(home)
+    answers = iter([False, True])  # the league is read; then a check falls due
+    result = w.run(must_yield=lambda: next(answers))
+    assert result.result == "yielded" and result.decisions == ()
+    assert result.unread == ((LID, adds_runner.YIELDED),)
+    assert len(w.yahoo.log) == 2 and w.adviser.packets == []
+    ((recorded, decided),) = replay(home / "nights", FDATE, (), Adviser())
+    assert recorded.inputs.decide_first == 0 and decided == ()
+
+
+def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):
+    w = World(home)
+    seen = {}
+
+    def fake_backfill(live, store, **kw):
+        seen.update(kw)
+        return adds_runner.BackfillResult(fetched=0, remaining=0, error=None)
+
+    monkeypatch.setattr(adds_runner, "backfill", fake_backfill)
+
+    def due() -> bool:
+        return False
+
+    w.run(backfill=True, must_yield=due)
+    assert seen["stop"] is due

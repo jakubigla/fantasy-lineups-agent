@@ -308,3 +308,11 @@ def test_remaining_leaves_out_a_game_given_up_mid_run(store):
     # games still to try are the nine after the tenth, not the sixth.
     assert (result.fetched, result.failed, store.attempts()) == (4, (sixth,), {sixth: 3})
     assert result.remaining == len(ORL[10:]) == 9
+
+
+def test_stop_ends_the_run_before_the_next_box_score(store):
+    nba = Nba()
+    calls = iter([False, False, True])
+    result, waits = run(nba, store, stop=lambda: next(calls))
+    assert (result.fetched, result.remaining) == (2, 17)
+    assert nba.boxscores() == [b.game.game_id for b in ORL[:2]] and len(waits) == 2

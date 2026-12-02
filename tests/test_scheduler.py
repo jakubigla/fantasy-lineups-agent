@@ -1184,7 +1184,7 @@ class Watcher:
         self.stopped = 0
         self.leagues: list = []
 
-    def run(self, now, cfg, yahoo, *, backfill=False):
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
         self.runs.append((now, backfill))
         if self.crash_at is not None and now >= self.crash_at:
             raise RuntimeError("watch broke")
@@ -1229,12 +1229,13 @@ def test_watch_passes_run_with_the_day_pass_and_every_15_minutes_in_the_window(m
     assert times[0] == ("21:04", True)  # after both accounts' two-minute passes
     assert times[1][0] == "00:00" and not times[1][1]
     window = [n for n, _ in w.runs[1:]]
+    # Every 15 minutes, a little later where a pass waited for a lineup check.
     assert all(
-        timedelta(minutes=15) <= b - a <= timedelta(minutes=17)
+        timedelta(minutes=15) <= b - a <= timedelta(minutes=20)
         for a, b in itertools.pairwise(window)
     )
     assert dt(2026, 11, 26, 7, 30) <= window[-1] < dt(2026, 11, 26, 7, 46)
-    assert len(window) == 31
+    assert len(window) == 29
     summary = (h.summaries / "2026-11-25.md").read_text()
     assert "## Overnight adds (shadow)" in summary
     assert "would add A B for C D in League 83009 — starts tonight" in summary
@@ -1296,3 +1297,97 @@ def test_lineup_passes_retire_droppable_players_who_left_the_team(make, tmp_path
     assert [e.player for e in store.all(FD)] == ["Stays"]
     (retired,) = h.events("droppable_retired")
     assert retired["payload"]["player"] == "Gone Player"
+
+
+# --- a watch pass never holds up a lineup check ----------------------------------------------
+
+
+class SteppedWatcher:
+    """A watch pass of ``minutes``, in add calls of up to three minutes (each roto league's
+    Claude call), asking ``must_yield`` before each one as AddsWatcher does."""
+
+    def __init__(self, minutes: int, step: int = 3) -> None:
+        self.minutes, self.step = minutes, step
+        self.runs: list[tuple[datetime, bool]] = []
+        self.h: H | None = None
+
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        self.runs.append((now, backfill))
+        assert self.h is not None
+        left, result = self.minutes, "ok"
+        while left > 0:
+            if must_yield():
+                result = "yielded"
+                break
+            self.h.clock.advance(min(self.step, left) * 60)
+            left -= self.step
+        return WatchResult(result, slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0)))
+
+    def terminate_running(self):
+        pass
+
+
+@pytest.mark.parametrize("minutes", [4, 6, 8, 10, 12, 14])
+def test_a_long_watch_pass_never_pushes_a_pregame_check_past_its_time(make, minutes):
+    w = SteppedWatcher(minutes)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    w.h = h
+    h.run(dt(2026, 11, 26, 2, 30))
+    roto = [c.now for c in h.pregames() if c.account == "roto" and c.now < TIP_ROTO]
+    # T-60, T-25 and T-5 of the 02:00 tip, each on time.
+    assert roto == [dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 1, 35), dt(2026, 11, 26, 1, 55)]
+    assert h.events("event_skipped") == []
+    assert len(w.runs) > 5
+
+
+def test_the_watch_pass_due_with_a_check_runs_right_after_it_in_the_same_tick(make):
+    ref: list = []
+    w = Watcher(ref)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 2, 0))
+    # The 01:55 check ends at 01:57 (two-minute passes); the waiting pass follows at once.
+    assert dt(2026, 11, 26, 1, 55) in [c.now for c in h.pregames()]
+    assert dt(2026, 11, 26, 1, 57) in [n for n, _ in w.runs]
+
+
+def test_a_day_pass_backfill_waits_for_the_checks_due_and_runs_with_the_next_pass(make):
+    ref: list = []
+    w = Watcher(ref)
+    h = make(dt(2026, 11, 26, 0, 57), cfg=SHADOW_CFG, watcher=w)  # the 01:00 check is close
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 1, 20))
+    assert w.runs and w.runs[0][1] is True  # the start pass's backfill, after the check
+    assert w.runs[0][0] >= dt(2026, 11, 26, 1, 2)
+    assert [b for _, b in w.runs[1:]] == [False] * (len(w.runs) - 1)
+
+
+def test_a_pass_that_yielded_runs_again_once_the_checks_have_run(make):
+    class YieldsOnce(Watcher):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+            result = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
+            if len(self.runs) == 2:
+                return replace(result, result="yielded")
+            return result
+
+    ref: list = []
+    w = YieldsOnce(ref)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 0, 20))
+    assert [n.strftime("%H:%M:%S") for n, _ in w.runs][1:4] == ["00:00:00", "00:00:30", "00:15:30"]
+
+
+def test_turning_adds_off_drops_a_waiting_backfill(make):
+    ref: list = []
+    w = Watcher(ref)
+    h = make(dt(2026, 11, 26, 0, 57), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    check = Event(dt(2026, 11, 26, 1, 0), "pregame", "roto", frozenset({"83009"}), FD, TIP_ROTO)
+    h.daemon._events = [check]
+    h.daemon._watch(backfill=True)  # a check is due within the add call's timeout: wait
+    assert w.runs == [] and h.daemon._watch_backfill is True
+    assert h.daemon._watch_at == dt(2026, 11, 26, 0, 57)
+    h.daemon._cfg = CFG
+    h.daemon._watch(backfill=False)
+    assert h.daemon._watch_backfill is False and h.daemon._watch_at is None

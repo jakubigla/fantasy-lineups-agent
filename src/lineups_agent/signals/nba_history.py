@@ -185,12 +185,14 @@ def backfill(
     max_attempts: int = 3,
     stop_after: int = 3,
     sleep: Callable[[float], None] = time.sleep,
+    stop: Callable[[], bool] | None = None,
 ) -> BackfillResult:
     """Fetch the final regular-season box scores ``store`` lacks, oldest first, waiting
     ``pace_s`` before each one, at most ``max_games`` of them. A game that fails is skipped,
     and counted as failed only once a later read in this run succeeds: the next box score,
     or a stored game read again at the end. One with ``max_attempts`` counted failures is no
-    longer tried. ``stop_after`` failures in a row end the run."""
+    longer tried. ``stop_after`` failures in a row end the run, and ``stop()`` true ends it before the next box
+    score (a lineup check is due)."""
     schedule = live.schedule()
     if not schedule:
         return BackfillResult(fetched=0, remaining=0, error="could not read the schedule")
@@ -209,6 +211,8 @@ def backfill(
     )
     fetched, failed, unproven, last_read = 0, [], [], max(have, default=None)
     for game in todo[:max_games]:
+        if stop is not None and stop():
+            break
         sleep(pace_s)
         box = live.boxscore(game.game_id)
         if box is None or box.game.status != FINAL:

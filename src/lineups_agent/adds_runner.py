@@ -88,6 +88,8 @@ NIGHTS_KEPT_DAYS = 30
 POSTS_WINDOW = timedelta(hours=12)  # posts older than this are no longer passed on
 BACKFILL_MAX_GAMES = 100  # per day pass, at one game a second
 LAST_PASS = "adds:last_pass"  # state DB key: the last watch pass, for status
+YIELDED = "yielded to a lineup check"  # why a league went undecided: a check was due
+YIELDED_RESULT = "yielded"  # a pass's result when it stopped for a lineup check
 DECISION = "adds_decision"  # event kind: one league's decision in one pass
 PASS = "adds_pass"  # event kind: one watch pass
 _IN = "inputs.json.gz"
@@ -141,6 +143,8 @@ class PassInputs:
     adds_tonight: int  # adds in every league this fantasy day before the pass
     adds_per_league_day: int
     adds_per_night: int | None
+    # Leagues decided before the pass yielded to a lineup check; None: all of them.
+    decide_first: int | None = None
 
 
 @dataclass(frozen=True)
@@ -202,10 +206,13 @@ def decide_pass(
     adviser: _Adviser,
     *,
     timeout_s: int,
+    must_yield: Callable[[], bool] | None = None,
 ) -> tuple[tuple[Event, ...], tuple[LeagueDecision, ...]]:
     """Each league's decision on ``inputs``, with ``history`` (the season's earlier box
     scores) for the events; the events too. Pure but for Claude. A league whose pages can't
-    be read gets no add and says why."""
+    be read gets no add and says why. Before each league, ``must_yield()`` true stops the
+    pass there (a lineup check is due): only the leagues before it are decided, as they are
+    when ``inputs.decide_first`` says the night stopped there."""
     tz = inputs.at.tzinfo
     assert tz is not None
     pages: list[tuple[LeagueRead, TeamPage, list[FreeAgent]] | tuple[LeagueRead, str]] = []
@@ -229,7 +236,11 @@ def decide_pass(
     )
     tonight = inputs.adds_tonight
     decided: list[LeagueDecision] = []
-    for item in pages:
+    for i, item in enumerate(pages):
+        if inputs.decide_first is not None and i >= inputs.decide_first:
+            break
+        if must_yield is not None and must_yield():
+            break
         if len(item) == 2:
             read, why = item
             decided.append(LeagueDecision(read.league, _none(read.league.league_id, why)))
@@ -350,6 +361,7 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         adds_tonight=raw["adds_tonight"],
         adds_per_league_day=raw["adds_per_league_day"],
         adds_per_night=raw["adds_per_night"],
+        decide_first=raw.get("decide_first"),
     )
 
 
@@ -626,10 +638,20 @@ class AddsWatcher:
     # -- the pass ----------------------------------------------------------------------------
 
     def run(
-        self, now: datetime, cfg: Config, yahoo: YahooOpener, *, backfill: bool = False
+        self,
+        now: datetime,
+        cfg: Config,
+        yahoo: YahooOpener,
+        *,
+        backfill: bool = False,
+        must_yield: Callable[[], bool] = lambda: False,
     ) -> WatchResult | None:
         """One watch pass at ``now``. None with adds off: nothing is fetched. ``backfill``
-        (with the day passes) first fetches the season's final box scores the store lacks."""
+        (with the day passes) first fetches the season's final box scores the store lacks.
+
+        A lineup check always comes first: ``must_yield()`` true (one is due soon) stops the
+        backfill between box scores, and the pass before a league's read or add call, as
+        result ``yielded``; the daemon runs the check and then the pass again."""
         mode = cfg.adds.mode
         if mode == "off":
             return None
@@ -646,7 +668,7 @@ class AddsWatcher:
         transport = recording(lambda m, u: requests.append((m, u)), self._transport)
         nba = NbaLive(transport=transport)
         if backfill:
-            self._backfill(nba, now)
+            self._backfill(nba, now, must_yield)
         board = nba.scoreboard()
         slate = _slate(board, now)
         games = tuple(
@@ -670,7 +692,7 @@ class AddsWatcher:
         self._adviser = None
         outcome = _Outcome(empty, requests)
         if events:
-            outcome = self._with_yahoo(empty, cfg, yahoo, history, requests, writer)
+            outcome = self._with_yahoo(empty, cfg, yahoo, history, requests, writer, must_yield)
         result = WatchResult(
             result=outcome.result,
             slate=slate,
@@ -690,17 +712,25 @@ class AddsWatcher:
         history: Sequence[NbaBoxScore],
         requests: list[tuple[str, str]],
         writer: Writer | None,
+        must_yield: Callable[[], bool],
     ) -> "_Outcome":
-        """Read each roto league and decide, inside one Yahoo session."""
+        """Read each roto league and decide, inside one Yahoo session, until a lineup check
+        is due (``must_yield``)."""
         out = _Outcome(base, requests)
         try:
             with yahoo() as (session, leagues):
                 reader = _Reading(session, requests)
                 reads: list[LeagueRead] = []
                 taken = self._taken(base.at, base.fdate)
-                for lg in leagues:
-                    if lg.scoring != "roto" or lg.league_id in cfg.skip_leagues:
-                        continue
+                ours = [
+                    lg
+                    for lg in leagues
+                    if lg.scoring == "roto" and lg.league_id not in cfg.skip_leagues
+                ]
+                for i, lg in enumerate(ours):
+                    if must_yield():
+                        out.unread += [(x.league_id, YIELDED) for x in ours[i:]]
+                        break
                     try:
                         reads.append(self._read(reader, lg, base, taken.get(lg.league_id)))
                     except (FetchFailed, ParseError) as e:
@@ -714,8 +744,17 @@ class AddsWatcher:
                 adviser = _Remembering(self._make_adviser(cfg), self._store, base.fdate)
                 self._adviser = adviser._adviser
                 out.events, decided = decide_pass(
-                    out.inputs, history, adviser, timeout_s=cfg.claude.day_timeout_s
+                    out.inputs,
+                    history,
+                    adviser,
+                    timeout_s=cfg.claude.day_timeout_s,
+                    must_yield=must_yield,
                 )
+                if len(decided) < len(reads):
+                    out.inputs = replace(out.inputs, decide_first=len(decided))
+                    out.unread += [(r.league.league_id, YIELDED) for r in reads[len(decided) :]]
+                if any(why == YIELDED for _, why in out.unread):
+                    out.result = YIELDED_RESULT
                 out.answers = adviser.answers
                 out.decisions = tuple(_hand_off(writer, session, d) for d in decided)
         except BrowserBusy:
@@ -783,10 +822,14 @@ class AddsWatcher:
 
     # -- signals -----------------------------------------------------------------------------
 
-    def _backfill(self, nba: NbaLive, now: datetime) -> None:
+    def _backfill(self, nba: NbaLive, now: datetime, must_yield: Callable[[], bool]) -> None:
         try:
             done: BackfillResult | None = backfill(
-                nba, self._history, max_games=BACKFILL_MAX_GAMES, sleep=self._sleep
+                nba,
+                self._history,
+                max_games=BACKFILL_MAX_GAMES,
+                sleep=self._sleep,
+                stop=must_yield,
             )
         except sqlite3.Error as e:
             log.warning("nba history: backfill failed: %s", e)

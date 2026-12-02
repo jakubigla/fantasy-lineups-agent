@@ -93,6 +93,9 @@ WAKE_JUMP_S = 120
 BUSY_RETRY_S = 60
 MAX_BUSY_RETRIES = 15
 HEARTBEAT_S = 60
+# A watch pass yields to a lineup check due within an add call's timeout plus this: the
+# Yahoo reads and the rest of the pass fit in it, so the check runs on time.
+WATCH_YIELD_SLACK = timedelta(minutes=2)
 MAX_ALARMS_KEPT = 50
 BATTERY_BODY = "Laptop on battery: plug it in so tonight's checks run"
 _TB_TAIL = 2000
@@ -237,6 +240,7 @@ class Daemon:
         self._droppable = droppable  # None: no droppable upkeep on roster reads
         self.blocks = GuardBlocks()
         self._watch_at: datetime | None = None
+        self._watch_backfill = False  # a day pass's backfill still to run
         self._slate: Slate | None = None
 
         self._stop = False
@@ -642,17 +646,41 @@ class Daemon:
     # -- adds watch passes ---------------------------------------------------------
 
     def _watch(self, *, backfill: bool) -> None:
-        """One adds watch pass, then when the next one is due."""
+        """One adds watch pass, then when the next one is due. Lineup checks come first: a
+        pass waits while one is due soon (``_must_yield``) and stops when one falls due, and
+        then runs again as soon as the checks have run."""
         self._watch_at = None
         if self._watcher is None or self._cfg.adds.mode == "off":
+            self._watch_backfill = False
             return
+        self._watch_backfill |= backfill
+        if self._must_yield():
+            self._watch_at = self._now()  # at the next tick, after the due checks
+            return
+        backfill, self._watch_backfill = self._watch_backfill, False
         now = self._now()
         result = self._guard(
-            "watch", lambda: self._watcher.run(now, self._cfg, self._adds_yahoo, backfill=backfill)
+            "watch",
+            lambda: self._watcher.run(
+                now, self._cfg, self._adds_yahoo, backfill=backfill, must_yield=self._must_yield
+            ),
         )
         if result is not None and result.slate is not None:
             self._slate = result.slate.after(self._slate)
+        if result is not None and result.result == adds_runner.YIELDED_RESULT:
+            self._watch_at = self._now()
+            return
         self._watch_at = next_watch(self._now(), self._slate)
+
+    def _must_yield(self) -> bool:
+        """A lineup check (or day pass, or summary) is due before an add call started now
+        could end: within the Claude timeout plus ``WATCH_YIELD_SLACK``."""
+        horizon = (
+            self._now() + timedelta(seconds=self._cfg.claude.day_timeout_s) + WATCH_YIELD_SLACK
+        )
+        return any(e.at <= horizon for e in self._events) or any(
+            r.due <= horizon for r in self._retries
+        )
 
     @contextmanager
     def _adds_yahoo(self) -> Iterator[tuple[Any, list[LeagueInfo]]]:
