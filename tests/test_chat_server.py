@@ -127,3 +127,53 @@ def test_import_does_not_load_browser():
     )
     r = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_droppable_set_list_remove_on_a_scratch_home(home):
+    r = cs.set_droppable("Danny Wolf", "1001")
+    assert r["droppable"] == {
+        "id": 1,
+        "league": "1001",
+        "player": "Danny Wolf",
+        "added_by": "owner",
+        "until": None,
+    }
+    assert (home / ".local/share/fantasy-lineups-agent/droppable.json").exists()
+    assert cs.list_droppable()["droppable"] == [r["droppable"]]
+    assert cs.remove_droppable(1) == {"removed": True, "id": 1}
+    assert cs.remove_droppable(1) == {"removed": False, "id": 1}
+    assert cs.list_droppable()["droppable"] == []
+
+
+def test_set_droppable_until_resolves_to_the_fantasy_date(monkeypatch):
+    # 03:00 Warsaw on the 2nd is still the 1st in Los Angeles.
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 2, 2, 0, tzinfo=UTC))
+    assert cs.set_droppable("A B", "1001", until="tonight")["droppable"]["until"] == "2026-12-01"
+    assert cs.set_droppable("C D", "1001", until="2026-12-05")["droppable"]["until"] == "2026-12-05"
+    assert [e["player"] for e in cs.list_droppable()["droppable"]] == ["A B", "C D"]
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 2, 20, 0, tzinfo=UTC))
+    assert [e["player"] for e in cs.list_droppable()["droppable"]] == ["C D"]
+
+
+def test_set_droppable_errors_are_returned_not_raised(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 2, 20, 0, tzinfo=UTC))
+    assert "league" in cs.set_droppable("A B", "my roto league")["error"]
+    assert "already past" in cs.set_droppable("A B", "1001", until="2026-12-01")["error"]
+    assert "error" in cs.set_droppable("A B", "1001", until="soon")
+    assert cs.list_droppable()["droppable"] == []
+
+
+def test_droppable_tools_report_an_unreadable_file(home):
+    (home / ".local/share/fantasy-lineups-agent/droppable.json").mkdir(parents=True)
+    assert "could not store" in cs.set_droppable("A B", "1001")["error"]
+    assert "error" in cs.list_droppable()
+    r = cs.remove_droppable(1)
+    assert r["removed"] is False and "error" in r
+
+
+def test_status_shows_the_adds_mode(home):
+    assert cs.status()["adds_mode"] == "off"
+    cfg = home / ".config/fantasy-lineups-agent/config.toml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('[adds]\nmode = "shadow"\n')
+    assert cs.status()["adds_mode"] == "shadow"

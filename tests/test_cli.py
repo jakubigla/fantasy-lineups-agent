@@ -291,3 +291,42 @@ def test_main_turns_unexpected_errors_into_one_line(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_status", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         cli.main(["status"])
+
+
+def test_droppable_add_list_remove(capsys):
+    assert cli.main(["droppable", "add", "Danny Wolf", "--league", "1001"]) == 0
+    assert cli.main(["droppable", "add", "A B", "--league", "1001", "--until", "2099-01-01"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "droppable 1: Danny Wolf in league 1001 until removed",
+        "droppable 2: A B in league 1001 until 2099-01-01",
+    ]
+    assert cli.main(["droppable", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "1  Danny Wolf  league=1001  by owner  until removed",
+        "2  A B  league=1001  by owner  until 2099-01-01",
+    ]
+    assert cli.main(["droppable", "remove", "1"]) == 0
+    assert cli.main(["droppable", "remove", "1"]) == 1
+    assert capsys.readouterr().out.splitlines() == ["droppable 1 removed", "no droppable 1"]
+
+
+def test_droppable_empty_list_and_errors(capsys, home):
+    assert cli.main(["droppable", "list"]) == 0
+    assert capsys.readouterr().out == "no droppable players\n"
+    assert cli.main(["droppable", "add", "A B", "--league", "roto"]) == 1
+    assert "error: league must be" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        cli.main(["droppable", "add", "A B"])  # --league is required
+    capsys.readouterr()
+    data = paths.droppable_file()
+    data.parent.mkdir(parents=True, exist_ok=True)
+    data.write_text("{not json")
+    assert cli.main(["droppable", "list"]) == 1
+    assert cli.main(["droppable", "remove", "1"]) == 1
+    assert [line[:6] for line in capsys.readouterr().out.splitlines()] == ["error:", "error:"]
+
+
+def test_status_prints_the_adds_mode(capsys):
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[:2] == ["mode:    shadow", "adds:    off"]
