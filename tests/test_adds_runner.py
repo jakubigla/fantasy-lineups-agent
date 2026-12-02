@@ -8,6 +8,7 @@ acceptance rows read: the Yahoo session's page reads and every signal GET."""
 
 import contextlib
 import gzip
+import itertools
 import json
 import sqlite3
 import threading
@@ -217,6 +218,9 @@ class World:
         self.watcher = self.make(**kw)
 
     def make(self, **kw) -> AddsWatcher:
+        kw.setdefault(
+            "x_sources", {"api": lambda adds, store, transport=None: XStub(*self.x_posts)}
+        )
         return AddsWatcher(
             self.store,
             droppable=self.droppable,
@@ -224,7 +228,6 @@ class World:
             nights=self.tmp / "nights",
             adviser=lambda cfg: self.adviser,
             transport=self.transport,
-            x_sources={"api": lambda adds, store, transport=None: XStub(*self.x_posts)},
             sleep=self.sleeps.append,
             alert=lambda *a: self.alerts.append(a),
             **kw,
@@ -892,7 +895,7 @@ def test_only_dates_and_times_are_written_as_text():
 
 def test_a_check_due_before_a_league_is_read_stops_the_pass_before_yahoo(home):
     w = World(home)
-    result = w.run(must_yield=lambda: True)
+    result = w.run(must_yield=lambda: w.opener.opened > 0)  # due once the session is open
     assert result.result == "yielded" and result.decisions == ()
     assert result.unread == ((LID, adds_runner.YIELDED),)
     assert w.yahoo.log == [] and w.adviser.packets == []
@@ -902,13 +905,123 @@ def test_a_check_due_before_a_league_is_read_stops_the_pass_before_yahoo(home):
 
 def test_a_check_due_before_the_add_call_stops_the_pass_and_replays_the_same(home):
     w = World(home)
-    answers = iter([False, True])  # the league is read; then a check falls due
-    result = w.run(must_yield=lambda: next(answers))
+    result = w.run(must_yield=lambda: len(w.yahoo.log) == 2)  # due once the league is read
     assert result.result == "yielded" and result.decisions == ()
     assert result.unread == ((LID, adds_runner.YIELDED),)
     assert len(w.yahoo.log) == 2 and w.adviser.packets == []
     ((recorded, decided),) = replay(home / "nights", FDATE, (), Adviser())
     assert recorded.inputs.decide_first == 0 and decided == ()
+
+
+class Hung(Transport):
+    """NBA.com lists ``games`` final games whose box scores hang until their timeout, and
+    every post source hangs as well; ``clock`` counts the seconds spent waiting."""
+
+    def __init__(self, games: int) -> None:
+        super().__init__()
+        self.games, self.clock = games, 0.0
+
+    def __call__(self, req: urllib.request.Request, timeout_s: float) -> bytes:
+        url = req.full_url
+        if url.endswith("todaysScoreboard_00.json"):
+            self.requests.append(req)
+            game = BOARD["scoreboard"]["games"][0]
+            board = [
+                {**game, "gameId": f"00226003{i:02d}", "gameStatus": 3} for i in range(self.games)
+            ]
+            return json.dumps({"scoreboard": {"games": board}}).encode()
+        if "boxscore" in url or "bsky" in url:
+            self.requests.append(req)
+            self.clock += timeout_s
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return super().__call__(req, timeout_s)
+
+
+class HungX:
+    """An X source whose every call hangs: ``calls`` of ``timeout_s`` each."""
+
+    def __init__(self, transport: Hung, calls: int = 5, timeout_s: float = 20) -> None:
+        self.transport, self.calls, self.timeout_s = transport, calls, timeout_s
+
+    def latest(self, since):
+        self.transport.clock += self.calls * self.timeout_s
+        return ()
+
+
+def asked_at(clock: Hung, due=lambda: False):
+    """A ``must_yield`` that notes the time of every ask."""
+    asks: list[float] = []
+
+    def must_yield() -> bool:
+        asks.append(clock.clock)
+        return due()
+
+    return asks, must_yield
+
+
+def test_hung_box_scores_never_hold_up_a_check_for_more_than_one_read(home):
+    w = World(home)
+    w.transport = Hung(15)  # late on a 15-game night every game is watched
+    w.watcher = w.make()
+    asks, must_yield = asked_at(w.transport)
+    result = w.run(must_yield=must_yield)
+    assert w.transport.clock >= 15 * 20  # each box score: its 10 s timeout and one retry
+    marks = [*asks, w.transport.clock]
+    assert asks[0] == 0  # before NBA.com's first read
+    assert max(b - a for a, b in itertools.pairwise(marks)) <= 20
+    assert result.result == "ok"
+
+
+def test_hung_post_sources_never_hold_up_a_check_for_more_than_one_source(home):
+    w = World(home)
+    w.transport = hung = Hung(0)
+    w.watcher = w.make(x_sources={"api": lambda adds, store, transport=None: HungX(hung)})
+    asks, must_yield = asked_at(hung)
+    w.run(must_yield=must_yield)
+    assert hung.clock == 5 * 20 + 2 * 10  # X's five calls, then Bluesky's read and retry
+    marks = [*asks, hung.clock]
+    assert max(b - a for a, b in itertools.pairwise(marks)) <= 5 * 20  # one source's calls
+
+
+def test_a_check_due_during_the_signals_stops_the_pass_there(home):
+    w = World(home)
+    w.transport = hung = Hung(15)
+    w.watcher = w.make(x_sources={"api": lambda adds, store, transport=None: HungX(hung)})
+    asks, must_yield = asked_at(hung, due=lambda: hung.clock >= 60)  # after three box scores
+    result = w.run(must_yield=must_yield)
+    assert result.result == "yielded" and result.slate is not None
+    assert hung.clock == 60 and not any("bsky" in u for _, u in w.signal_log())
+    assert w.opener.opened == 0 and result.unread == ()
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert status["result"] == "yielded"
+
+
+def test_a_check_due_before_a_post_source_stops_the_pass_before_it(home):
+    w = World(home)
+    w.transport = hung = Hung(0)
+    w.watcher = w.make(x_sources={"api": lambda adds, store, transport=None: HungX(hung)})
+    asks, must_yield = asked_at(hung, due=lambda: hung.clock > 0)  # due once X has hung
+    result = w.run(must_yield=must_yield)
+    assert result.result == "yielded" and hung.clock == 100
+    assert not any("bsky" in u for _, u in w.signal_log()) and w.opener.opened == 0
+
+
+def test_a_check_due_before_the_scoreboard_stops_the_pass_before_any_read(home):
+    w = World(home)
+    result = w.run(must_yield=lambda: True)
+    assert result.result == "yielded" and result.slate is None
+    assert w.signal_log() == [] and w.opener.opened == 0
+
+
+def test_a_check_due_before_the_yahoo_session_starts_stops_the_pass_before_it(home):
+    w = World(home)
+    signals_read = lambda: any("bsky" in u for _, u in w.signal_log())  # noqa: E731
+    result = w.run(must_yield=signals_read)
+    assert result.result == "yielded" and result.events  # Yahoo was needed
+    assert w.opener.opened == 0 and result.unread == ()
+    assert [
+        e["payload"]["result"] for e in w.store.events(NOW - timedelta(days=1), ["adds_pass"])
+    ] == ["yielded"]
 
 
 def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):

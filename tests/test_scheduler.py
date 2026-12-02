@@ -1353,6 +1353,57 @@ def test_a_long_watch_pass_never_pushes_a_pregame_check_past_its_time(make, minu
     assert len(w.runs) > 5
 
 
+class LaidOutWatcher:
+    """A watch pass laid out as AddsWatcher.run is, each step at its worst and ``must_yield``
+    asked before each: 15 hung box scores (a 10 s timeout and one retry), X's five hung
+    calls, Bluesky's and Reddit's hung reads, the Yahoo session's start and league list,
+    three league reads and three add calls of the whole Claude timeout. The first pass of the night runs ``shift`` seconds
+    long, which moves every later pass's start."""
+
+    STEPS = (*[20] * 15, 100, 20, 20, 60, 40, 40, 40, 180, 180, 180)
+
+    def __init__(self, shift: int) -> None:
+        self.shift, self.runs, self.h = shift, [], None
+
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        self.runs.append(now)
+        clock = self.h.clock
+        if len(self.runs) == 2:
+            clock.advance(self.shift)
+        result = "ok"
+        for step in self.STEPS:
+            if must_yield():
+                result = "yielded"
+                break
+            clock.advance(step)
+        return WatchResult(result, slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0)))
+
+    def terminate_running(self):
+        pass
+
+
+def test_a_pass_that_asks_before_every_step_never_makes_a_check_late(make):
+    base = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=None)
+    base.run(dt(2026, 11, 26, 6, 0))
+    due = sorted((c.account, c.now) for c in base.pregames())
+    assert len(due) >= 6
+    worst = 0.0
+    for shift in range(0, 900, 20):  # a pass starting anywhere in the 15-minute cycle
+        w = LaidOutWatcher(shift)
+        h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+        w.h = h
+        h.run(dt(2026, 11, 26, 6, 0))
+        assert h.events("event_skipped") == [], shift
+        ran = sorted((c.account, c.now) for c in h.pregames())
+        for account, at in due:
+            mine = [t for a, t in ran if a == account and t >= at]
+            worst = max(worst, (min(mine) - at).total_seconds())
+        assert len(w.runs) > 10
+    # A tick at most: no step outlasts the horizon it was asked at. With no ask before the
+    # signals and the session (500 s), a check ran 50 s late.
+    assert worst <= 30
+
+
 def test_the_watch_pass_due_with_a_check_runs_right_after_it_in_the_same_tick(make):
     ref: list = []
     w = Watcher(ref)

@@ -63,7 +63,7 @@ from lineups_agent.scheduler import WATCH_LEAD, Slate, fantasy_date
 from lineups_agent.signals.http import Transport, recording
 from lineups_agent.signals.nba_history import BackfillResult, BoxScoreStore, backfill
 from lineups_agent.signals.nba_live import NbaLive
-from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
+from lineups_agent.signals.posts import X_SOURCES, XFactory, post_sources
 from lineups_agent.state import StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import ParseError, parse_free_agents, parse_team_page
@@ -707,8 +707,9 @@ class AddsWatcher:
         (with the day passes) first fetches the season's final box scores the store lacks.
 
         A lineup check always comes first: ``must_yield()`` true (one is due soon) stops the
-        backfill between box scores, and the pass before a league's read or add call, as
-        result ``yielded``; the daemon runs the check and then the pass again."""
+        pass before its next step that could take long (a box score, of the backfill or of
+        tonight; NBA.com's scoreboard; a post source; the Yahoo session; a league's read; an
+        add call), as result ``yielded``; the daemon runs the check and then the pass again."""
         mode = cfg.adds.mode
         if mode == "off":
             return None
@@ -726,12 +727,8 @@ class AddsWatcher:
         nba = NbaLive(transport=transport)
         if backfill:
             self._backfill(nba, now, must_yield)
-        board = nba.scoreboard()
-        slate = _slate(board, now)
-        games = tuple(
-            box for g in board if _watched(g, now) if (box := nba.boxscore(g.game_id)) is not None
-        )
-        posts = self._posts(cfg.adds, now, fdate, transport)
+        signals = self._signals(nba, cfg.adds, now, fdate, transport, must_yield)
+        games = signals.games
         history = self._season({t for b in games for t in (b.game.home, b.game.away)})
         events = detect(games, history, positions={})
 
@@ -739,22 +736,24 @@ class AddsWatcher:
             at=now,
             fdate=fdate,
             games=games,
-            posts=posts,
+            posts=signals.posts,
             droppable=(),
             leagues=(),
             adds_tonight=0,
             adds_per_league_day=cfg.adds.adds_per_league_day,
             adds_per_night=cfg.adds.adds_per_night,
             history_ids=tuple(b.game.game_id for b in history),
-            scoreboard=tuple(board),
+            scoreboard=signals.board,
         )
         self._adviser = None
         outcome = _Outcome(empty, requests)
-        if events:
+        if signals.yielded:
+            outcome.result = YIELDED_RESULT
+        elif events:
             outcome = self._with_yahoo(empty, cfg, yahoo, history, requests, writer, must_yield)
         result = WatchResult(
             result=outcome.result,
-            slate=slate,
+            slate=signals.slate,
             events=outcome.events or events,
             decisions=outcome.decisions,
             unread=tuple(outcome.unread),
@@ -776,6 +775,9 @@ class AddsWatcher:
         """Read each roto league and decide, inside one Yahoo session, until a lineup check
         is due (``must_yield``)."""
         out = _Outcome(base, requests)
+        if must_yield():  # before Chrome starts and the leagues are read
+            out.result = YIELDED_RESULT
+            return out
         sent: Sent = []
         try:
             with yahoo() as (session, leagues, sent):
@@ -918,21 +920,63 @@ class AddsWatcher:
             log.warning("nba history: could not read the season (%s); by position tonight", e)
             return ()
 
+    def _signals(
+        self,
+        nba: NbaLive,
+        adds: AddsConfig,
+        now: datetime,
+        fdate: date,
+        transport: Transport,
+        must_yield: Callable[[], bool],
+    ) -> "_Signals":
+        """NBA.com's scoreboard, the watched games' box scores, then the night's posts,
+        asking ``must_yield`` before each read: no one read (its timeout and retry, or one
+        source's calls) is long enough to hold up a check the daemon's horizon did not see."""
+        out = _Signals()
+        if must_yield():
+            out.yielded = True
+            return out
+        out.board = nba.scoreboard()
+        out.slate = _slate(out.board, now)
+        games: list[NbaBoxScore] = []
+        for g in out.board:
+            if not _watched(g, now):
+                continue
+            if must_yield():
+                out.yielded = True
+                break
+            if (box := nba.boxscore(g.game_id)) is not None:
+                games.append(box)
+        out.games = tuple(games)
+        if not out.yielded:
+            out.posts, out.yielded = self._posts(adds, now, fdate, transport, must_yield)
+        return out
+
     def _posts(
-        self, adds: AddsConfig, now: datetime, fdate: date, transport: Transport
-    ) -> tuple[SocialPost, ...]:
+        self,
+        adds: AddsConfig,
+        now: datetime,
+        fdate: date,
+        transport: Transport,
+        must_yield: Callable[[], bool],
+    ) -> tuple[tuple[SocialPost, ...], bool]:
         """The night's posts: those kept from earlier passes of ``fdate`` and the new ones,
-        within ``POSTS_WINDOW``. Sources poll from their own cursors, so a post read once is
-        not read again: it is kept here and in the night's recording."""
+        within ``POSTS_WINDOW``, and whether a check fell due before a source was read.
+        Sources poll from their own cursors, so a post read once is not read again: it is
+        kept here and in the night's recording."""
         if self._night.fdate != fdate:
             self._night = _Night(fdate, {(p.source, p.post_id): p for p in self._recorded(fdate)})
         since = now - POSTS_WINDOW
-        sources = post_sources(adds, self._store, transport, self._x_sources)
-        with contextlib.suppress(Exception):  # a source broke its promise not to raise
-            for p in collect(sources, since):
-                self._night.posts[(p.source, p.post_id)] = p
+        yielded = False
+        for source in post_sources(adds, self._store, transport, self._x_sources):
+            if must_yield():
+                yielded = True
+                break
+            with contextlib.suppress(Exception):  # a source broke its promise not to raise
+                for p in source.latest(since):
+                    self._night.posts[(p.source, p.post_id)] = p
         kept = [p for p in self._night.posts.values() if p.posted_at >= since]
-        return tuple(sorted(kept, key=lambda p: p.posted_at, reverse=True))
+        return tuple(sorted(kept, key=lambda p: p.posted_at, reverse=True)), yielded
 
     def _recorded(self, fdate: date) -> tuple[SocialPost, ...]:
         """The posts of the last recorded pass of ``fdate``, after a restart."""
@@ -993,6 +1037,18 @@ def _hand_off(writer: Writer | None, session: Any, d: LeagueDecision) -> LeagueD
     if writer is None:
         return replace(d, outcome="shadow")
     return replace(d, outcome=writer(session, d.league, d.decision))
+
+
+@dataclass
+class _Signals:
+    """What a pass read off NBA.com and the post sources; ``slate`` None when the scoreboard
+    was not read."""
+
+    board: tuple[NbaGame, ...] = ()
+    slate: Slate | None = None
+    games: tuple[NbaBoxScore, ...] = ()
+    posts: tuple[SocialPost, ...] = ()
+    yielded: bool = False
 
 
 @dataclass
