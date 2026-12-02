@@ -53,7 +53,7 @@ Keep this line: a demo goes on the PR through the `demo` skill's script; when it
 5. **Invariants:** a starter who plays is never benched; slot counts are unchanged; every
    player sits only in a slot his own options allow; no locked player moves; IL never gains or
    loses a player; shadow writes nothing; the guard lets out only the one own-team
-   `editroster` POST.
+   `editroster` POST and, in adds mode `live` only, the one registered roto `addplayer` POST.
 
 ## Approvals
 
@@ -105,11 +105,12 @@ what it means to keep, such as `.github/rulesets/**`.
 ## Risk criteria
 
 A change is high risk when it could weaken the promise that the only change made on Yahoo is
-an own-team lineup move, plus one-for-one IL swaps:
+an own-team lineup move, plus one-for-one IL swaps and, in the roto account in adds mode
+`live`, the one registered free-agent add/drop (ADR 0002):
 
 - the guard (`browser/guard.py`, `guard_rules.toml`): a new host, a looser
-  `action_patterns` entry or `[lineup_post]` field, or any request that doesn't go through
-  the guarded session;
+  `action_patterns` entry, `[lineup_post]` or `[add_drop_post]` field, or any request that
+  doesn't go through the guarded session;
 - the write path (`browser/session.py`, `runner.py`, `engine/validate.py`,
   `engine/il_swaps.py`): a save that can skip validation or the re-read, retry a rejected save
   more than once, pass `writes_per_league_day`, move a locked player, change IL by a net

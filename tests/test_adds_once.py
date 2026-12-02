@@ -1,0 +1,281 @@
+"""``lineups adds-once``: the supervised first add/drop (#20), on recorded pages only."""
+
+import sys
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from lineups_agent import adds_once, cli, paths
+from lineups_agent.adds_once import adds_counter, effective_date, run_adds_once
+from lineups_agent.browser.session import (
+    AddDropResult,
+    BrowserBusy,
+    FetchFailed,
+    NeedsLogin,
+    PageResult,
+)
+from lineups_agent.config import AddsConfig, Config, load_config
+from lineups_agent.engine.droppable import Droppable
+from lineups_agent.state import StateStore
+from lineups_agent.yahoo import urls
+
+FIX = Path(__file__).parent / "fixtures/yahoo/roto"
+WARSAW = ZoneInfo("Europe/Warsaw")
+# 2026-12-02 in Los Angeles (Yahoo's fantasy date), 2026-12-03 01:00 in Warsaw.
+NOW = datetime(2026, 12, 3, 1, 0, tzinfo=WARSAW)
+FDATE = date(2026, 12, 2)
+LEAGUE, TEAM = "2902", "5"
+ADD, DROP = "4614", "5012"  # DeMar DeRozan (FA, healthy); Damian Lillard (on the roster)
+LILLARD = Droppable(1, LEAGUE, "Damian Lillard", "owner")
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    """Hermetic: config defaults and paths hang off a scratch home."""
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    real = load_config
+
+    def cfg(*a, **k):
+        c = real(*a, **k)
+        return replace(c, claude=replace(c.claude, uv=sys.executable, executable=sys.executable))
+
+    monkeypatch.setattr(cli, "load_config", cfg)
+    monkeypatch.setattr(cli.daemon, "configure_logging", lambda: None)
+    return tmp_path
+
+
+def page(url: str, name: str) -> PageResult:
+    return PageResult(url, url, (FIX / name).read_text(), datetime.now(UTC))
+
+
+class FakeSession:
+    """Recorded pages by URL; records the registration and the submit."""
+
+    def __init__(self, result=None, settings="live/settings_2902.html"):
+        self.pages = {
+            urls.home(): "live/home.html",
+            urls.settings(LEAGUE): settings,
+            urls.team(LEAGUE, TEAM, FDATE): "live/team_2902.html",
+            urls.free_agents(LEAGUE): "adds/players_2902.html",
+        }
+        self.result = result or AddDropResult(
+            True, 1, None, (("add_page", page("add", "adds/addplayer_2902.html")),)
+        )
+        self.fetched: list[str] = []
+        self.calls: list[tuple] = []
+        self.own: frozenset = frozenset()
+
+    def fetch(self, url):
+        self.fetched.append(url)
+        if url not in self.pages:
+            raise FetchFailed("roto", 404)
+        return page(url, self.pages[url])
+
+    def set_own_teams(self, teams):
+        self.own = teams
+
+    def expect_add_drop(self, league, add_id, drop_id):
+        self.calls.append(("expect", league, add_id, drop_id))
+
+    def submit_add_drop(self, league, team, verify_date, *, alert):
+        self.calls.append(("submit", league, team, verify_date))
+        return self.result
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = StateStore(tmp_path / "state.db")
+    yield s
+    s.close()
+
+
+def run(
+    session, store, tmp_path, add=ADD, drop=DROP, droppable=(LILLARD,), cfg=None, league=LEAGUE
+):
+    cfg = cfg or Config(adds=AddsConfig(mode="off"))
+    return run_adds_once(
+        session,
+        league,
+        add,
+        drop,
+        cfg=cfg,
+        store=store,
+        droppable=list(droppable),
+        now=NOW,
+        alert=lambda *a: None,
+        out_dir=tmp_path / "out",
+    )
+
+
+def test_a_valid_pair_is_registered_saved_counted_and_its_pages_kept(store, tmp_path):
+    session = FakeSession()
+    done = run(session, store, tmp_path)
+    assert done.problems == [] and done.saved
+    assert session.calls == [
+        ("expect", LEAGUE, ADD, DROP),
+        ("submit", LEAGUE, TEAM, FDATE),  # a "today" league: the add shows today
+    ]
+    assert (LEAGUE, TEAM) in session.own
+    assert store.count(adds_counter(LEAGUE), FDATE) == 1
+    [event] = store.events(NOW.replace(hour=0), ["add_drop"])
+    want = {"league": LEAGUE, "add": ADD, "drop": DROP, "saved": True, "supervised": True}
+    assert want.items() <= event["payload"].items()
+    [kept] = done.saved_pages
+    assert kept.name == "01_add_page.html" and "add-drop-players-form" in kept.read_text()
+
+
+def test_pages_are_kept_sanitized(store, tmp_path):
+    secret = PageResult("u", "u", '<input name="crumb" value="s3cr3t"> a@b.com', NOW)
+    session = FakeSession(AddDropResult(False, 2, "not kept", (("response", secret),)))
+    done = run(session, store, tmp_path)
+    assert not done.saved
+    text = done.saved_pages[0].read_text()
+    assert "s3cr3t" not in text and "a@b.com" not in text
+    assert store.count(adds_counter(LEAGUE), FDATE) == 0  # not saved: not counted
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "why"),
+    [
+        ({"droppable": ()}, "not on the droppable list"),
+        ({"add": "6702"}, "is out"),  # Jalen Williams, FA but out
+        ({"add": "6721"}, "not a free agent"),  # Andrew Nembhard, on waivers: a claim
+        ({"add": "99999"}, "choose a free agent shown on"),
+        ({"drop": "99999"}, "not on the roster"),
+        ({"cfg": "cap0"}, "cap 0"),
+    ],
+)
+def test_a_pair_validate_add_refuses_is_never_sent(store, tmp_path, kwargs, why):
+    if kwargs.get("cfg") == "cap0":
+        kwargs = {"cfg": Config(adds=AddsConfig(adds_per_league_day=0))}
+    session = FakeSession()
+    done = run(session, store, tmp_path, **kwargs)
+    assert any(why in p for p in done.problems), done.problems
+    assert session.calls == [] and done.result is None
+    assert not any("addplayer" in u for u in session.fetched)
+
+
+def test_the_league_cap_counts_earlier_adds(store, tmp_path):
+    store.bump(adds_counter(LEAGUE), FDATE)
+    cfg = Config(adds=AddsConfig(adds_per_league_day=1))
+    done = run(FakeSession(), store, tmp_path, cfg=cfg)
+    assert any("cap 1" in p for p in done.problems)
+
+
+def test_a_league_outside_the_roto_account_is_refused(store, tmp_path):
+    session = FakeSession()
+    done = run(session, store, tmp_path, league="51006")
+    assert done.problems == ["league 51006 is not one of the roto account's leagues"]
+    assert session.calls == []
+
+
+@pytest.mark.parametrize(("deadline", "shown"), [("today", 0), ("tomorrow", 1), ("weekly", None)])
+def test_effective_date_follows_the_league_deadline(deadline, shown):
+    league = SimpleNamespace(deadline=deadline)
+    expected = None if shown is None else date(2026, 12, 2 + shown)
+    assert effective_date(league, FDATE) == expected
+
+
+def test_a_weekly_league_is_refused(store, tmp_path, monkeypatch):
+    real = adds_once.runner.load_leagues
+
+    def weekly(*a, **k):
+        return [replace(lg, deadline="weekly") for lg in real(*a, **k)]
+
+    monkeypatch.setattr(adds_once.runner, "load_leagues", weekly)
+    session = FakeSession()
+    done = run(session, store, tmp_path)
+    assert done.problems == ["league 2902 changes rosters weekly: not supported"]
+    assert session.calls == []
+
+
+# -- the command ------------------------------------------------------------------
+
+
+class CliSession:
+    built: list[dict] = []
+
+    def __init__(self, account, own, limits, on_block, **kwargs):
+        type(self).built.append({"account": account, "own": own, **kwargs})
+        self.on_block = on_block
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.fixture
+def wired(home, monkeypatch):
+    CliSession.built = []
+    seen: list = []
+    monkeypatch.setattr(cli, "BrowserSession", CliSession)
+
+    def fake_run(session, league, add, drop, **kw):
+        seen.append((league, add, drop, kw))
+        session.on_block("POST", "https://x/nba/2902/5/addplayer", "adds mode", True)
+        return seen_result[0]
+
+    seen_result = [adds_once.AddsOnce([], AddDropResult(True, 1, None, ()))]
+    monkeypatch.setattr(cli.adds_once, "run_adds_once", fake_run)
+    return seen, seen_result
+
+
+def test_adds_once_refuses_without_live_ok(wired, capsys):
+    seen, _ = wired
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP]) == 1
+    assert "--live-ok" in capsys.readouterr().out
+    assert CliSession.built == [] and seen == []
+
+
+def test_adds_once_runs_a_live_roto_session_and_reports(wired, capsys, home):
+    seen, _ = wired
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok", "--out", "o"]) == 0
+    [built] = CliSession.built
+    assert built["account"] == "roto" and built["adds_mode"] == "live"
+    assert built["own"] == frozenset()
+    [(league, add, drop, kw)] = seen
+    assert (league, add, drop, kw["out_dir"]) == (LEAGUE, ADD, DROP, Path("o"))
+    out = capsys.readouterr().out
+    assert "saved" in out and "POSTs sent: 1" in out
+    # The guard's block during the command became a guard: alert.
+    store = StateStore(paths.state_db())
+    try:
+        keys = [e["payload"]["key"] for e in store.events(NOW.replace(year=2000), ["alert"])]
+    finally:
+        store.close()
+    assert keys == ["guard:roto"]
+
+
+def test_adds_once_reports_refusals_and_failures(wired, capsys):
+    _, result = wired
+    result[0] = adds_once.AddsOnce(["drop 1 is locked"])
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
+    assert "not sent: drop 1 is locked" in capsys.readouterr().out
+    result[0] = adds_once.AddsOnce([], AddDropResult(False, 2, "not kept", ()))
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
+    out = capsys.readouterr().out
+    assert "not saved: not kept" in out and "POSTs sent: 2" in out
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (NeedsLogin("roto", "redirected to login"), "needs login"),
+        (BrowserBusy(), "browser busy"),
+        (FetchFailed("roto", 503), "fetch failed"),
+        (ValueError("add/drop ids must be Yahoo ids"), "Yahoo ids"),
+    ],
+)
+def test_adds_once_failures_are_one_line(wired, monkeypatch, capsys, error, said):
+    def boom(*a, **k):
+        raise error
+
+    monkeypatch.setattr(cli.adds_once, "run_adds_once", boom)
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
+    assert said in capsys.readouterr().out

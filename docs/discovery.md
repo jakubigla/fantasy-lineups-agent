@@ -377,7 +377,11 @@ not seen yet: `parse_add_form` reads a row without an enabled checkbox as not dr
   `noscript`, so the fixture doesn't have it. With scripts on, the page's own script makes
   the submit.
 
-Still open for the write path:
+Still open for the write path. `BrowserSession.submit_add_drop` (#20) sends the form as a plain
+navigation POST (`form.submit()`, no submit control, no script) of exactly `stage`, `crumb`,
+`stat1`, `stat2`, `apid` and the one `dpid`, the only shape `[add_drop_post]` lets out, and
+judges the save only by the team page read afterwards. The supervised first save
+(`lineups adds-once … --live-ok`) keeps every page it reads, sanitized, to settle these:
 
 - whether the save is a form navigation POST of these fields (the only POST the guard can
   allow) or a script request, and whether `stage=2` saves or leads to a confirmation step;
