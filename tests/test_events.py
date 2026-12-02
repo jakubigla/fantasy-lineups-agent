@@ -460,6 +460,8 @@ def test_any_character_a_name_cannot_hold_separates_two_names(between):
         ("Jaren Jackson Jr. + Ja Morant", "Jaren Jackson Jr."),
         ("Kasparas Jakuc\u030cionis (wrist) > questionable", "Kasparas Jakučionis"),
         ("Cole\tAnthony starts", "Cole Anthony"),
+        ("JA MORANT'S ANKLE", "Ja Morant"),
+        ("JA MORANT’S ANKLE", "Ja Morant"),
     ],
 )
 def test_hyphens_apostrophes_initials_suffixes_and_accents_stay_inside_a_name(text, player):
