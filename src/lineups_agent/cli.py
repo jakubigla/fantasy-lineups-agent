@@ -20,6 +20,7 @@ from lineups_agent import adds_once, daemon, paths, runner
 from lineups_agent.adviser.claude import Adviser
 from lineups_agent.browser.login import login
 from lineups_agent.browser.session import (
+    AddDropUnconfirmed,
     BrowserBusy,
     BrowserSession,
     FetchFailed,
@@ -293,6 +294,9 @@ def _adds_once(args: argparse.Namespace) -> int:
                 alert=alert,
                 out_dir=out,
             )
+    except AddDropUnconfirmed as exc:
+        print(f"UNCONFIRMED: {exc}. Check the roster on Yahoo now.")
+        return 1
     except NeedsLogin:
         print(f"roto: {_PASS_PROBLEMS['needs_login'].format(a='roto')}")
         return 1

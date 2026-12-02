@@ -32,6 +32,7 @@ from lineups_agent.browser.session import (
     ADD_FORM,
     SET_DROP_JS,
     SUBMIT_JS,
+    AddDropUnconfirmed,
     BrowserBusy,
     BrowserSession,
     FetchFailed,
@@ -861,6 +862,7 @@ class FakeYahoo:
         self.set_error = kw.get("set_error")
         self.load_error = kw.get("load_error")
         self.read_error = kw.get("read_error")
+        self.add_errors = kw.get("add_errors", {})  # add-page read number -> error
         self.html = ""
         session._page = self
         session._load = self._load
@@ -872,6 +874,9 @@ class FakeYahoo:
 
     def _add_page(self, league, yahoo_id):
         self.reads.append(f"add {league} {yahoo_id}")
+        error = self.add_errors.get(sum(r.startswith("add") for r in self.reads))
+        if error is not None:
+            raise error
         self.html = self.add_pages.pop(0) if len(self.add_pages) > 1 else self.add_pages[0]
         return self._page_result(f"{BASE}/nba/{league}/addplayer?apid={yahoo_id}", self.html)
 
@@ -1070,15 +1075,58 @@ def test_add_drop_post_that_failed_after_leaving_is_checked_on_the_team_page():
     assert [label for label, _ in result.pages] == ["add_page", "team"]
 
 
-def test_add_drop_unconfirmed_when_the_team_page_cannot_be_read():
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"read_error": FetchFailed("roto", 503)},  # the re-read fails
+        {"read_error": NeedsLogin("roto", "redirected to login")},
+        {"load_error": PageBudgetExceeded("roto")},  # after the POST left
+        {"load_error": NeedsLogin("roto", "redirected to login")},
+        {"add_errors": {2: NeedsLogin("roto", "redirected to login")}},  # the retry's read
+        {"add_errors": {2: PageBudgetExceeded("roto")}, "team_pages": [ROSTER_HTML]},
+    ],
+    ids=["reread-503", "reread-login", "post-budget", "post-login", "retry-login", "retry-budget"],
+)
+def test_add_drop_unconfirmed_on_any_error_once_a_post_left(kwargs):
     session = add_session()
-    FakeYahoo(session, read_error=FetchFailed("roto", 503))
+    yahoo = FakeYahoo(session, **kwargs)
     alerts: list = []
-    with pytest.raises(FetchFailed):
+    with pytest.raises(AddDropUnconfirmed) as info:
         submit(session, alerts=alerts)
+    assert info.value.posts == len(yahoo.posts) == 1
+    assert info.value.pair == AddDrop("2902", ADD, DROP)
+    assert "not confirmed" in str(info.value)
     [(key, title, body)] = alerts
     assert (key, title) == ("roster:2902", "Add/drop not confirmed")
-    assert "Check the roster" in body
+    assert "Check the roster" in body and "Damian Lillard" in body
+
+
+def test_add_drop_error_before_any_post_is_raised_as_it_is():
+    session = add_session()
+    yahoo = FakeYahoo(session, add_errors={1: NeedsLogin("roto", "redirected to login")})
+    alerts: list = []
+    with pytest.raises(NeedsLogin):
+        submit(session, alerts=alerts)
+    assert (yahoo.posts, alerts) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        ROSTER_HTML.replace(
+            "</tbody>",
+            f'<tr><td><a class="name" data-ys-playerid="{ADD}">J</a></td></tr></tbody>',
+            1,
+        ),  # added, but the drop is still there
+        ROSTER_HTML.replace(f'data-ys-playerid="{DROP}"', 'data-ys-playerid="1"'),  # dropped only
+    ],
+    ids=["drop-still-there", "add-missing"],
+)
+def test_add_drop_holds_only_with_the_add_in_and_the_drop_out(after):
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[after])
+    result = submit(session)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, 2, 2)
 
 
 def test_add_without_a_drop_posts_no_dpid():

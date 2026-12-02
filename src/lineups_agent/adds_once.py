@@ -18,7 +18,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from lineups_agent import runner
-from lineups_agent.browser.session import AddDropResult, PageResult
+from lineups_agent.browser.session import AddDropResult, AddDropUnconfirmed, PageResult
 from lineups_agent.config import Config
 from lineups_agent.engine.adds import Candidate
 from lineups_agent.engine.droppable import Droppable
@@ -95,7 +95,9 @@ def run_adds_once(
 
     ``droppable`` is the droppable list in force today. Nothing reaches the add page or
     Yahoo's form unless ``validate_add`` finds no problem. A save Yahoo kept bumps the
-    league's ``adds:<league>`` counter, so the caps count it."""
+    league's ``adds:<league>`` counter, so the caps count it; so does one sent but not
+    confirmed (``AddDropUnconfirmed``, recorded and raised again), since it may have
+    been kept."""
     fdate = fantasy_date(now, cfg.fantasy_day_tz)
     leagues = runner.load_leagues(
         session, "roto", store, now.date(), now=now, skip=cfg.skip_leagues
@@ -129,24 +131,32 @@ def run_adds_once(
     if problems:
         return AddsOnce(problems)
     session.expect_add_drop(league_id, add_id, drop_id)
-    result = session.submit_add_drop(league_id, league.team_id, on, alert=alert)
-    if result.saved:
-        store.bump(adds_counter(league_id), fdate)
-    store.log(
-        "add_drop",
-        {
-            "account": "roto",
-            "league": league_id,
-            "add": add_id,
-            "drop": drop_id,
-            "fdate": fdate.isoformat(),
-            "supervised": True,
-            "saved": result.saved,
-            "posts": result.posts,
-            "problem": result.problem,
-        },
-        now,
-    )
+
+    def record(saved: bool | None, posts: int, problem: str | None) -> None:
+        if saved is not False:  # kept, or perhaps kept: the caps count it
+            store.bump(adds_counter(league_id), fdate)
+        store.log(
+            "add_drop",
+            {
+                "account": "roto",
+                "league": league_id,
+                "add": add_id,
+                "drop": drop_id,
+                "fdate": fdate.isoformat(),
+                "supervised": True,
+                "saved": saved,
+                "posts": posts,
+                "problem": problem,
+            },
+            now,
+        )
+
+    try:
+        result = session.submit_add_drop(league_id, league.team_id, on, alert=alert)
+    except AddDropUnconfirmed as exc:
+        record(None, exc.posts, str(exc))
+        raise
+    record(result.saved, result.posts, result.problem)
     return AddsOnce([], result, _keep(result, out_dir))
 
 

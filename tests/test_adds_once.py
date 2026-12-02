@@ -11,8 +11,10 @@ import pytest
 
 from lineups_agent import adds_once, cli, paths
 from lineups_agent.adds_once import adds_counter, effective_date, run_adds_once
+from lineups_agent.browser.guard import AddDrop
 from lineups_agent.browser.session import (
     AddDropResult,
+    AddDropUnconfirmed,
     BrowserBusy,
     FetchFailed,
     NeedsLogin,
@@ -84,6 +86,8 @@ class FakeSession:
 
     def submit_add_drop(self, league, team, verify_date, *, alert):
         self.calls.append(("submit", league, team, verify_date))
+        if isinstance(self.result, Exception):
+            raise self.result
         return self.result
 
 
@@ -127,6 +131,16 @@ def test_a_valid_pair_is_registered_saved_counted_and_its_pages_kept(store, tmp_
     assert want.items() <= event["payload"].items()
     [kept] = done.saved_pages
     assert kept.name == "01_add_page.html" and "add-drop-players-form" in kept.read_text()
+
+
+def test_a_save_sent_but_unconfirmed_is_counted_logged_and_raised(store, tmp_path):
+    unconfirmed = AddDropUnconfirmed(LEAGUE, AddDrop(LEAGUE, ADD, DROP), 1, "budget spent")
+    with pytest.raises(AddDropUnconfirmed):
+        run(FakeSession(unconfirmed), store, tmp_path)
+    assert store.count(adds_counter(LEAGUE), FDATE) == 1  # perhaps kept: the cap counts it
+    [event] = store.events(NOW.replace(hour=0), ["add_drop"])
+    assert event["payload"]["saved"] is None and event["payload"]["posts"] == 1
+    assert "budget spent" in event["payload"]["problem"]
 
 
 def test_pages_are_kept_sanitized(store, tmp_path):
@@ -277,6 +291,7 @@ def test_adds_once_reports_refusals_and_failures(wired, capsys):
         (BrowserBusy(), "browser busy"),
         (FetchFailed("roto", 503), "fetch failed"),
         (ValueError("add/drop ids must be Yahoo ids"), "Yahoo ids"),
+        (AddDropUnconfirmed(LEAGUE, AddDrop(LEAGUE, ADD, DROP), 1, "x"), "UNCONFIRMED"),
     ],
 )
 def test_adds_once_failures_are_one_line(wired, monkeypatch, capsys, error, said):

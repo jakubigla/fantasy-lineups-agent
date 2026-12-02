@@ -246,6 +246,19 @@ class MissingRoster(ValueError):
     """The page has no ``table#statTable0`` or no ``form#roster-edit-form``."""
 
 
+class AddDropUnconfirmed(Exception):
+    """An add/drop POST left, and then something failed before the team page re-read
+    could say whether Yahoo kept it: the owner has to look."""
+
+    def __init__(self, league: str, pair: AddDrop, posts: int, reason: str) -> None:
+        drop = f", drop {pair.drop_id}" if pair.drop_id is not None else ""
+        super().__init__(
+            f"league {league}: add {pair.add_id}{drop} sent (POSTs: {posts}) "
+            f"but not confirmed: {reason}"
+        )
+        self.league, self.pair, self.posts, self.reason = league, pair, posts, reason
+
+
 class _NotSent(Exception):
     """The add/drop POST never left the machine (refused before it, or by the guard)."""
 
@@ -795,9 +808,11 @@ class BrowserSession:
         not the drop. A save Yahoo did not keep is sent once more at most.
 
         ``alert(key, title, body)`` gets a ``roster:`` alert for every outcome after a
-        POST: saved, not kept twice, or unconfirmed (the re-read failed; its error is
-        raised after the alert). A refusal before any POST alerts nothing: the reason
-        is in the result. Pacing and the page budget hold for every load.
+        POST: saved, not kept twice, or unconfirmed: any error once a POST has left
+        (the retry's reads, a login or budget stop, the re-read) raises
+        ``AddDropUnconfirmed`` after the alert. A refusal before any POST alerts
+        nothing: the reason is in the result, and an error then is raised as it is.
+        Pacing and the page budget hold for every load.
         """
         pair, self._registered = self._registered, None
         if pair is None or pair.league != league:
@@ -808,51 +823,57 @@ class BrowserSession:
         posts = 0
         what = f"add {pair.add_id}"
         problem = "not sent"
+        left = self._posts_out  # POSTs the route hook let out before this save
 
         def done(saved: bool, why: str | None) -> AddDropResult:
             return AddDropResult(saved, posts, why, tuple(pages))
 
-        while posts < MAX_ADD_DROP_POSTS:
-            page = self.fetch_add_page(league, pair.add_id)
-            pages.append(("add_page", page))
-            try:
-                form = parse_add_form(page.html)
-            except ParseError as exc:
-                problem = f"could not read the add page: {exc}"
-                break
-            refused = add_form_problem(form, league, team, pair)
-            if refused is not None:
-                problem = refused
-                break
-            what = _describe(form, pair)
-            try:
-                response = self._post_add_drop(form, pair)
-            except _NotSent as exc:
-                problem = str(exc)
-                break
-            except FetchFailed as exc:  # it left: only the re-read can tell
-                response, problem = None, f"the add/drop POST failed: {exc}"
-            posts += 1
-            if response is not None:
-                pages.append(("response", response))
-            try:
+        try:
+            while posts < MAX_ADD_DROP_POSTS:
+                page = self.fetch_add_page(league, pair.add_id)
+                pages.append(("add_page", page))
+                try:
+                    form = parse_add_form(page.html)
+                except ParseError as exc:
+                    problem = f"could not read the add page: {exc}"
+                    break
+                refused = add_form_problem(form, league, team, pair)
+                if refused is not None:
+                    problem = refused
+                    break
+                what = _describe(form, pair)
+                try:
+                    response = self._post_add_drop(form, pair)
+                except _NotSent as exc:
+                    problem = str(exc)
+                    break
+                except FetchFailed as exc:  # it left: only the re-read can tell
+                    response, problem = None, f"the add/drop POST failed: {exc}"
+                posts += 1
+                if response is not None:
+                    pages.append(("response", response))
                 after = self.fetch(urls.team(league, team, verify_date))
                 pages.append(("team", after))
                 ids = roster_ids(after.html)
-            except Exception as exc:
-                alert(
-                    f"roster:{league}",
-                    "Add/drop not confirmed",
-                    f"League {league}: {what} was sent, but the team page could not be "
-                    f"read back ({exc}). Check the roster on Yahoo.",
-                )
-                raise
-            if pair.add_id in ids and (pair.drop_id is None or pair.drop_id not in ids):
-                alert(
-                    f"roster:{league}:{pair.add_id}", "Roster changed", f"League {league}: {what}."
-                )
-                return done(True, None)
-            problem = f"Yahoo did not keep the add/drop ({what}) after {posts} tries"
+                if pair.add_id in ids and (pair.drop_id is None or pair.drop_id not in ids):
+                    alert(
+                        f"roster:{league}:{pair.add_id}",
+                        "Roster changed",
+                        f"League {league}: {what}.",
+                    )
+                    return done(True, None)
+                problem = f"Yahoo did not keep the add/drop ({what}) after {posts} tries"
+        except Exception as exc:
+            sent = self._posts_out - left
+            if not sent:
+                raise  # nothing left the machine: an ordinary failure
+            alert(
+                f"roster:{league}",
+                "Add/drop not confirmed",
+                f"League {league}: {what} was sent, but the save could not be checked "
+                f"({exc}). Check the roster on Yahoo.",
+            )
+            raise AddDropUnconfirmed(league, pair, sent, str(exc)) from exc
         if posts:
             alert(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
         return done(False, problem)
