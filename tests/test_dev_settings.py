@@ -20,7 +20,9 @@ def test_shared_settings_still_guard_the_product_promise():
         "Bash(uv run lineups run-once:*)",
         "Bash(uv run lineups mode:*)",
         "Bash(uv run lineups install:*)",
+        "Bash(uv run lineups uninstall:*)",
         "Edit(src/lineups_agent/browser/guard_rules.toml)",
     ):
         assert rule in permissions["ask"]
-    assert "Bash(uv run lineups login:*)" in permissions["deny"]
+    for rule in ("Bash(uv run lineups login:*)", "Bash(lineups login:*)"):
+        assert rule in permissions["deny"]
