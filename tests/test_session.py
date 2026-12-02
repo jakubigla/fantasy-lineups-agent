@@ -32,6 +32,7 @@ from lineups_agent.browser.session import (
     ADD_FORM,
     SET_DROP_JS,
     SUBMIT_JS,
+    UNSAFE_REDIRECT,
     AddDropUnconfirmed,
     BrowserBusy,
     BrowserSession,
@@ -1139,6 +1140,26 @@ def test_an_unsafe_redirect_on_the_add_drop_post_stops_and_is_named(unsafe_on):
     guard_body = alerts[0][2]
     assert "redirect" in guard_body and "not sent again" in guard_body
     assert "unsafe redirect" in alerts[1][2]
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        ("POST", "https://basketball.fantasysports.yahoo.com/nba/2902/5/addplayer"),
+        ("GET", "https://basketball.fantasysports.yahoo.com/nba/2902/5/dropplayer?dpid=1"),
+    ],
+    ids=["re-posted", "denied-target"],
+)
+def test_a_redirect_hop_the_guard_would_refuse_is_the_unsafe_redirect(method, url):
+    """The reason submit_add_drop stops on: a hop after the routed request that is not
+    a read, or a read the guard denies."""
+    first = SimpleNamespace(url=TEAM_URL, method="POST", redirected_from=None)
+    response = SimpleNamespace(
+        request=SimpleNamespace(url=url, method=method, redirected_from=first)
+    )
+    with pytest.raises(FetchFailed) as info:
+        add_session()._check_redirects(response)
+    assert info.value.status_or_reason == UNSAFE_REDIRECT
 
 
 def test_an_unsafe_redirect_on_a_kept_add_drop_is_saved_and_still_named():
