@@ -141,6 +141,14 @@ def test_a_second_poll_with_nothing_new_returns_nothing(store, token_file):
     assert store.count(USERS, DEC) == 5  # the id came from the state DB
 
 
+@pytest.mark.parametrize("newest", ["12x", 2128143406496976957, ""])
+def test_a_newest_id_that_is_not_an_id_is_not_kept(store, token_file, newest):
+    known(store, UnderdogNBA=UNDERDOG)
+    body = json.dumps({"meta": {"result_count": 0, "newest_id": newest}}).encode()
+    x_api(store, token_file, Transport(body), timeline_accounts=("UnderdogNBA",)).latest(SINCE)
+    assert store.value(f"x:since:user:{UNDERDOG}") is None
+
+
 def test_posts_before_since_are_dropped(store, token_file):
     known(store, UnderdogNBA=UNDERDOG)
     late = datetime(2026, 12, 2, 7, 5, tzinfo=UTC)
@@ -252,12 +260,14 @@ def test_an_account_x_does_not_know_is_skipped_and_logged(store, token_file, cap
 def test_a_bad_user_lookup_reads_only_the_cached_accounts(store, token_file, caplog):
     known(store, UnderdogNBA=UNDERDOG)
     for bad in (b'{"data": {"id": "1"}}', b"[]"):
+        caplog.clear()
         t = Transport(bad, EMPTY)
         with caplog.at_level(logging.WARNING):
             source = x_api(store, token_file, t, timeline_accounts=("UnderdogNBA", "DanBesbris"))
             assert source.latest(SINCE) == ()
         assert [path for path, _ in t.calls()][1] == f"/2/users/{UNDERDOG}/tweets"
-    assert "could not look up accounts" in caplog.text
+        assert len(caplog.records) == 1 and "could not look up accounts" in caplog.text
+    assert store.count(USERS, DEC) == 0
 
 
 def test_user_rows_that_are_not_requested_or_well_formed_are_not_kept(store, token_file):
@@ -398,6 +408,7 @@ def test_a_402_on_the_user_lookup_stops_the_poll(store, token_file, caplog):
         b"[]",
         b'{"data": []}',
         b'{"data": {"id": "1"}, "meta": {}}',
+        b'{"meta": "none"}',
     ],
 )
 def test_one_failing_account_does_not_stop_the_others(store, token_file, failure, caplog):
