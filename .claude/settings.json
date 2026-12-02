@@ -19,10 +19,6 @@
       "Bash(gh release view:*)"
     ],
     "ask": [
-      "Bash(git push:*)",
-      "Bash(git tag:*)",
-      "Bash(gh pr merge:*)",
-      "Bash(gh release create:*)",
       "Bash(uv run lineups run-once:*)",
       "Bash(uv run lineups mode:*)",
       "Bash(uv run lineups install:*)",
