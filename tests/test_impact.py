@@ -535,5 +535,5 @@ def test_an_out_player_who_did_not_dress_injured_missed_that_game():
     ],
 )
 def test_unavailable(status, played, reason, out):
-    row = replace(line(STAR, status=status, reason=reason), played=played)
+    row = replace(line(STAR, status=status), played=played, not_playing_reason=reason)
     assert unavailable(row) is out

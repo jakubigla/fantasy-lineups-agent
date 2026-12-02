@@ -108,6 +108,7 @@ def test_failures_in_a_row_end_the_run_and_the_next_one_carries_on(store):
     broken = [b.game.game_id for b in ORL[5:8]]
     result, _ = run(Nba(*(f"boxscore_{g}.json" for g in broken)), store)
     assert (result.fetched, result.remaining, result.failed) == (5, 14, tuple(broken))
+    assert result.error == f"could not read the final box score of {broken[-1]}"
     assert store.game_ids() == {b.game.game_id for b in ORL[:5]}
 
     nba = Nba()
@@ -115,6 +116,12 @@ def test_failures_in_a_row_end_the_run_and_the_next_one_carries_on(store):
     assert result == BackfillResult(fetched=14, remaining=0, error=None)
     assert nba.boxscores() == [b.game.game_id for b in ORL[5:]]
     assert len(waits) == 14
+
+
+def test_failures_apart_do_not_end_the_run(store):
+    broken = [b.game.game_id for b in (ORL[5], ORL[7], ORL[9])]
+    result, _ = run(Nba(*(f"boxscore_{g}.json" for g in broken)), store)
+    assert (result.fetched, result.remaining, result.failed) == (16, 3, tuple(broken))
 
 
 def test_a_final_that_never_reads_is_given_up_after_three_runs(store, caplog):
