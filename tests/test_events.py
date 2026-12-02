@@ -375,3 +375,30 @@ def test_a_starter_back_from_any_absence_is_returning_not_a_lineup_change():
 def test_a_bench_player_back_from_a_non_injury_absence_is_not_returning():
     # Pete Nance was inactive with no reason on 25 Nov and played off the bench on 27 Nov.
     assert not of(detect([NOV27], [NOV25]), "returning")
+
+
+@pytest.mark.parametrize(
+    ("text", "players"),
+    [
+        ("Spurs: DeAndre Jordan, McLaughlin out", ("DeAndre Jordan",)),
+        ("Magic starters: Suggs, Cole Anthony. Black jerseys tonight", ("Cole Anthony",)),
+        ("Out: Herro; Tyler (knee) and Kuzma", ()),
+        ("Jaren Jackson Jr. will start. Herro sits", ("Jaren Jackson Jr.",)),
+        ("P.J. Washington (ankle) is out", ("P.J. Washington",)),
+        ("Shai Gilgeous-Alexander/Jalen Williams both play", ("Shai Gilgeous-Alexander",)),
+        ("Anthony\nBlack starts", ()),
+    ],
+)
+def test_a_name_never_spans_a_separator(text, players):
+    names = [
+        "Jordan McLaughlin",
+        "DeAndre Jordan",
+        "Anthony Black",
+        "Cole Anthony",
+        "Tyler Herro",
+        "Jaren Jackson Jr.",
+        "P.J. Washington",
+        "Shai Gilgeous-Alexander",
+    ]
+    linked = link_posts([post(text)], names)
+    assert (linked[0].players if linked else ()) == players

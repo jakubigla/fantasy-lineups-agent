@@ -290,18 +290,30 @@ def _backups(
 
 
 _POSSESSIVE = re.compile(r"['’]s\b")
+# A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
+_NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
+# A name never spans one of these; apostrophes and hyphens stay inside names.
+_SEPARATORS = re.compile(r"[.,;:!?()\[\]{}|/\\\"“”•–—\n]+")
+
+
+def _segments(text: str) -> list[str]:
+    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", text))
+    return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
 
 
 def link_posts(posts: Iterable[SocialPost], players: Iterable[str]) -> tuple[LinkedPost, ...]:
-    """Posts that name at least one of ``players`` in full, each with the names it holds."""
+    """Posts that name at least one of ``players`` in full, each with the names it holds.
+    A name matches within one phrase: never across a comma, full stop or other separator."""
     names: dict[str, str] = {}
     for name in players:
         names.setdefault(normalize_name(name), name)
     names.pop("", None)
     linked = []
     for post in posts:
-        text = f" {normalize_name(_POSSESSIVE.sub('', post.text))} "
-        found = tuple(name for key, name in names.items() if f" {key} " in text)
+        parts = _segments(post.text)
+        found = tuple(
+            name for key, name in names.items() if any(f" {key} " in part for part in parts)
+        )
         if found:
             linked.append(LinkedPost(post=post, players=found))
     return tuple(linked)
