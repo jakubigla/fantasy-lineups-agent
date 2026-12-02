@@ -192,6 +192,31 @@ def test_an_unconfirmed_save_is_raised_even_when_it_cannot_be_recorded(
     assert (tmp_path / "out" / "01_team.html").exists()  # the pages are kept all the same
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        AddDropResult(True, 1, None, ()),
+        AddDropResult(False, 2, "not kept", ()),
+        AddDropResult(False, 0, "Yahoo won't let Damian Lillard (5012) be dropped now", ()),
+    ],
+    ids=["saved", "not-kept", "refused-on-add-page"],
+)
+def test_a_failing_keep_never_hides_the_save(store, tmp_path, result):
+    """From the verifier's repro (PR #36 pass 2): --out naming a file, a full disk."""
+    (tmp_path / "out").write_text("a file where the pages should go")
+    done = run(FakeSession(result), store, tmp_path)
+    assert done.result == result and done.saved_pages == ()
+    assert "File exists" in done.keep_problem
+    assert store.count(adds_counter(LEAGUE), FDATE) == (1 if result.posts else 0)
+
+
+def test_a_failing_keep_never_hides_why_a_pair_was_refused(store, tmp_path):
+    (tmp_path / "out").write_text("a file where the pages should go")
+    done = run(FakeSession(), store, tmp_path, droppable=())
+    assert done.problems and done.result is None and done.saved_pages == ()
+    assert done.keep_problem
+
+
 def test_an_unconfirmed_save_is_recorded_even_when_its_pages_cannot_be_kept(
     store, tmp_path, monkeypatch
 ):
@@ -345,6 +370,13 @@ def test_adds_once_reports_refusals_and_failures(wired, capsys):
     result[0] = adds_once.AddsOnce(["drop 1 is locked"], saved_pages=(Path("01_team.html"),))
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
     assert "pages kept in" in capsys.readouterr().out
+    result[0] = adds_once.AddsOnce(
+        [], AddDropResult(True, 1, None, ()), keep_problem="[Errno 17] File exists: 'out'"
+    )
+    assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 0
+    out = capsys.readouterr().out
+    assert "saved" in out and "POSTs sent: 1" in out
+    assert "pages not kept: [Errno 17] File exists: 'out'" in out and "pages kept in" not in out
     result[0] = adds_once.AddsOnce([], AddDropResult(False, 2, "not kept", ()))
     assert cli.main(["adds-once", LEAGUE, ADD, DROP, "--live-ok"]) == 1
     out = capsys.readouterr().out

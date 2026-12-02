@@ -53,11 +53,14 @@ class Session(Protocol):
 
 @dataclass(frozen=True)
 class AddsOnce:
-    """What ``run_adds_once`` did: ``problems`` (nothing sent) or the save's result."""
+    """What ``run_adds_once`` did: ``problems`` (nothing sent) or the save's result.
+    ``keep_problem`` says why the pages were not kept (``saved_pages`` is then empty):
+    a failing keep never hides the outcome."""
 
     problems: list[str]
     result: AddDropResult | None = None
     saved_pages: tuple[Path, ...] = ()
+    keep_problem: str | None = None
 
     @property
     def saved(self) -> bool:
@@ -133,7 +136,7 @@ def run_adds_once(
     if listed is None:
         problems.append(f"choose a free agent shown on {urls.free_agents(league_id)}")
     if problems:
-        return AddsOnce(problems, saved_pages=_keep(read, out_dir))
+        return AddsOnce(problems, None, *_keep_or_say(read, out_dir))
     session.expect_add_drop(league_id, add_id, drop_id)
 
     def record(saved: bool | None, posts: int, problem: str | None) -> None:
@@ -172,7 +175,18 @@ def run_adds_once(
             log.exception("could not record an unconfirmed add/drop")
         raise
     record(result.saved, result.posts, result.problem)
-    return AddsOnce([], result, _keep(read + result.pages, out_dir))
+    return AddsOnce([], result, *_keep_or_say(read + result.pages, out_dir))
+
+
+def _keep_or_say(
+    pages: tuple[tuple[str, PageResult], ...], out_dir: Path
+) -> tuple[tuple[Path, ...], str | None]:
+    """``_keep``, or no pages and why: the outcome and the POST count must still print."""
+    try:
+        return _keep(pages, out_dir), None
+    except Exception as exc:  # noqa: BLE001 - e.g. --out naming a file, a full disk
+        log.exception("could not keep the adds-once pages in %s", out_dir)
+        return (), str(exc)
 
 
 def _keep(pages: tuple[tuple[str, PageResult], ...], out_dir: Path) -> tuple[Path, ...]:

@@ -321,6 +321,8 @@ def _adds_once(args: argparse.Namespace) -> int:
         print(f"POSTs sent: {r.posts}")
     if done.saved_pages:
         print(f"pages kept in {out} {ADDS_ONCE_SANITIZE}")
+    if done.keep_problem is not None:
+        print(f"pages not kept: {done.keep_problem}")
     return 0 if done.saved else 1
 
 
