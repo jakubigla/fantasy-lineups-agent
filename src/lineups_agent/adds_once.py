@@ -160,10 +160,15 @@ def run_adds_once(
     try:
         result = session.submit_add_drop(league_id, league.team_id, on, alert=alert)
     except AddDropUnconfirmed as exc:
+        # The case the record matters most: neither step may stop the other, and the
+        # owner must still hear "unconfirmed".
+        try:
+            _keep(read + exc.pages, out_dir)
+        except Exception:  # noqa: BLE001
+            log.exception("could not keep the pages of an unconfirmed add/drop")
         try:
             record(None, exc.posts, str(exc))
-            _keep(read + exc.pages, out_dir)  # the case the record matters most
-        except Exception:  # noqa: BLE001 - the owner must still hear "unconfirmed"
+        except Exception:  # noqa: BLE001
             log.exception("could not record an unconfirmed add/drop")
         raise
     record(result.saved, result.posts, result.problem)

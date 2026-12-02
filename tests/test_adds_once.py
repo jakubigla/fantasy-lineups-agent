@@ -189,6 +189,21 @@ def test_an_unconfirmed_save_is_raised_even_when_it_cannot_be_recorded(
     monkeypatch.setattr(store, "bump", broken)
     with pytest.raises(AddDropUnconfirmed):
         run(FakeSession(unconfirmed), store, tmp_path)
+    assert (tmp_path / "out" / "01_team.html").exists()  # the pages are kept all the same
+
+
+def test_an_unconfirmed_save_is_recorded_even_when_its_pages_cannot_be_kept(
+    store, tmp_path, monkeypatch
+):
+    unconfirmed = AddDropUnconfirmed(LEAGUE, AddDrop(LEAGUE, ADD, DROP), 1, "budget spent")
+
+    def broken(pages, out_dir):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(adds_once, "_keep", broken)
+    with pytest.raises(AddDropUnconfirmed):
+        run(FakeSession(unconfirmed), store, tmp_path)
+    assert store.count(adds_counter(LEAGUE), FDATE) == 1
 
 
 @pytest.mark.parametrize(
@@ -356,3 +371,4 @@ def test_adds_once_failures_are_one_line(wired, monkeypatch, capsys, error, said
     out = capsys.readouterr().out
     assert said in out
     assert ("pages kept in" in out) == (said == "UNCONFIRMED")
+    assert ("scripts/sanitize_fixture.py" in out) == (said == "UNCONFIRMED")

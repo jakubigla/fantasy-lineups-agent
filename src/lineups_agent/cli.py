@@ -248,6 +248,7 @@ ADDS_ONCE_REFUSED = (
     "adds-once adds and drops a player on Yahoo. Run it only with the owner present, "
     "and pass --live-ok to confirm."
 )
+ADDS_ONCE_SANITIZE = "(sanitize with scripts/sanitize_fixture.py before a fixture)"
 
 
 def _adds_once(args: argparse.Namespace) -> int:
@@ -297,7 +298,7 @@ def _adds_once(args: argparse.Namespace) -> int:
     except AddDropUnconfirmed as exc:
         print(f"UNCONFIRMED: {exc}. Check the roster on Yahoo now.")
         if out.is_dir():
-            print(f"pages kept in {out}")
+            print(f"pages kept in {out} {ADDS_ONCE_SANITIZE}")
         return 1
     except NeedsLogin:
         print(f"roto: {_PASS_PROBLEMS['needs_login'].format(a='roto')}")
@@ -319,7 +320,7 @@ def _adds_once(args: argparse.Namespace) -> int:
         print("saved" if r.saved else f"not saved: {r.problem}")
         print(f"POSTs sent: {r.posts}")
     if done.saved_pages:
-        print(f"pages kept in {out} (sanitize with scripts/sanitize_fixture.py before a fixture)")
+        print(f"pages kept in {out} {ADDS_ONCE_SANITIZE}")
     return 0 if done.saved else 1
 
 
