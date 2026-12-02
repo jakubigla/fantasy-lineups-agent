@@ -1447,3 +1447,26 @@ def test_no_yahoo_tips_tonight_and_no_slate_means_no_watch(make):
     ref.append(h)
     h.run(dt(2026, 11, 26, 8, 0))
     assert [n for n, _ in w.runs] == [dt(2026, 11, 25, 20, 4)]
+
+
+def test_a_request_the_guard_blocks_in_a_watch_pass_alerts_at_the_end_of_that_pass(make):
+    class Blocked(Watcher):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+            with yahoo() as (session, leagues):
+                h = self.h_ref[0]
+                h.daemon.blocks.recorder("roto")(
+                    "POST", "https://basketball.fantasysports.yahoo.com/nba/83009/x", "denied", True
+                )
+                assert h.alerted == []  # nothing from inside the session
+            return WatchResult("ok", None)
+
+    ref: list = []
+    w = Blocked(ref)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.daemon._watch(backfill=False)
+    assert h.alerted == [
+        ("Request blocked", "POST https://basketball.fantasysports.yahoo.com/nba/83009/x: denied")
+    ]
+    (block,) = h.events("guard_block")
+    assert block["payload"]["account"] == "roto"
