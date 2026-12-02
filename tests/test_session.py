@@ -1101,6 +1101,42 @@ def test_add_drop_unconfirmed_on_any_error_once_a_post_left(kwargs):
     assert "Check the roster" in body and "Damian Lillard" in body
 
 
+@pytest.mark.parametrize("unsafe_on", [1, 2], ids=["first-post", "retry-post"])
+def test_an_unsafe_redirect_on_the_add_drop_post_stops_and_is_named(unsafe_on):
+    """From the verifier's repro (PR #36 pass 1): a POST whose response chain held a hop
+    the guard never saw ("unsafe redirect") is never sent again, its reason stays the
+    result's problem, and a guard: alert names it beside the roster: outcome."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML])
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        if len(yahoo.posts) == unsafe_on:
+            raise FetchFailed("roto", "unsafe redirect")
+        return status, page
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, unsafe_on, unsafe_on)
+    assert "unsafe redirect" in result.problem
+    keys = [k for k, _, _ in alerts]
+    assert keys == ["guard:roto", "roster:2902"]
+    guard_body = alerts[0][2]
+    assert "redirect" in guard_body and "not sent again" in guard_body
+    assert "unsafe redirect" in alerts[1][2]
+
+
+def test_an_unsafe_redirect_on_a_kept_add_drop_is_saved_and_still_named():
+    session = add_session()
+    FakeYahoo(session, team_pages=[KEPT_HTML], load_error=FetchFailed("roto", "unsafe redirect"))
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts) == (True, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", f"roster:2902:{ADD}"]
+
+
 def test_a_failing_alert_sink_never_hides_the_outcome():
     def broken(key, title, body):
         raise RuntimeError("store locked")

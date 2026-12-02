@@ -73,6 +73,8 @@ CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 CHROME_ENV = "LINEUPS_AGENT_CHROME"
 RETRY_DELAY_S = 30.0
 RETRY_STATUSES = frozenset({403, 429})
+# A redirect hop after a load that the guard never saw, found only afterwards.
+UNSAFE_REDIRECT = "unsafe redirect"
 CAPTCHA_MARKERS = ("captcha", "verify you are human")
 LOGIN_REASON = "redirected to login"
 CAPTCHA_REASON = "captcha"
@@ -647,11 +649,11 @@ class BrowserSession:
         # The original request went through the route hook; later hops did not.
         for hop in hops[1:]:
             if hop.method.upper() not in READ_METHODS:
-                raise FetchFailed(self._account, "unsafe redirect")
+                raise FetchFailed(self._account, UNSAFE_REDIRECT)
             as_get = RequestInfo("GET", hop.url, "document", True)
             # No account: a redirect never lands on the add/drop page.
             if not decide(as_get, self._rules, self._own_teams).allowed:
-                raise FetchFailed(self._account, "unsafe redirect")
+                raise FetchFailed(self._account, UNSAFE_REDIRECT)
 
     def _load(self, url: str, navigate: Callable[[], Any]) -> tuple[int, PageResult]:
         """One paced page load: navigate, then run every safety check."""
@@ -805,7 +807,9 @@ class BrowserSession:
         form would send exactly the recorded fields, and posts it with the guard
         armed for that one POST. Then the team page for ``verify_date`` (the day the
         add takes effect) is read again: the save holds only if it shows the add and
-        not the drop. A save Yahoo did not keep is sent once more at most.
+        not the drop. A save Yahoo did not keep is sent once more at most, unless
+        its POST was redirected past the guard (``UNSAFE_REDIRECT``): that one raises
+        a ``guard:`` alert, keeps the redirect as the problem, and is never resent.
 
         ``alert(key, title, body)`` gets a ``roster:`` alert for every outcome after a
         POST: saved, not kept twice, or unconfirmed: any error once a POST has left
@@ -824,6 +828,7 @@ class BrowserSession:
         what = f"add {pair.add_id}"
         problem = "not sent"
         left = self._posts_out  # POSTs the route hook let out before this save
+        redirected = False
 
         def done(saved: bool, why: str | None) -> AddDropResult:
             return AddDropResult(saved, posts, why, tuple(pages))
@@ -856,6 +861,15 @@ class BrowserSession:
                     break
                 except FetchFailed as exc:  # it left: only the re-read can tell
                     response, problem = None, f"the add/drop POST failed: {exc}"
+                    if exc.status_or_reason == UNSAFE_REDIRECT:
+                        # A hop the guard never saw: say so now, and never send again.
+                        redirected = True
+                        tell(
+                            f"guard:{self._account}",
+                            "Add/drop POST redirected",
+                            f"League {league}: Yahoo answered the add/drop POST ({what}) "
+                            "with a redirect the guard could not check; not sent again.",
+                        )
                 posts += 1
                 if response is not None:
                     pages.append(("response", response))
@@ -869,6 +883,8 @@ class BrowserSession:
                         f"League {league}: {what}.",
                     )
                     return done(True, None)
+                if redirected:
+                    break  # the redirect is the reason: no retry
                 problem = f"Yahoo did not keep the add/drop ({what}) after {posts} tries"
         except Exception as exc:
             sent = self._posts_out - left
