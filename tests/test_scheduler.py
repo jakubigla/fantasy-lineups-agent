@@ -20,7 +20,13 @@ from lineups_agent.browser.session import (
     PageBudgetExceeded,
 )
 from lineups_agent.config import AddsConfig, Config, load_config
-from lineups_agent.daemon import Daemon, GuardBlocks, RequestLog, make_session_factory
+from lineups_agent.daemon import (
+    Daemon,
+    GuardBlocks,
+    RequestLog,
+    _Retry,
+    make_session_factory,
+)
 from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.models import KeptChoices, LeagueInfo, Move, RosterRow, TeamPage
@@ -1510,6 +1516,7 @@ def test_the_request_log_keeps_what_an_open_accounts_session_sent_or_blocked():
         requests.blocked("roto")("POST", "https://c.example", "not a lineup save", True)
         requests.sent("h2h")("GET", "https://d.example")
     requests.sent("roto")("GET", "https://e.example")
+    assert requests._open == {}  # nothing held once no log is open
     assert sent == [
         ("GET", "https://b.example", "sent"),
         ("POST", "https://c.example", "blocked: not a lineup save"),
@@ -1535,3 +1542,17 @@ def test_every_session_reports_to_the_guard_record_and_the_request_log(tmp_path,
     plain = make_session_factory(lambda: CFG.limits, store, lambda: blocks)("h2h")
     plain._on_request("GET", "https://c.example")  # its own log, never open: nothing kept
     store.close()
+
+
+def test_a_watch_pass_waits_for_a_check_due_within_the_add_calls_timeout_and_slack(make):
+    h = make(dt(2026, 11, 26, 0, 50), cfg=SHADOW_CFG)
+    now = dt(2026, 11, 26, 0, 50)
+    check = Event(now, "pregame", "roto", frozenset({"83009"}), FD, TIP_ROTO)
+    for minutes, waits in [(4, True), (5, True), (6, False)]:  # 180 s timeout + 2 min slack
+        h.daemon._events = [replace(check, at=now + timedelta(minutes=minutes))]
+        assert h.daemon._must_yield() is waits, minutes
+    h.daemon._events = []
+    assert h.daemon._must_yield() is False
+    retry = _Retry(check, 1, now + timedelta(minutes=4))  # a BrowserBusy retry counts too
+    h.daemon._retries = [retry]
+    assert h.daemon._must_yield() is True

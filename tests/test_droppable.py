@@ -211,3 +211,12 @@ def test_a_new_roster_alone_is_written(tmp_path):
     store.retire("1001", ["Danny Wolf"])
     store.retire("1001", ["Danny Wolf", "New Guy"])
     assert store.add("1001", "New Guy", NOV_30).seen is True
+
+
+def test_replacing_an_entry_seen_before_rosters_were_kept_keeps_it_seen(tmp_path):
+    path = tmp_path / "d.json"
+    entry = {"id": 1, "league": "1001", "player": "Danny Wolf", "added_by": "owner"}
+    path.write_text(
+        json.dumps({"droppable": [{**entry, "until": None, "seen": True}], "next_id": 2})
+    )
+    assert DroppableStore(path).add("1001", "Danny Wolf", NOV_30, until=DEC_1).seen is True
