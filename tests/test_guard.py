@@ -407,7 +407,8 @@ def test_add_page_denied_for_any_url_but_the_armed_one(armed):
 
 def test_add_page_denied_in_a_subframe_or_as_a_script_request():
     assert not add_page(get(ADD_PAGE), top_frame=False).allowed  # an iframe
-    for resource, nav in (("xhr", False), ("fetch", False), ("xhr", True), ("script", True)):
+    cases = (("xhr", False), ("fetch", False), ("xhr", True), ("script", True), ("document", False))
+    for resource, nav in cases:
         assert not add_page(RequestInfo("GET", ADD_PAGE, resource, nav)).allowed
 
 
