@@ -24,6 +24,7 @@ breakout.
 """
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -337,16 +338,26 @@ def _backups(
     return [name for *_, name in sorted(ranked)[: t.max_beneficiaries]]
 
 
-_POSSESSIVE = re.compile(r"['’]s\b")
+# Every apostrophe and hyphen a post may type becomes the plain one (fold has already
+# turned the non-breaking hyphen U+2011 into U+2010).
+_PLAIN_MARKS = str.maketrans(dict.fromkeys("’‘`′ʼ", "'") | {"\u2010": "-"})
+_POSSESSIVE = re.compile(r"'s\b")
 # A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
 _NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
 # A name holds only letters, digits, spaces, tabs, apostrophes and a hyphen between two
 # letters: anything else, a line break included, separates names.
-_SEPARATORS = re.compile(r"(?:[^\w \t'’-]|_|(?<![^\W\d_])-|-(?![^\W\d_]))+")
+_SEPARATORS = re.compile(r"(?:[^\w \t'-]|_|(?<![^\W\d_])-|-(?![^\W\d_]))+")
+
+
+def _plain(text: str) -> str:
+    """``text`` folded, without invisible format characters (zero-width space, soft hyphen),
+    with plain apostrophes and hyphens."""
+    visible = "".join(c for c in fold(text) if unicodedata.category(c) != "Cf")
+    return visible.translate(_PLAIN_MARKS)
 
 
 def _segments(text: str) -> list[str]:
-    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", fold(text)))
+    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", _plain(text)))
     return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
 
 

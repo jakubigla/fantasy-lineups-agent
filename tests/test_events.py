@@ -469,6 +469,25 @@ def test_hyphens_apostrophes_initials_suffixes_and_accents_stay_inside_a_name(te
     assert lp.players == (player,)
 
 
+@pytest.mark.parametrize(
+    ("text", "player"),
+    [
+        ("Le\u200bBron James out", "LeBron James"),
+        ("Le\u00adBron James out", "LeBron James"),
+        ("Karl-Anthony\u200b Towns out", "Karl-Anthony Towns"),
+        ("De\u2018Aaron Fox out", "De'Aaron Fox"),
+        ("De`Aaron Fox out", "De'Aaron Fox"),
+        ("De\u2032Aaron Fox out", "De'Aaron Fox"),
+        ("De\u02bcAaron Fox out", "De'Aaron Fox"),
+        ("Karl\u2010Anthony Towns out", "Karl-Anthony Towns"),
+        ("Karl\u2011Anthony Towns out", "Karl-Anthony Towns"),
+    ],
+)
+def test_invisible_characters_and_other_apostrophes_and_hyphens_stay_inside_a_name(text, player):
+    [lp] = link_posts([post(text)], [player])
+    assert lp.players == (player,)
+
+
 def test_positions_must_be_given():
     with pytest.raises(TypeError):
         events.detect([NOV28])  # type: ignore[call-arg]
