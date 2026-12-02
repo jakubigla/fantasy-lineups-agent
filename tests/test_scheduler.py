@@ -1419,8 +1419,10 @@ def test_a_backfill_a_check_stopped_goes_on_with_the_next_pass_until_done(make):
     class StoppedOnce(Watcher):
         def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
             out = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
-            left = backfill and sum(b for _, b in self.runs) < 3  # done on the third try
-            return replace(out, backfill_left=left)
+            if backfill and sum(b for _, b in self.runs) < 3:  # done on the third try
+                # As AddsWatcher: a backfill stopped for a check comes with a yielded pass.
+                return replace(out, result="yielded", backfill_left=True)
+            return out
 
     ref: list = []
     w = StoppedOnce(ref)
