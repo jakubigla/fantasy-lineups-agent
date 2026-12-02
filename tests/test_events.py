@@ -314,6 +314,20 @@ def test_a_bench_player_who_sits_is_not_a_starter_out():
     assert not of(detect([sat], [NOV25, NOV27, NOV28]), "starter_out", "Pete Nance")
 
 
+def test_a_bench_player_back_from_an_injury_with_no_description_is_returning():
+    hurt = with_player(
+        NOV28,
+        "Pete Nance",
+        status="INACTIVE",
+        played=False,
+        minutes=0.0,
+        not_playing_reason="INACTIVE_INJURY",
+        not_playing_description=None,
+    )
+    [nance] = of(detect([NOV30], [NOV25, NOV27, hurt]), "returning", "Pete Nance")
+    assert nance.reason == "back after missing the last game (INACTIVE_INJURY)"
+
+
 def test_an_injury_reason_without_a_description_still_counts_as_returning():
     plain = with_player(NOV28, "Kyle Kuzma", not_playing_description=None)
     assert of(detect([NOV30], [NOV25, NOV27, plain]), "returning", "Kyle Kuzma")
@@ -332,7 +346,10 @@ def test_left_early_is_measured_against_his_usual_minutes():
 def test_points_must_also_be_far_above_his_usual_points():
     # Herro usually scores 24: 30 is over 25 but not 12 above his line.
     herro = with_player(NOV30, "Tyler Herro", points=30)
-    assert not of(detect([herro], [NOV25, NOV27, NOV28]), "breakout", "Tyler Herro")
+    assert not of(detect([herro], [NOV25, NOV27, NOV28], thresholds=TWO), "breakout", "Tyler Herro")
+    # 37 points, 13 above his line, is.
+    herro = with_player(NOV30, "Tyler Herro", points=37)
+    assert of(detect([herro], [NOV25, NOV27, NOV28], thresholds=TWO), "breakout", "Tyler Herro")
 
 
 def test_a_player_never_names_himself_as_his_backup():
@@ -364,8 +381,10 @@ def test_a_teammate_held_out_with_a_reason_is_never_a_backup():
     held = with_player(
         NOV28, "Pete Nance", played=False, minutes=0.0, not_playing_reason="DND_INJURY"
     )
-    [turner] = of(detect([held]), "starter_out", "Myles Turner")
+    t = EventThresholds(max_beneficiaries=20)
+    [turner] = of(detect([held], thresholds=t), "starter_out", "Myles Turner")
     assert "Pete Nance" not in turner.beneficiaries
+    assert "Kam Jones" in turner.beneficiaries  # active, didn't play, no reason: a backup
 
 
 def test_a_starter_back_from_any_absence_is_returning_not_a_lineup_change():
@@ -426,3 +445,8 @@ def test_without_positions_a_center_ranks_after_the_guard_who_matches():
         "Tyler Herro",
     )
     assert "Kel'el Ware" not in herro.beneficiaries
+
+
+def test_a_starter_ruled_out_after_lineups_is_no_lineup_change():
+    scratched = with_player(NOV28, "Gary Trent Jr.", status="INACTIVE", played=False, minutes=0.0)
+    assert not of(detect([scratched], [NOV25, NOV27]), "lineup_change", "Gary Trent Jr.")

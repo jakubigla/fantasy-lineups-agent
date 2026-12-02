@@ -215,6 +215,7 @@ def test_a_4xx_is_not_retried():
         "http://cdn.nba.com/static/json/x.json",
         "https://cdn.nba.com:8443/x.json",
         "https://user@cdn.nba.com/x.json",
+        "https://:pw@cdn.nba.com/x.json",
         "https://api.scrapecreators.com/v1/reddit/subreddit",
         "file:///etc/passwd",
     ],

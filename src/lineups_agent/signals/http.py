@@ -55,8 +55,7 @@ def _check_url(url: str, host: str) -> None:
         parts.scheme != "https"
         or parts.hostname != host
         or parts.port is not None
-        or parts.username is not None
-        or parts.password is not None
+        or parts.username is not None  # "" for "https://:pw@host", so a password too
     ):
         raise SourceError(f"refused {parts.scheme}://{parts.hostname}: only https://{host}")
 
