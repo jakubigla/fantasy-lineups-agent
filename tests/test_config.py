@@ -110,3 +110,43 @@ def test_claude_paths_overridable(tmp_path):
     c = load_config(p).claude
     assert (c.executable, c.h2h_advisor_dir) == ("/bin/claude", "/h")
     assert Path(c.uv).name == "uv"
+
+
+def test_adds_section_defaults_to_off(tmp_path):
+    a = load_config(tmp_path / "none.toml").adds
+    assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("off", 2, None)
+    assert (a.x_accounts, a.subreddits, a.scrapecreators_key_file) == ([], [], None)
+    assert a.social_daily_calls == 50
+    p = tmp_path / "c.toml"
+    p.write_text('mode = "live"\n')
+    assert load_config(p).adds.mode == "off"  # the lineup mode does not carry over
+
+
+def test_adds_section_overrides(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '[adds]\nmode = "shadow"\nadds_per_league_day = 1\nadds_per_night = 3\n'
+        'x_accounts = ["someinsider"]\nsubreddits = ["fantasybball"]\n'
+        'scrapecreators_key_file = "/k/.env"\nsocial_daily_calls = 10\n'
+    )
+    a = load_config(p).adds
+    assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("shadow", 1, 3)
+    assert (a.x_accounts, a.subreddits) == (["someinsider"], ["fantasybball"])
+    assert (a.scrapecreators_key_file, a.social_daily_calls) == ("/k/.env", 10)
+    p.write_text('[adds]\nmode = "live"\n')
+    assert load_config(p).adds.mode == "live"
+
+
+def test_adds_section_rejects_unknown_keys(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[adds]\nadds_mode = "live"\n')
+    with pytest.raises(ValueError, match=r"unknown keys in \[adds\]"):
+        load_config(p)
+
+
+@pytest.mark.parametrize("bad", ['"on"', '"LIVE"', '""', "true"])
+def test_adds_section_rejects_bad_modes(tmp_path, bad):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[adds]\nmode = {bad}\n")
+    with pytest.raises(ValueError, match=r"\[adds\] mode"):
+        load_config(p)
