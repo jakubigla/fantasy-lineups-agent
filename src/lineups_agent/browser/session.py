@@ -14,7 +14,8 @@ The Playwright page and context stay private. Nothing may use their
 APIRequestContext (``page.request`` / ``context.request``: it sends requests with
 the logged-in cookies and bypasses every route), add its own routes (they would
 run before the guard), or navigate directly (that skips pacing, the page budget
-and the redirect checks). All traffic goes through ``fetch`` and ``submit_lineup``.
+and the redirect checks). All traffic goes through ``fetch``, ``fetch_add_page`` and
+``submit_lineup``.
 
 Logging in happens outside Playwright, in a plain Chrome on the same profile
 (``lineups login <account>``); this session only reuses the saved cookies.
@@ -59,6 +60,7 @@ from lineups_agent.browser.guard import (
 )
 from lineups_agent.config import Limits
 from lineups_agent.paths import Account
+from lineups_agent.yahoo import urls
 
 log = logging.getLogger(__name__)
 
@@ -343,6 +345,9 @@ class BrowserSession:
         self._saw_login_navigation = False
         # IL / IL+ ids of the page currently loaded: any POST carrying one is denied.
         self._il_players: dict[str, str] = {}
+        # The add/drop page URL fetch_add_page is loading: the guard lets out that
+        # one top-frame request, then it is cleared.
+        self._armed_add_page: str | None = None
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -426,9 +431,17 @@ class BrowserSession:
                 headers=request.headers,
             )
             verdict = decide(
-                info, self._rules, self._own_teams, self._il_players, account=self._account
+                info,
+                self._rules,
+                self._own_teams,
+                self._il_players,
+                account=self._account,
+                top_frame=top_frame,
+                armed_add_page=self._armed_add_page,
             )
             allowed, reason = verdict.allowed, verdict.reason
+            if allowed and url == self._armed_add_page:
+                self._armed_add_page = None  # one request per arming
             if not allowed:
                 alarming = is_alarming(info, self._rules, top_frame=top_frame)
             if not allowed and top_frame and is_login_url(url, self._rules):
@@ -569,6 +582,29 @@ class BrowserSession:
         if _retryable(status):
             self._sleep(RETRY_DELAY_S)
             status, result = self._load(url, navigate)
+        if status >= 400:
+            raise FetchFailed(self._account, status)
+        return result
+
+    def fetch_add_page(self, league: str, yahoo_id: str) -> PageResult:
+        """Load the add/drop confirmation page for ``yahoo_id`` in ``league``.
+
+        Arms exactly ``urls.add_player(league, yahoo_id)`` for this one load and
+        clears it afterwards, whatever happens: the guard allows that URL once, as
+        this page's top-frame navigation, and nothing else under ``addplayer``. No
+        retry. Which player may be loaded (a free agent, never a claim) is the
+        caller's check.
+        """
+        url = urls.add_player(league, yahoo_id)
+
+        def navigate() -> Any:
+            return self._page.goto(url, wait_until="domcontentloaded")
+
+        self._armed_add_page = url
+        try:
+            status, result = self._load(url, navigate)
+        finally:
+            self._armed_add_page = None
         if status >= 400:
             raise FetchFailed(self._account, status)
         return result

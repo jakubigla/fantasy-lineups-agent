@@ -371,38 +371,64 @@ def test_unbalanced_il_swaps_denied(body, il_players):
     assert not decide(post(SWAP, D + body), R, OWN, il_players=il_players).allowed
 
 
-# --- the add/drop confirmation page: one exact GET, own roto leagues only -------
+# --- the add/drop confirmation page: the one armed URL, own roto leagues only ---
 
 ADD_PAGE = BASE + "/nba/51006/addplayer?apid=6632"
 
 
-def test_add_page_get_allowed_for_an_own_roto_league():
-    v = decide(get(ADD_PAGE), R, OWN, account="roto")
+def add_page(req, armed=ADD_PAGE, account="roto", top_frame=True, own=OWN):
+    """The guard's verdict as fetch_add_page sees it: ``armed`` is the URL it loads."""
+    return decide(req, R, own, account=account, top_frame=top_frame, armed_add_page=armed)
+
+
+def test_armed_add_page_allowed_as_the_top_frame_load_of_an_own_roto_league():
+    v = add_page(get(ADD_PAGE))
     assert v.allowed, v.reason
 
 
-@pytest.mark.parametrize("account", ["h2h", None, "", "ROTO"])
-def test_add_page_get_denied_for_any_other_account(account):
-    assert not decide(get(ADD_PAGE), R, OWN, account=account).allowed
-
-
-def test_add_page_get_denied_without_an_account():
+def test_add_page_denied_when_nothing_is_armed():
+    assert not add_page(get(ADD_PAGE), armed=None).allowed
+    assert not decide(get(ADD_PAGE), R, OWN, account="roto", top_frame=True).allowed
     assert not decide(get(ADD_PAGE), R, OWN).allowed
 
 
-def test_add_page_get_denied_in_a_league_without_an_own_team():
+@pytest.mark.parametrize(
+    "armed",
+    [
+        BASE + "/nba/51006/addplayer?apid=6633",  # another player: a stray or W id
+        BASE + "/nba/51007/addplayer?apid=6632",
+        "https://basketball.fantasysports.yahoo.com./nba/51006/addplayer?apid=6632",
+        ADD_PAGE + "#",
+    ],
+)
+def test_add_page_denied_for_any_url_but_the_armed_one(armed):
+    assert not add_page(get(ADD_PAGE), armed=armed).allowed
+
+
+def test_add_page_denied_in_a_subframe_or_as_a_script_request():
+    assert not add_page(get(ADD_PAGE), top_frame=False).allowed  # an iframe
+    for resource, nav in (("xhr", False), ("fetch", False), ("xhr", True), ("script", True)):
+        assert not add_page(RequestInfo("GET", ADD_PAGE, resource, nav)).allowed
+
+
+@pytest.mark.parametrize("account", ["h2h", None, "", "ROTO"])
+def test_add_page_denied_for_any_other_account(account):
+    assert not add_page(get(ADD_PAGE), account=account).allowed
+
+
+def test_add_page_denied_in_a_league_without_an_own_team():
     other = BASE + "/nba/51007/addplayer?apid=6632"
-    assert not decide(get(other), R, OWN, account="roto").allowed
-    assert not decide(get(ADD_PAGE), R, frozenset(), account="roto").allowed
+    assert not add_page(get(other), armed=other).allowed
+    assert not add_page(get(ADD_PAGE), own=frozenset()).allowed
 
 
-def test_add_page_denied_as_post_head_or_a_script_request():
+def test_add_page_denied_as_post_or_head():
     form = post("/nba/51006/addplayer", "apid=6632&crumb=X")
     with_query = RequestInfo("POST", ADD_PAGE, "document", True, "crumb=X", FORM)
     head = RequestInfo("HEAD", ADD_PAGE, "document", True)
-    xhr = RequestInfo("GET", ADD_PAGE, "xhr", False)
-    for req in (form, with_query, head, xhr):
-        assert not decide(req, R, OWN, account="roto").allowed
+    assert not add_page(form, armed=form.url).allowed
+    for req in (with_query, head):
+        assert not add_page(req).allowed
 
 
 @pytest.mark.parametrize(
@@ -437,8 +463,8 @@ def test_add_page_denied_as_post_head_or_a_script_request():
         "https://basketball.fantasysports.yahoo.com:8443/nba/51006/addplayer?apid=6632",
     ],
 )
-def test_add_page_other_shapes_denied(url):
-    assert not decide(get(url), R, OWN, account="roto").allowed
+def test_add_page_other_shapes_denied_even_when_armed(url):
+    assert not add_page(get(url), armed=url).allowed
 
 
 @pytest.mark.parametrize(
@@ -458,7 +484,7 @@ def test_add_page_other_shapes_denied(url):
     ],
 )
 def test_action_pages_stay_denied_for_the_roto_account(path):
-    assert not decide(get(BASE + path), R, OWN, account="roto").allowed
+    assert not add_page(get(BASE + path), armed=BASE + path).allowed
 
 
 def test_denied_add_pages_are_alarming():
@@ -467,7 +493,7 @@ def test_denied_add_pages_are_alarming():
         (get(ADD_PAGE + "&crumb=X"), "roto"),
         (post("/nba/51006/addplayer", "apid=6632&crumb=X"), "roto"),
     ):
-        assert not decide(req, R, OWN, account=account).allowed
+        assert not add_page(req, account=account).allowed
         assert is_alarming(req, R, top_frame=True)
 
 
@@ -482,7 +508,7 @@ def test_rules_without_the_add_page_section_do_not_load(tmp_path):
 
 
 def test_the_url_builders_make_pages_the_guard_lets_out():
-    add_page = urls.add_player("51006", "6632")
-    assert decide(get(add_page), R, OWN, account="roto").allowed
+    url = urls.add_player("51006", "6632")
+    assert add_page(get(url), armed=url).allowed
     for account in ("roto", "h2h"):
         assert decide(get(urls.free_agents("51006")), R, OWN, account=account).allowed

@@ -351,8 +351,11 @@ Loaded once, for a free agent (status `O`) in a league whose roster had no open 
 (`data-unused-roster-spots="0"`), so an add without a drop was impossible. The team page
 read just before and just after listed the same 13 players. The load did not redirect,
 and the guard blocked only foreign hosts (ads, `sp.yimg.com`, telemetry), none of them
-alarming. `[add_page_get]` in `guard_rules.toml` allows exactly this shape, on the `roto`
-account, in a league where the session has its own team. Fixture: `addplayer_2902.html`.
+alarming. `[add_page_get]` in `guard_rules.toml` allows this shape only as the one URL
+`BrowserSession.fetch_add_page` arms for its own top-frame load, on the `roto` account, in a
+league where the session has its own team. Only this one state was loaded: a `W` player's
+page (a claim) and the page for a roster with an open spot were not. Fixture:
+`addplayer_2902.html`.
 
 The page is titled "Add Free Agent": `#statTable-add` shows the player to add, and
 `table.statTable-drop` (`#statTable-drop-1`) lists every roster player with a `dpid`

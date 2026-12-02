@@ -3,7 +3,8 @@
 ``decide`` is a pure function that says whether one browser request may leave
 the machine. The only state-changing request ever allowed is the lineup save
 POST for the user's own teams. The one read allowed past the action patterns is
-the add/drop confirmation page (``[add_page_get]``), in its exact shape. Every
+the add/drop confirmation page (``[add_page_get]``): only the exact URL the
+session armed for one load, as that top-frame load. Every
 rule denies when in doubt: a request is allowed only when a rule affirmatively
 allows it.
 """
@@ -137,11 +138,16 @@ def decide(
     il_players: Mapping[str, str] = NO_IL_PLAYERS,
     *,
     account: str | None = None,
+    top_frame: bool = False,
+    armed_add_page: str | None = None,
 ) -> Verdict:
-    """``account`` is the session's Yahoo account (``h2h`` / ``roto``); without it
-    the add/drop page is never allowed."""
+    """``account`` is the session's Yahoo account (``h2h`` / ``roto``), ``top_frame``
+    whether the request is the page's own top-level navigation, and
+    ``armed_add_page`` the one add/drop page URL the session is loading right now.
+    Without all three the add/drop page is never allowed."""
+    grant = _AddPageGrant(account, top_frame, armed_add_page)
     try:
-        return _decide(req, rules, own_teams, il_players, account)
+        return _decide(req, rules, own_teams, il_players, grant)
     except Exception as exc:  # noqa: BLE001 - fail closed: a guard bug must never allow
         return _deny(f"guard error ({type(exc).__name__})")
 
@@ -197,7 +203,7 @@ def _decide(
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
     il_players: Mapping[str, str],
-    account: str | None,
+    grant: "_AddPageGrant",
 ) -> Verdict:
     method = req.method.strip().upper()
     try:
@@ -234,8 +240,8 @@ def _decide(
         return _deny("URL percent-encoding does not decode to a stable form")
 
     if method in READ_METHODS:
-        if _is_add_page(req, method, parts, host, rules, own_teams, account):
-            return _allow("add/drop page read for an own team")
+        if _is_add_page(req, method, parts, host, rules, own_teams, grant):
+            return _allow("armed add/drop page read for an own team")
         target = decoded_path.lower()
         if decoded_query:
             target += "?" + decoded_query.lower()
@@ -248,6 +254,13 @@ def _decide(
     return _decide_post(req, parts, decoded_path, host, rules, own_teams, il_players)
 
 
+@dataclass(frozen=True)
+class _AddPageGrant:
+    account: str | None
+    top_frame: bool
+    armed_url: str | None
+
+
 def _is_add_page(
     req: RequestInfo,
     method: str,
@@ -255,12 +268,17 @@ def _is_add_page(
     host: str,
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
-    account: str | None,
+    grant: _AddPageGrant,
 ) -> bool:
-    """``GET /nba/{league}/addplayer?apid={id}``, exactly: a navigation, raw ASCII
-    with no encoding, no other parameter and no fragment, on an allowed account,
-    in a league where that account has its own team."""
-    if method != "GET" or not req.is_navigation or account not in rules.add_page_accounts:
+    """The URL the session armed, and it is exactly ``GET
+    /nba/{league}/addplayer?apid={id}``: the top-frame document navigation, raw
+    ASCII with no encoding, no other parameter and no fragment, on an allowed
+    account, in a league where that account has its own team."""
+    if grant.armed_url is None or req.url != grant.armed_url:
+        return False
+    if not (grant.top_frame and req.is_navigation and req.resource_type == "document"):
+        return False
+    if method != "GET" or grant.account not in rules.add_page_accounts:
         return False
     if host != rules.add_page_host or parts.fragment:
         return False

@@ -34,10 +34,12 @@ action_patterns = [
 
 [add_page_get]
 # The one read allowed past action_patterns: Yahoo's add/drop confirmation page,
-# GET https://{host}/nba/{league}/addplayer?apid={player id}, exactly that and as
-# a navigation, in a league where the session's account has its own team, for the
-# accounts listed. Loading it changes nothing: its link carries no crumb, and the
-# add itself is a POST from the page's form, which stays denied.
+# GET https://{host}/nba/{league}/addplayer?apid={player id}, exactly that, only
+# as the URL the session armed for one load (BrowserSession.fetch_add_page) and as
+# that top-frame document navigation, in a league where the session's account has
+# its own team, for the accounts listed. Its link carries no crumb, and the one
+# load observed (a free agent, a full roster: docs/discovery.md) left the roster
+# as it was; the add itself is a POST from the page's form, which stays denied.
 host = "basketball.fantasysports.yahoo.com"
 accounts = ["roto"]
 
