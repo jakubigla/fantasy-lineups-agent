@@ -43,17 +43,69 @@ with at most one drop, and the drop only from the owner's droppable list.
 
 ## What this supersedes
 
-These parts of the old promise no longer hold once the feature ships, and change with it:
+Each text below states the old promise ("only lineup moves", "one POST shape", "never adds or
+drops") and is false once the feature ships. #20, which exposes the feature, changes every one of
+them in the same PR. This list is its checklist: grep for the old wording again then, since a
+text added later is not here.
 
-- README, *What it will never do*: "add, drop … players" becomes "add or drop players, except
-  a roto free-agent add whose drop is on your droppable list". Trades, claims, FAB bids and
-  settings stay never.
-- `.claude/rules/safety.md`: the product promise and the guard rule ("one POST shape
-  allowed") gain the add/drop shape and its tests.
-- `docs/agents/loop.md` § Risk criteria and § Acceptance references, invariant 5 ("the guard
-  lets out only the one own-team `editroster` POST"): the add/drop shape joins as the second
-  allowed write.
-- The `lineups` skill's "never adds, drops or trades" boundary.
+Agent instructions under `.claude/rules/`, `.claude/agents/`, `.codex/agents/` and `AGENTS.md`
+are generated: change the `.apm/` source, run `mise run agent:sync`, and commit its output
+(`check:agents` refuses a hand edit to a generated file).
+
+**What the owner reads**
+
+- `README.md`: the `lineup moves only` badge (line 12); the "Lineup moves only" tile ("exactly
+  one write … Adds, drops, trades and claims are blocked", line 141); the *roster illegal*
+  troubleshooting row ("only an add or drop fixes it, and that is yours to make", line 246);
+  *What it will never do*: its opening line ("only moves players between active slots and the
+  bench", line 255), the "add, drop, trade or claim players" bullet (line 260), and the
+  h2h-advisor paragraph ("the moves stay yours", lines 267-268). Its *Configuration* block and
+  the plugin tool table gain `[adds]` and the droppable tools and CLI.
+- `.claude-plugin/plugin.json` `description`: "the agent never adds, drops or trades players".
+- `skills/lineups/SKILL.md`: the `description` ("It never adds, drops or trades players") and the
+  Boundaries line ("This agent never adds, drops or trades players").
+- `apm.yml` `description` and `.copier-answers.yml` `description`: "On Yahoo it only moves
+  players …" (the project's one-line description, which seeds `CLAUDE.md` and `project.md`).
+
+**What agents read**
+
+- `CLAUDE.md` line 3 (hand-written), and `.apm/instructions/project.instructions.md` line 8 (to
+  `.claude/rules/project.md` and `AGENTS.md`): "On Yahoo it only moves players …".
+- `.apm/instructions/safety.instructions.md` (to `.claude/rules/safety.md` and `AGENTS.md`): the
+  product promise, and *Guard first* ("a read or an own-team lineup save"). It gains a rule for
+  the add/drop shape: roto only, the validated pair only, drops only from the list.
+- `.apm/instructions/overview.instructions.md` (to `.claude/rules/overview.md` and `AGENTS.md`):
+  the guard row's "one POST shape allowed", and the opening "plans each lineup … saves lineups".
+- `.apm/instructions/design.instructions.md` (to `.claude/rules/design.md` and `AGENTS.md`):
+  *Quiet by default* lists the alerts that notify (`login:`, `guard:`, `crash`, `battery`) and
+  gains `roster:`.
+- `.apm/instructions/claude-code.instructions.md` (to `.claude/rules/claude-code.md` and
+  `AGENTS.md`): the guard-reviewer is for "a request change more than a lineup".
+- `.apm/agents/guard-reviewer.agent.md` (to `.claude/agents/guard-reviewer.md` and
+  `.codex/agents/guard-reviewer.toml`): its one property ("the only change it makes on Yahoo is a
+  lineup save on the user's own team. It must never add, drop …") and the check that flags "a
+  POST path other than `/nba/{league}/{team}/editroster`".
+- `docs/agents/loop.md`: invariant 5 in § Acceptance references ("the guard lets out only the one
+  own-team `editroster` POST"), § Risk criteria ("the only change made on Yahoo is an own-team
+  lineup move"), and § In use ("nothing in them may lead to a request beyond an own-team lineup
+  save").
+
+**Code comments**
+
+- `src/lineups_agent/browser/guard_rules.toml`: `[lineup_post]`'s "The only POST ever allowed",
+  and the `action_patterns` that deny `addplayer` and `dropplayer`. Those stay, and the new shape
+  is a narrow exception to them.
+- `src/lineups_agent/browser/guard.py` module docstring: "The only state-changing request ever
+  allowed is the lineup save POST".
+- `src/lineups_agent/adviser/claude.py` lineup prompt ("you never add, drop or trade players")
+  stays true: the lineup call still never adds. The add decision is its own call (#19).
+
+**History, left as written**
+
+The dated design records under `docs/superpowers/` (for example
+`specs/2026-11-26-fantasy-lineups-agent-design.md`: "Adds, drops, waiver claims, trades, FAB
+bids: never") describe decisions made at the time. This ADR supersedes them on this point, and
+they are not rewritten.
 
 Everything else in the old promise stands: lineup moves never bench a starter who plays, IL
 changes only by a balanced swap, shadow writes nothing, and nothing works around bot detection.
