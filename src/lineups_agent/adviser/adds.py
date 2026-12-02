@@ -101,8 +101,8 @@ def decide_add(
 
     names = [c.agent.name for c in found] + [e.player for c in found for e in c.events]
     posts = _posts(sources, since, names)
-    packet = build_add_packet(league, found, drops, open_spot, posts, now, standings)
-    answer = adviser.decide(packet, timeout_s, now.date())
+    packet = build_add_packet(found, drops, open_spot, posts, now, standings)
+    answer = adviser.decide(lid, packet, timeout_s, now.date())
     if isinstance(answer, NoAnswer):
         return none(f"no add: no answer from Claude ({answer.reason}: {answer.detail})")
     if answer.add_id is None:

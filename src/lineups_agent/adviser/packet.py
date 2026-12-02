@@ -191,7 +191,6 @@ def _post(lp: LinkedPost) -> dict:
 
 
 def build_add_packet(
-    league: LeagueInfo,
     candidates: Sequence[Candidate],
     droppable: Sequence[RosterRow],
     open_spot: bool,
@@ -199,17 +198,17 @@ def build_add_packet(
     now: datetime,
     standings: Mapping[str, object] | None = None,
 ) -> dict:
-    """The add decision's packet for one roto league.
+    """The add decision's packet for one roto league. It names no league, neither its id
+    nor its name: the call has web access, and the caller knows which league it is.
 
     ``droppable``: the players Claude may drop, weakest first (``engine.adds.droppable_rows``,
-    unlocked). ``posts``: linked to the candidates, newest first; the first ``MAX_POSTS`` are
-    passed on, each cut to ``MAX_POST_CHARS``, under ``POSTS_NOTE``. ``standings``: the
-    league's category standings, when known.
+    unlocked and not in IL). ``posts``: linked to the candidates, newest first; the first
+    ``MAX_POSTS`` are passed on, each cut to ``MAX_POST_CHARS``, under ``POSTS_NOTE``.
+    ``standings``: the league's category standings, when known.
     """
     events = {e.key: e for c in candidates for e in c.events}
     packet: dict = {
         "generated_at": now.isoformat(),
-        "league_id": league.league_id,
         "events": [_event(e) for e in events.values()],
         "candidates": [_add_candidate(c) for c in candidates],
         "droppable": [_droppable(r) for r in droppable],

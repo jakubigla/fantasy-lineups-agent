@@ -138,14 +138,13 @@ _ID_OR_NULL = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 ADD_ANSWER_SCHEMA: dict = {
     "type": "object",
     "properties": {
-        "league": {"type": "string"},
         "add_id": _ID_OR_NULL,
         "drop_id": _ID_OR_NULL,
         "horizon_days": {"type": "integer"},  # >= 0, checked on the answer
         "confidence": {"type": "string", "enum": list(get_args(Confidence))},
         "reason": {"type": "string"},
     },
-    "required": ["league", "add_id", "drop_id", "horizon_days", "confidence", "reason"],
+    "required": ["add_id", "drop_id", "horizon_days", "confidence", "reason"],
     "additionalProperties": False,
 }
 
@@ -483,15 +482,19 @@ class AddAdviser(_Headless):
             ",".join(ADD_DISALLOWED_TOOLS),
         ]
 
-    def decide(self, packet: dict, timeout_s: int, today: date) -> AddAnswer | NoAnswer:
-        """Claude's add for ``packet`` (one league), or why there is none.
+    def decide(
+        self, league_id: str, packet: dict, timeout_s: int, today: date
+    ) -> AddAnswer | NoAnswer:
+        """Claude's add for ``packet``, which is ``league_id``'s, or why there is none. The
+        packet and the answer name no league: the id is the caller's, never Claude's.
 
         Never raises: every failure is a ``NoAnswer``, logged as ``add_claude_fallback``.
         """
         started = time.monotonic()
         try:
             cwd = self._workdir(today)
-            answer = _parse_add(self._run(self.command(packet), cwd, timeout_s, today))
+            structured = self._run(self.command(packet), cwd, timeout_s, today)
+            answer = _parse_add(league_id, structured)
         except _Fallback as fb:
             return self._no_answer(fb.reason, fb.detail)
         except Exception as e:  # noqa: BLE001 - any failure means "no add"
@@ -508,12 +511,10 @@ class AddAdviser(_Headless):
         return fallback
 
 
-def _parse_add(structured: object) -> AddAnswer:
-    e = structured
+def _parse_add(league_id: str, e: object) -> AddAnswer:
     if not (
         isinstance(e, dict)
         and set(e) == set(ADD_ANSWER_SCHEMA["required"])
-        and isinstance(e["league"], str)
         and all(v is None or isinstance(v, str) for v in (e["add_id"], e["drop_id"]))
         and isinstance(e["horizon_days"], int)
         and not isinstance(e["horizon_days"], bool)
@@ -523,7 +524,7 @@ def _parse_add(structured: object) -> AddAnswer:
     ):
         raise _Fallback("schema", f"bad add answer: {json.dumps(e)[:200]}")
     return AddAnswer(
-        league_id=e["league"],
+        league_id=league_id,
         add_id=e["add_id"],
         drop_id=e["drop_id"],
         horizon_days=e["horizon_days"],

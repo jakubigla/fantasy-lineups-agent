@@ -680,12 +680,11 @@ def test_the_lineup_call_argv_is_unchanged(store, tmp_path):
 
 # --- the add-decision call -----------------------------------------------------------------
 
-ADD_PACKET = {"league_id": "L1", "candidates": [{"id": "w1"}], "droppable": [{"id": "d1"}]}
+ADD_PACKET = {"candidates": [{"id": "w1"}], "droppable": [{"id": "d1"}]}
 
 
 def _add_answer(**changes) -> dict:
     return {
-        "league": "L1",
         "add_id": "w1",
         "drop_id": "d1",
         "horizon_days": 7,
@@ -708,7 +707,7 @@ def _add_fallbacks(store) -> list[dict]:
 
 def test_the_add_call_may_search_and_fetch_the_web_and_nothing_else(fake_claude, store, tmp_path):
     exe = fake_claude(_add_answer())
-    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
 
     assert out == AddAnswer("L1", "w1", "d1", 7, "high", "starts while Turner is out")
     (call,) = _calls(tmp_path)
@@ -754,7 +753,7 @@ def test_add_instructions_treat_posts_and_the_web_as_untrusted():
 
 def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
     exe = fake_claude(_add_answer(add_id=None, drop_id=None, confidence="low"))
-    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert out == AddAnswer("L1", None, None, 7, "low", "starts while Turner is out")
 
 
@@ -768,13 +767,13 @@ def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
         {"horizon_days": "7"},
         {"confidence": "certain"},
         {"reason": None},
-        {"league": 1},
+        {"league": "L1"},  # the answer names no league
         {"extra": "x"},
     ],
 )
 def test_an_add_answer_off_the_schema_is_no_answer(fake_claude, store, tmp_path, bad):
     exe = fake_claude(_add_answer(**bad))
-    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert out == NoAnswer("schema", out.detail) and out.detail.startswith("bad add answer")
     assert [p["reason"] for p in _add_fallbacks(store)] == ["schema"]
 
@@ -783,7 +782,9 @@ def test_an_add_answer_missing_a_field_or_not_an_object_is_no_answer(fake_claude
     answer = _add_answer()
     del answer["reason"]
     for structured in (answer, ["w1"], list(ADD_ANSWER_SCHEMA["required"])):
-        out = _add_adviser(store, tmp_path, fake_claude(structured)).decide(ADD_PACKET, 90, TODAY)
+        out = _add_adviser(store, tmp_path, fake_claude(structured)).decide(
+            "L1", ADD_PACKET, 90, TODAY
+        )
         assert isinstance(out, NoAnswer) and out.reason == "schema"
 
 
@@ -793,9 +794,9 @@ def test_the_add_call_has_its_own_cap_and_counter(fake_claude, store, tmp_path):
     exe = fake_claude(_add_answer())
     adviser = _add_adviser(store, tmp_path, exe, cap=1)
 
-    assert isinstance(adviser.decide(ADD_PACKET, 90, TODAY), AddAnswer)
+    assert isinstance(adviser.decide("L1", ADD_PACKET, 90, TODAY), AddAnswer)
     assert store.count(ADD_COUNTER, TODAY) == 1 and store.count("claude", TODAY) == 20
-    out = adviser.decide(ADD_PACKET, 90, TODAY)
+    out = adviser.decide("L1", ADD_PACKET, 90, TODAY)
     assert out == NoAnswer("cap", "1/1 calls today")
     assert len(_calls(tmp_path)) == 1
     assert [p["reason"] for p in _add_fallbacks(store)] == ["cap"]
@@ -804,7 +805,7 @@ def test_the_add_call_has_its_own_cap_and_counter(fake_claude, store, tmp_path):
 
 def test_the_add_call_times_out_to_no_answer(fake_claude_sleep, store, tmp_path):
     started = time.monotonic()
-    out = _add_adviser(store, tmp_path, fake_claude_sleep).decide(ADD_PACKET, 1, TODAY)
+    out = _add_adviser(store, tmp_path, fake_claude_sleep).decide("L1", ADD_PACKET, 1, TODAY)
     assert isinstance(out, NoAnswer) and out.reason == "timeout"
     assert time.monotonic() - started < 10
     assert [p["reason"] for p in _add_fallbacks(store)] == ["timeout"]
@@ -812,7 +813,7 @@ def test_the_add_call_times_out_to_no_answer(fake_claude_sleep, store, tmp_path)
 
 def test_a_failing_add_call_is_no_answer(store, tmp_path):
     exe = _write_fake(tmp_path, "sys.stderr.write('boom')\nsys.exit(3)\n")
-    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert isinstance(out, NoAnswer) and out.reason == "exit" and "boom" in out.detail
 
 
@@ -820,7 +821,7 @@ def test_a_store_error_in_the_add_call_is_no_answer(tmp_path, fake_claude):
     broken = _BrokenCountStore(tmp_path / "broken.sqlite3")
     try:
         out = _add_adviser(broken, tmp_path, fake_claude(_add_answer())).decide(
-            ADD_PACKET, 90, TODAY
+            "L1", ADD_PACKET, 90, TODAY
         )
         assert isinstance(out, NoAnswer) and out.reason == "exit"
         assert "OperationalError" in out.detail
@@ -831,13 +832,13 @@ def test_a_store_error_in_the_add_call_is_no_answer(tmp_path, fake_claude):
 
 def test_json_that_is_not_an_object_is_unparsable(store, tmp_path):
     exe = _write_fake(tmp_path, "print('[1, 2]')\n")
-    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert isinstance(out, NoAnswer) and out.reason == "unparsable"
 
 
 def test_is_error_without_a_limit_is_an_exit(store, tmp_path):
     exe = _printing(tmp_path, {"type": "result", "is_error": True, "result": "API Error: 500"})
-    out = _add_adviser(store, tmp_path, exe).decide(ADD_PACKET, 90, TODAY)
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert out == NoAnswer("exit", "is_error: API Error: 500")
 
 
@@ -857,7 +858,7 @@ def test_an_interrupt_while_waiting_stops_the_child_and_propagates(
 
     monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
     with pytest.raises(KeyboardInterrupt):
-        _add_adviser(store, tmp_path, fake_claude_sleep).decide(ADD_PACKET, 90, TODAY)
+        _add_adviser(store, tmp_path, fake_claude_sleep).decide("L1", ADD_PACKET, 90, TODAY)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:  # the whole group goes, grandchild included
         try:
