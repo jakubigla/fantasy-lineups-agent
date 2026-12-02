@@ -1015,13 +1015,15 @@ def test_a_check_due_before_the_scoreboard_stops_the_pass_before_any_read(home):
 
 def test_a_check_due_before_the_yahoo_session_starts_stops_the_pass_before_it(home):
     w = World(home)
-    signals_read = lambda: any("bsky" in u for _, u in w.signal_log())  # noqa: E731
-    result = w.run(must_yield=signals_read)
+    asks: list[int] = []
+    # Asked before the scoreboard, the one watched box score and each of the three post
+    # sources; the sixth ask is before the session.
+    result = w.run(must_yield=lambda: asks.append(1) or len(asks) >= 6)
     assert result.result == "yielded" and result.events  # Yahoo was needed
+    assert any("bsky" in u for _, u in w.signal_log())  # the signals were all read
     assert w.opener.opened == 0 and result.unread == ()
-    assert [
-        e["payload"]["result"] for e in w.store.events(NOW - timedelta(days=1), ["adds_pass"])
-    ] == ["yielded"]
+    passes = w.store.events(NOW - timedelta(days=1), ["adds_pass"])
+    assert [e["payload"]["result"] for e in passes] == ["yielded"]
 
 
 def test_a_backfill_stopped_for_a_check_goes_on_with_the_next_pass(home):
