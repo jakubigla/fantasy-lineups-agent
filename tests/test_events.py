@@ -437,6 +437,36 @@ def test_a_name_never_spans_a_separator(text, players):
     assert (linked[0].players if linked else ()) == players
 
 
+@pytest.mark.parametrize(
+    "between",
+    [" - ", " -", "- ", "--", " & ", "&", " + ", "*", "…", " ~ ", "=", " < ", ">", "_", "#"],
+)
+def test_any_character_a_name_cannot_hold_separates_two_names(between):
+    # Separators were an allow-list: " - ", "&" and the like joined DeAndre Jordan and
+    # Jordan McLaughlin's surname into a third player.
+    linked = link_posts(
+        [post(f"DeAndre Jordan{between}McLaughlin out")], ["Jordan McLaughlin", "DeAndre Jordan"]
+    )
+    assert linked[0].players == ("DeAndre Jordan",)
+
+
+@pytest.mark.parametrize(
+    ("text", "player"),
+    [
+        ("Karl-Anthony Towns (calf) is out", "Karl-Anthony Towns"),
+        ("De'Aaron Fox & Keldon Johnson start", "De'Aaron Fox"),
+        ("De’Aaron Fox’s minutes are up", "De'Aaron Fox"),
+        ("Out - P.J. Washington", "P.J. Washington"),
+        ("Jaren Jackson Jr. + Ja Morant", "Jaren Jackson Jr."),
+        ("Nikola Jokić (wrist) > questionable", "Nikola Jokić"),
+        ("Cole\tAnthony starts", "Cole Anthony"),
+    ],
+)
+def test_hyphens_apostrophes_initials_suffixes_and_accents_stay_inside_a_name(text, player):
+    [lp] = link_posts([post(text)], [player])
+    assert lp.players == (player,)
+
+
 def test_positions_must_be_given():
     with pytest.raises(TypeError):
         events.detect([NOV28])  # type: ignore[call-arg]

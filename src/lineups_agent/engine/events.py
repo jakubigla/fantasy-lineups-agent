@@ -39,7 +39,7 @@ from lineups_agent.models import (
     NbaPlayerLine,
     SocialPost,
 )
-from lineups_agent.names import normalize_name
+from lineups_agent.names import fold, normalize_name
 
 __all__ = ["EventThresholds", "detect", "link_posts"]
 
@@ -340,12 +340,13 @@ def _backups(
 _POSSESSIVE = re.compile(r"['’]s\b")
 # A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
 _NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
-# A name never spans one of these; apostrophes and hyphens stay inside names.
-_SEPARATORS = re.compile(r"[.,;:!?()\[\]{}|/\\\"“”•–—\n]+")
+# A name holds only letters, digits, spaces, tabs, apostrophes and a hyphen between two
+# letters: anything else, a line break included, separates names.
+_SEPARATORS = re.compile(r"(?:[^\w \t'’-]|_|(?<![^\W\d_])-|-(?![^\W\d_]))+")
 
 
 def _segments(text: str) -> list[str]:
-    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", text))
+    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", fold(text)))
     return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
 
 
