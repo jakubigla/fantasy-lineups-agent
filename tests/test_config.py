@@ -150,3 +150,35 @@ def test_adds_section_rejects_bad_modes(tmp_path, bad):
     p.write_text(f"[adds]\nmode = {bad}\n")
     with pytest.raises(ValueError, match=r"\[adds\] mode"):
         load_config(p)
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('adds_per_league_day = "2"', "adds_per_league_day must be a whole number"),
+        ("adds_per_league_day = -1", "adds_per_league_day must be a whole number"),
+        ("adds_per_league_day = true", "adds_per_league_day must be a whole number"),
+        ("adds_per_league_day = 1.5", "adds_per_league_day must be a whole number"),
+        ("adds_per_night = -1", "adds_per_night must be a whole number"),
+        ('adds_per_night = "3"', "adds_per_night must be a whole number"),
+        ("adds_per_night = false", "adds_per_night must be a whole number"),
+        ("social_daily_calls = -5", "social_daily_calls must be a whole number"),
+        ("social_daily_calls = true", "social_daily_calls must be a whole number"),
+        ('x_accounts = "@insider"', "x_accounts must be a list of strings"),
+        ("x_accounts = [1, 2]", "x_accounts must be a list of strings"),
+        ('subreddits = "fantasybball"', "subreddits must be a list of strings"),
+        ('subreddits = ["ok", 3]', "subreddits must be a list of strings"),
+    ],
+)
+def test_adds_section_refuses_bad_caps_and_lists(tmp_path, line, message):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[adds]\n{line}\n")
+    with pytest.raises(ValueError, match=rf"\[adds\] {message}"):
+        load_config(p)
+
+
+def test_adds_caps_may_be_zero(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[adds]\nadds_per_league_day = 0\nadds_per_night = 0\nsocial_daily_calls = 0\n")
+    a = load_config(p).adds
+    assert (a.adds_per_league_day, a.adds_per_night, a.social_daily_calls) == (0, 0, 0)

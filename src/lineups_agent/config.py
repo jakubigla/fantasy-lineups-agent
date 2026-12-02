@@ -122,6 +122,31 @@ def _section(cls: type, raw: dict[str, Any], name: str) -> Any:
     return cls(**raw)
 
 
+def _is_count(value: Any) -> bool:
+    """A non-negative int; TOML's true/false are bools, which Python counts as ints."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _check_adds(adds: AddsConfig) -> AddsConfig:
+    """Refuse values #18-#20 would misread: the caps are safety limits."""
+    if adds.mode not in get_args(AddsMode):
+        raise ValueError(f"[adds] mode must be 'off', 'shadow' or 'live', got {adds.mode!r}")
+    caps = {
+        "adds_per_league_day": adds.adds_per_league_day,
+        "social_daily_calls": adds.social_daily_calls,
+    }
+    if adds.adds_per_night is not None:
+        caps["adds_per_night"] = adds.adds_per_night
+    for name, value in caps.items():
+        if not _is_count(value):
+            raise ValueError(f"[adds] {name} must be a whole number >= 0, got {value!r}")
+    for name in ("x_accounts", "subreddits"):
+        value = getattr(adds, name)
+        if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            raise ValueError(f"[adds] {name} must be a list of strings, got {value!r}")
+    return adds
+
+
 def load_config(path: Path | None = None) -> Config:
     path = path or paths.config_file()
     if not path.exists():
@@ -142,9 +167,7 @@ def load_config(path: Path | None = None) -> Config:
     except (ZoneInfoNotFoundError, ValueError, TypeError) as e:
         raise ValueError(f"unknown local_tz {local_tz!r}") from e
 
-    adds = _section(AddsConfig, raw.get("adds", {}), "adds")
-    if adds.mode not in get_args(AddsMode):
-        raise ValueError(f"[adds] mode must be 'off', 'shadow' or 'live', got {adds.mode!r}")
+    adds = _check_adds(_section(AddsConfig, raw.get("adds", {}), "adds"))
 
     skip = {str(league_id) for league_id, opts in raw.get("league", {}).items() if opts.get("skip")}
     return Config(
