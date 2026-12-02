@@ -37,4 +37,4 @@ talk to it:
 | `state.py`, `notify.py`, `power.py` | SQLite state (saved lineups, Claude cache, counters, events, alert throttle); alerts and summaries; `pmset`/`caffeinate`. |
 | `chat_server.py`, `skills/lineups/` | The plugin: MCP tools and the chat skill. |
 | `config.py`, `paths.py` | `config.toml` loading (`[adds]` has its own mode, `off` by default); every path hangs off `paths.home()` (`LINEUPS_AGENT_HOME`). |
-| `scripts/sanitize_fixture.py` | Strips scripts, tokens, emails and league, team and manager names from a saved page before it becomes a fixture. |
+| `scripts/sanitize_fixture.py`, `fixture_sanitize.py` | Strips scripts, tokens, emails and league, team and manager names from a saved page before it becomes a fixture; the watch passes record the pages they read through it too. |

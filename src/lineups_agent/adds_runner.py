@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from lineups_agent import paths
+from lineups_agent import fixture_sanitize, paths
 from lineups_agent.adviser.adds import AddDecision, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.browser.session import (
@@ -123,8 +123,8 @@ class LeagueRead:
     """One roto league as a pass read it."""
 
     league: LeagueInfo
-    team_html: str  # sanitized
-    players_html: str  # the free-agent list, sanitized
+    team_html: str  # sanitized as a fixture is
+    players_html: str  # the free-agent list, sanitized as a fixture is
     adds_today: int  # adds in this league this fantasy day before the pass
     added: tuple[str, ...] = ()  # Yahoo ids added today: no longer free agents
     dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped
@@ -326,12 +326,24 @@ def _answer_from(league_id: str, raw: dict) -> AddAnswer | NoAnswer:
     return AddAnswer(league_id=league_id, **raw)
 
 
+def _as_fixture(html: str) -> str:
+    """A Yahoo page as a fixture is kept: no scripts, tokens, emails, or league, team and
+    manager names (``fixture_sanitize``), and no crumbs or cookies (``sanitize``)."""
+    return sanitize(fixture_sanitize.sanitize(html, "yahoo"))
+
+
+def _label(league_id: str) -> str:
+    """The name a recording gives a league: never its real one."""
+    return f"League {league_id}"
+
+
 def _inputs_json(inputs: PassInputs, tz_name: str) -> dict:
     raw = asdict(inputs)
     raw["tz"] = tz_name
     for league in raw["leagues"]:
         league.pop("team_html")
         league.pop("players_html")
+        league["league"]["name"] = _label(league["league"]["league_id"])
     return raw
 
 
@@ -414,7 +426,10 @@ def _record(
     out = {
         "result": result.result,
         "events": [_event_json(e) for e in result.events],
-        "decisions": [_decision_json(d) for d in result.decisions],
+        "decisions": [
+            {**_decision_json(d), "league_name": _label(d.league.league_id)}
+            for d in result.decisions
+        ],
         "answers": {lid: _answer_json(a) for lid, a in answers.items()},
         "unread": [list(u) for u in result.unread],
     }
@@ -782,8 +797,8 @@ class AddsWatcher:
         taken: tuple[list[str], list[str]] | None,
     ) -> LeagueRead:
         lid = lg.league_id
-        team = sanitize(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
-        players = sanitize(reader.fetch(urls.free_agents(lid)).html)
+        team = _as_fixture(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
+        players = _as_fixture(reader.fetch(urls.free_agents(lid)).html)
         tz = base.at.tzinfo
         assert tz is not None
         page = parse_team_page(team, lid, lg.team_id, base.fdate, tz)

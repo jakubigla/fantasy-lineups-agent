@@ -345,7 +345,7 @@ def test_a_replay_with_claude_asks_it_and_says_where_it_differs(home):
     passes = replay(home / "nights", FDATE, (), other, timeout_s=5)
     assert len(other.packets) == 1
     (line,) = replay_lines(passes)
-    assert line.startswith("04:30 League 7: no add: not worth it  [the night: 04:30 would add")
+    assert line.startswith("04:30 League 2902: no add: not worth it  [the night: 04:30 would add")
 
 
 def test_replay_lines_for_a_pass_without_leagues_and_a_league_the_night_left_alone(home):
@@ -684,15 +684,36 @@ def test_the_recording_holds_the_pass_and_old_nights_go(home):
     assert all(m == "GET" for m, _ in json.loads((folder / "requests.json").read_text()))
 
 
-def test_pages_are_recorded_sanitized(home):
+SECRETS = ("GUIDSECRET123", "T0KEN", "Real League Name", "Real Team Name", "secret123")
+LEAK = (
+    '<script>window.YAHOO={"guid":"GUIDSECRET123","tok":"T0KEN"}</script>'
+    '<a href="https://basketball.fantasysports.yahoo.com/nba/2902">Real League Name</a>'
+    '<a href="https://basketball.fantasysports.yahoo.com/nba/2902/5">Real Team Name</a>'
+    '<input name="crumb" value="secret123">owner@mail.example.com</body>'
+)
+
+
+@pytest.mark.parametrize("page", ["team", "players"])
+def test_pages_are_recorded_sanitized_like_fixtures(home, page):
     yahoo = Yahoo()
-    team = urls.team(LID, "5", FDATE)
-    yahoo.pages[team] = yahoo.pages[team].replace(
-        "</body>", '<input name="crumb" value="secret123">owner@mail.example.com</body>'
-    )
-    World(home).run(yahoo=yahoo)
-    saved = (home / "nights" / FDATE.isoformat() / "043000" / f"team_{LID}.html").read_text()
-    assert "secret123" not in saved and "owner@mail.example.com" not in saved
+    url = urls.team(LID, "5", FDATE) if page == "team" else urls.free_agents(LID)
+    yahoo.pages[url] = yahoo.pages[url].replace("</body>", LEAK)
+    result = World(home).run(yahoo=yahoo)
+    assert result.decisions[0].decision.add is not None  # still read as before
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    saved = (folder / f"{page}_{LID}.html").read_text()
+    assert [x for x in SECRETS if x in saved] == []
+    assert "owner@mail.example.com" not in saved and "<script" not in saved
+
+
+def test_a_recording_names_no_league(home):
+    World(home).run()
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    inputs = gzip.decompress((folder / "inputs.json.gz").read_bytes()).decode()
+    result = (folder / "result.json").read_text()
+    assert LEAGUE.name == "League 7"  # the fixture's own (sanitized) name stands in for one
+    assert "League 7" not in inputs and "League 7" not in result
+    assert '"League 2902"' in inputs and '"League 2902"' in result
 
 
 # --- droppable upkeep, the Claude child -----------------------------------------------------
