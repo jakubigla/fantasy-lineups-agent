@@ -30,6 +30,10 @@ NOV25, NOV27, NOV28, NOV30 = (
 )
 
 
+# Two earlier games are all the recorded history before 28 Nov holds; the default is 3.
+TWO = EventThresholds(min_history_games=2)
+
+
 def of(events, kind, player=None):
     return [e for e in events if e.kind == kind and (player is None or e.player == player)]
 
@@ -66,7 +70,7 @@ def test_a_30_point_bench_player_is_a_breakout():
 
 
 def test_starters_ruled_out_before_tip_are_starter_out_with_the_new_starters_first():
-    events = detect([NOV28], [NOV25, NOV27])
+    events = detect([NOV28], [NOV25, NOV27], thresholds=TWO)
     out = {e.player: e for e in of(events, "starter_out")}
     assert set(out) == {"Myles Turner", "Tyler Herro", "Jaime Jaquez Jr.", "Kyle Kuzma"}
     assert out["Kyle Kuzma"].reason == "out tonight: Left Foot Inflammation / Soreness"
@@ -89,7 +93,7 @@ def test_new_starters_are_lineup_changes():
 
 
 def test_a_breakout_is_measured_against_his_usual_line():
-    events = detect([NOV28], [NOV25, NOV27])
+    events = detect([NOV28], [NOV25, NOV27], thresholds=TWO)
     [ware] = of(events, "breakout", "Kel'el Ware")
     assert ware.reason.endswith("(usually 21 min, 10 pts)")
     # Rollins: 28 points against a usual 7. Burries: 37 minutes against a usual 25.
@@ -98,6 +102,17 @@ def test_a_breakout_is_measured_against_his_usual_line():
         "Ryan Rollins",
         "Brayden Burries",
     }
+
+
+def test_too_short_a_history_is_no_usual_line():
+    # 27 Nov: Rollins, a starter, played 30 minutes after 18.6 on 25 Nov. One game is not
+    # his line, so his ordinary night is no breakout.
+    assert not of(detect([NOV27], [NOV25]), "breakout")
+    # 28 Nov with two earlier games: only Ware's bench night, by the no-history rule.
+    events = detect([NOV28], [NOV25, NOV27])
+    assert [(e.player, e.reason) for e in of(events, "breakout")] == [
+        ("Kel'el Ware", "30 pts, 13 reb, 1 ast, 2 3pm, 1 stl, 1 blk in 31 min")
+    ]
 
 
 def test_the_night_after():
@@ -157,7 +172,7 @@ def test_a_starter_on_court_or_before_the_4th_has_not_left():
 
 def test_before_tip_backups_are_ranked_by_usual_minutes_and_nobody_breaks_out():
     scheduled = replace(NOV28, game=replace(NOV28.game, status=1, status_text="7:00 pm ET"))
-    events = detect([scheduled], [NOV25, NOV27])
+    events = detect([scheduled], [NOV25, NOV27], thresholds=TWO)
     [herro] = of(events, "starter_out", "Tyler Herro")
     # Usual minutes: Ware 21, LeVert 9, Nance 9 (one game), Dieng none.
     assert herro.beneficiaries == ("Gary Trent Jr.", "Kel'el Ware", "Caris LeVert")
@@ -188,7 +203,7 @@ def test_a_starter_with_no_history_never_breaks_out_but_one_with_history_can():
 
 
 def test_minutes_alone_far_above_his_line_are_a_breakout():
-    t = EventThresholds(breakout_points=99)
+    t = EventThresholds(breakout_points=99, min_history_games=2)
     events = detect([NOV28], [NOV25, NOV27], thresholds=t)
     assert {e.player for e in of(events, "breakout")} == {"Brayden Burries", "Ryan Rollins"}
 
@@ -284,7 +299,7 @@ def test_an_injury_reason_without_a_description_still_counts_as_returning():
 def test_left_early_is_measured_against_his_usual_minutes():
     # Rollins usually plays 24.5: 15.5 minutes is short of 16 but not of 60% of his usual.
     short = with_player(NOV28, "Ryan Rollins", minutes=15.5)
-    assert not of(detect([short], [NOV25, NOV27]), "starter_out", "Ryan Rollins")
+    assert not of(detect([short], [NOV25, NOV27], thresholds=TWO), "starter_out", "Ryan Rollins")
     assert of(detect([short]), "starter_out", "Ryan Rollins")
 
 

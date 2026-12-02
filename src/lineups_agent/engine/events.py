@@ -1,7 +1,8 @@
 """Pure event detection: NBA.com box scores in, ``Event``s out; posts linked to players.
 
 ``detect`` reads tonight's box scores against ``history``, earlier box scores of the same
-teams, which give each player's usual minutes and points and his team's previous game:
+teams, which give his team's previous game and, once he has played ``min_history_games`` of
+them, his usual minutes and points (with fewer, he has no usual line):
 
 - ``starter_out``: a player who started his team's previous game is out tonight, or a
   starter left early (his game is final, or in the 4th quarter with him on the bench, and
@@ -11,7 +12,7 @@ teams, which give each player's usual minutes and points and his team's previous
   first.
 - ``returning``: out injured in his team's previous game, active tonight.
 - ``lineup_change``: a starter tonight who did not start his team's previous game.
-- ``breakout``: minutes or points far above his usual line. With no history only a bench
+- ``breakout``: minutes or points far above his usual line. With no usual line only a bench
   player counts, and he needs both ``breakout_minutes`` and ``breakout_points``.
 
 Without history only the in-game kinds are seen: a starter leaving early, and a bench
@@ -49,6 +50,7 @@ class EventThresholds:
     breakout_minutes_gain: float = 10.0  # over his usual minutes
     breakout_points_gain: float = 12.0  # over his usual points
     max_beneficiaries: int = 3
+    min_history_games: int = 3  # games played before his usual line counts
 
 
 @dataclass(frozen=True)
@@ -114,7 +116,7 @@ class _History:
             return None
         return {p.person_id: p for p in earlier[-1].players if p.team == team}
 
-    def usual(self, team: str, game: NbaGame) -> dict[int, _Usual]:
+    def usual(self, team: str, game: NbaGame, min_games: int) -> dict[int, _Usual]:
         played: dict[int, list[NbaPlayerLine]] = defaultdict(list)
         for box in self.before(team, game):
             for p in box.players:
@@ -126,6 +128,7 @@ class _History:
                 points=sum(p.points for p in lines) / len(lines),
             )
             for pid, lines in played.items()
+            if len(lines) >= min_games
         }
 
     def position(self, person_id: int, game: NbaGame) -> str | None:
@@ -166,7 +169,7 @@ def detect(
         for team in (g.away, g.home):
             players = [p for p in box.players if p.team == team]
             prev = past.previous(team, g)
-            usual = past.usual(team, g)
+            usual = past.usual(team, g, t.min_history_games)
             for p in players:
                 events += _player_events(p, g, players, prev, usual, t, position_of)
     return tuple(events)
