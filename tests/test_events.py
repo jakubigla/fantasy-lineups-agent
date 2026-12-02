@@ -438,15 +438,24 @@ def test_a_name_never_spans_a_separator(text, players):
 
 
 @pytest.mark.parametrize(
-    "between",
-    [" - ", " -", "- ", "--", " & ", "&", " + ", "*", "…", " ~ ", "=", " < ", ">", "_", "#"],
+    "text",
+    [
+        *(
+            f"DeAndre Jordan{between}McLaughlin out"
+            for between in [" - ", " -", "- ", "--", " & ", "&", " + ", "*", "…", " ~ ", "="]
+            + [" < ", ">", "_", "#"]
+        ),
+        "DeAndre Jordan \u2018McLaughlin is ready\u2019",
+        "DeAndre Jordan `McLaughlin` out",
+        "DeAndre Jordan\u2032 McLaughlin out",
+        "DeAndre Jordan \u02bc McLaughlin out",
+    ],
 )
-def test_any_character_a_name_cannot_hold_separates_two_names(between):
-    # Separators were an allow-list: " - ", "&" and the like joined DeAndre Jordan and
-    # Jordan McLaughlin's surname into a third player.
-    linked = link_posts(
-        [post(f"DeAndre Jordan{between}McLaughlin out")], ["Jordan McLaughlin", "DeAndre Jordan"]
-    )
+def test_any_character_a_name_cannot_hold_separates_two_names(text):
+    # Only characters a name holds may sit between its words: a separator such as " - " or
+    # "&", or a quote mark not between two letters, must not join DeAndre Jordan and the
+    # surname after it into a third player, Jordan McLaughlin.
+    linked = link_posts([post(text)], ["Jordan McLaughlin", "DeAndre Jordan"])
     assert linked[0].players == ("DeAndre Jordan",)
 
 

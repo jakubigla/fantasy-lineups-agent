@@ -338,9 +338,13 @@ def _backups(
     return [name for *_, name in sorted(ranked)[: t.max_beneficiaries]]
 
 
-# Every apostrophe and hyphen a post may type becomes the plain one (fold has already
-# turned the non-breaking hyphen U+2011 into U+2010).
-_PLAIN_MARKS = str.maketrans(dict.fromkeys("’‘`′ʼ", "'") | {"\u2010": "-"})
+# ’ is an apostrophe wherever it sits, and U+2010 a hyphen (fold has already turned the
+# non-breaking hyphen U+2011 into U+2010).
+_PLAIN_MARKS = str.maketrans({"’": "'", "\u2010": "-"})
+# ‘ ` ′ ʼ are an apostrophe only between two letters (De‘Aaron). Elsewhere they quote:
+# ‘ ` ′ separate names, and a stray ʼ stays a letter no name holds (fold has turned
+# ″ ‴ ⁗ into primes, and U+1FEF into `).
+_INNER_APOSTROPHE = re.compile(r"(?<=[^\W\d_])[‘`′ʼ](?=[^\W\d_])")
 _POSSESSIVE = re.compile(r"'s\b")
 # A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
 _NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
@@ -353,7 +357,7 @@ def _plain(text: str) -> str:
     """``text`` folded, without invisible format characters (zero-width space, soft hyphen),
     with plain apostrophes and hyphens."""
     visible = "".join(c for c in fold(text) if unicodedata.category(c) != "Cf")
-    return visible.translate(_PLAIN_MARKS)
+    return _INNER_APOSTROPHE.sub("'", visible.translate(_PLAIN_MARKS))
 
 
 def _segments(text: str) -> list[str]:
