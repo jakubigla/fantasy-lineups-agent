@@ -24,6 +24,7 @@ breakout.
 """
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -39,7 +40,7 @@ from lineups_agent.models import (
     NbaPlayerLine,
     SocialPost,
 )
-from lineups_agent.names import normalize_name
+from lineups_agent.names import fold, normalize_name
 
 __all__ = ["EventThresholds", "detect", "link_posts"]
 
@@ -337,15 +338,30 @@ def _backups(
     return [name for *_, name in sorted(ranked)[: t.max_beneficiaries]]
 
 
-_POSSESSIVE = re.compile(r"['’]s\b")
+# ’ is an apostrophe wherever it sits, and U+2010 a hyphen (fold has already turned the
+# non-breaking hyphen U+2011 into U+2010).
+_PLAIN_MARKS = str.maketrans({"’": "'", "\u2010": "-"})
+# ‘ ` ′ ʼ are an apostrophe only between two letters (De‘Aaron). Elsewhere they quote:
+# ‘ ` ′ separate names, and a stray ʼ stays a letter no name holds (fold has turned
+# ″ ‴ ⁗ into primes, and U+1FEF into `).
+_INNER_APOSTROPHE = re.compile(r"(?<=[^\W\d_])[‘`′ʼ](?=[^\W\d_])")
+_POSSESSIVE = re.compile(r"'s\b")
 # A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
 _NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
-# A name never spans one of these; apostrophes and hyphens stay inside names.
-_SEPARATORS = re.compile(r"[.,;:!?()\[\]{}|/\\\"“”•–—\n]+")
+# A name holds only letters, digits, spaces, tabs, apostrophes and a hyphen between two
+# letters: anything else, a line break included, separates names.
+_SEPARATORS = re.compile(r"(?:[^\w \t'-]|_|(?<![^\W\d_])-|-(?![^\W\d_]))+")
+
+
+def _plain(text: str) -> str:
+    """``text`` folded, without invisible format characters (zero-width space, soft hyphen),
+    with plain apostrophes and hyphens."""
+    visible = "".join(c for c in fold(text) if unicodedata.category(c) != "Cf")
+    return _INNER_APOSTROPHE.sub("'", visible.translate(_PLAIN_MARKS))
 
 
 def _segments(text: str) -> list[str]:
-    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", text))
+    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", _plain(text)))
     return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
 
 

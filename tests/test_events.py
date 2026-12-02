@@ -437,6 +437,66 @@ def test_a_name_never_spans_a_separator(text, players):
     assert (linked[0].players if linked else ()) == players
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        *(
+            f"DeAndre Jordan{between}McLaughlin out"
+            for between in [" - ", " -", "- ", "--", " & ", "&", " + ", "*", "…", " ~ ", "="]
+            + [" < ", ">", "_", "#"]
+        ),
+        "DeAndre Jordan \u2018McLaughlin is ready\u2019",
+        "DeAndre Jordan `McLaughlin` out",
+        "DeAndre Jordan\u2032 McLaughlin out",
+        "DeAndre Jordan \u02bc McLaughlin out",
+    ],
+)
+def test_any_character_a_name_cannot_hold_separates_two_names(text):
+    # Only characters a name holds may sit between its words: a separator such as " - " or
+    # "&", or a quote mark not between two letters, must not join DeAndre Jordan and the
+    # surname after it into a third player, Jordan McLaughlin.
+    linked = link_posts([post(text)], ["Jordan McLaughlin", "DeAndre Jordan"])
+    assert linked[0].players == ("DeAndre Jordan",)
+
+
+@pytest.mark.parametrize(
+    ("text", "player"),
+    [
+        ("Karl-Anthony Towns (calf) is out", "Karl-Anthony Towns"),
+        ("De'Aaron Fox & Keldon Johnson start", "De'Aaron Fox"),
+        ("De’Aaron Fox’s minutes are up", "De'Aaron Fox"),
+        ("Out - P.J. Washington", "P.J. Washington"),
+        ("Jaren Jackson Jr. + Ja Morant", "Jaren Jackson Jr."),
+        ("Kasparas Jakuc\u030cionis (wrist) > questionable", "Kasparas Jakučionis"),
+        ("Cole\tAnthony starts", "Cole Anthony"),
+        ("JA MORANT'S ANKLE", "Ja Morant"),
+        ("JA MORANT’S ANKLE", "Ja Morant"),
+    ],
+)
+def test_hyphens_apostrophes_initials_suffixes_and_accents_stay_inside_a_name(text, player):
+    [lp] = link_posts([post(text)], [player])
+    assert lp.players == (player,)
+
+
+@pytest.mark.parametrize(
+    ("text", "player"),
+    [
+        ("Le\u200bBron James out", "LeBron James"),
+        ("Le\u00adBron James out", "LeBron James"),
+        ("Karl-Anthony\u200b Towns out", "Karl-Anthony Towns"),
+        ("De\u2018Aaron Fox out", "De'Aaron Fox"),
+        ("De`Aaron Fox out", "De'Aaron Fox"),
+        ("De\u2032Aaron Fox out", "De'Aaron Fox"),
+        ("De\u02bcAaron Fox out", "De'Aaron Fox"),
+        ("Karl\u2010Anthony Towns out", "Karl-Anthony Towns"),
+        ("Karl\u2011Anthony Towns out", "Karl-Anthony Towns"),
+    ],
+)
+def test_invisible_characters_and_other_apostrophes_and_hyphens_stay_inside_a_name(text, player):
+    [lp] = link_posts([post(text)], [player])
+    assert lp.players == (player,)
+
+
 def test_positions_must_be_given():
     with pytest.raises(TypeError):
         events.detect([NOV28])  # type: ignore[call-arg]
