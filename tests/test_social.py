@@ -1,5 +1,6 @@
 """ScrapeCreators Reddit client on a recorded response; no network."""
 
+import http.client
 import io
 import json
 import logging
@@ -160,6 +161,8 @@ def test_no_key_file_configured_reads_nothing(store):
         TimeoutError("timed out"),
         urllib.error.URLError(TimeoutError("timed out")),
         b"not json",
+        http.client.IncompleteRead(b'{"succ', 900),
+        http.client.BadStatusLine("NOT-HTTP"),
         b'{"success": false, "posts": []}',
         b'{"success": true}',
     ],

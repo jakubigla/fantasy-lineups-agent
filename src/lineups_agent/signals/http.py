@@ -4,6 +4,7 @@ Every signal request goes through ``get_json``. It refuses a URL on any other ho
 anything is sent, and it never follows a redirect, so a response can't move it elsewhere.
 """
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -78,7 +79,8 @@ def get_json(
         except urllib.error.HTTPError as e:
             if e.code < 500 or last:
                 raise SourceError(f"HTTP {e.code}", status=e.code) from None
-        except (OSError, ValueError) as e:  # URLError, timeouts, a broken connection
+        # URLError, timeouts, a broken connection; a body cut short or a bad status line
+        except (OSError, ValueError, http.client.HTTPException) as e:
             if last:
                 raise SourceError(_describe(e)) from None
     try:

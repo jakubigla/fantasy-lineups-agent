@@ -1,5 +1,6 @@
 """NBA.com live client and the pinned GET it uses, on recorded responses only."""
 
+import http.client
 import io
 import json
 import logging
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lineups_agent.signals import http
+from lineups_agent.signals import http as pinned
 from lineups_agent.signals.http import SourceError, get_json
 from lineups_agent.signals.nba_live import (
     CDN_HOST,
@@ -188,17 +189,17 @@ def test_get_json_sends_a_plain_get_with_no_cookie():
     assert get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=3, transport=t) == {"ok": 1}
     req, _ = t.requests[0]
     assert req.get_method() == "GET" and req.data is None
-    assert req.get_header("User-agent") == http.USER_AGENT
+    assert req.get_header("User-agent") == pinned.USER_AGENT
     assert not req.has_header("Cookie")
 
 
 def test_the_real_opener_follows_no_redirect_and_keeps_no_cookies():
-    handlers = {type(h) for h in http._OPENER.handlers}
+    handlers = {type(h) for h in pinned._OPENER.handlers}
     assert urllib.request.HTTPCookieProcessor not in handlers
     assert urllib.request.HTTPRedirectHandler not in handlers
     req = urllib.request.Request(SCOREBOARD_URL)
     with pytest.raises(urllib.error.HTTPError, match="redirect refused"):
-        http._NoRedirect().redirect_request(
+        pinned._NoRedirect().redirect_request(
             req, None, 302, "Found", Message(), "https://evil.example/"
         )
 
@@ -217,7 +218,7 @@ def test_the_real_transport_reads_the_body(monkeypatch):
         seen["timeout"] = timeout
         return Resp(b'{"a": 1}')
 
-    monkeypatch.setattr(http._OPENER, "open", fake_open)
+    monkeypatch.setattr(pinned._OPENER, "open", fake_open)
     assert get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=7) == {"a": 1}
     assert seen["timeout"] == 7
 
@@ -306,3 +307,22 @@ def test_the_cdn_pin_refuses_the_origin_and_the_origin_pin_refuses_the_rest(url)
         with pytest.raises(SourceError, match="refused"):
             get_json(url, host=ORIGIN_HOST, timeout_s=1, transport=t)
     assert t.requests == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.IncompleteRead(b'{"scoreb', 486),
+        http.client.BadStatusLine("NOT-HTTP"),
+        http.client.LineTooLong("header line"),
+        http.client.InvalidURL("bad"),
+    ],
+)
+def test_a_broken_response_is_a_source_failure_not_a_crash(error, caplog):
+    t = Transport(error, error)
+    with caplog.at_level(logging.WARNING):
+        assert NbaLive(transport=t).scoreboard() == ()
+    assert len(t.requests) == 2  # retried once, like a dropped connection
+    t = Transport(error, error)
+    assert NbaLive(transport=t).boxscore("0022600300") is None
+    assert len(caplog.records) == 2
