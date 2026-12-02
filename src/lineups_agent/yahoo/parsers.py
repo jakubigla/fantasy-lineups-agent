@@ -673,15 +673,13 @@ def parse_add_form(html: str) -> AddForm:
         if i.attributes.get("name")
     )
     add_ids = [value for name, value in hidden if name == "apid"]
-    if len(add_ids) != 1 or not add_ids[0].isdigit():
-        raise ParseError(page, "expected one numeric apid field")
+    if len(add_ids) != 1:
+        raise ParseError(page, f"expected one apid field, found {len(add_ids)}")
     add_row = _need(form.css_first("#statTable-add tbody tr"), page, "player to add")
     added_id, add_name, *_ = _player(add_row, page)
     if added_id != add_ids[0]:
         raise ParseError(page, f"apid {add_ids[0]} is not the player shown ({added_id})")
     drop_rows = form.css("table.statTable-drop tbody tr")
-    if not drop_rows:
-        raise ParseError(page, "no drop list")
     drop_names = {
         i.attributes.get("name") for tr in drop_rows for i in tr.css("input[type=checkbox]")
     }
