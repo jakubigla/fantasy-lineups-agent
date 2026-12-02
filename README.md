@@ -246,8 +246,10 @@ list). In shadow, nothing is added or dropped: the night summary lists each "wou
 with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
 shows the last watch pass. With `off`, none of these sources is read.
 
-Each pass is recorded under `<data>/nights/<fantasy date>/` for 30 days (Yahoo pages sanitized,
-with the pass's request log in `requests.json`). `uv run lineups adds-replay 2026-12-02` decides
+Each pass is recorded under `<data>/nights/<fantasy date>/` for 30 days (Yahoo pages sanitized
+as fixtures are). Its `requests.json` lists every request of the pass as
+`[method, url, "sent" | "blocked: <reason>"]`, Yahoo's as the guarded browser handed them on or
+blocked them. `uv run lineups adds-replay 2026-12-02` decides
 that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
 `claude_daily_cap`).
 

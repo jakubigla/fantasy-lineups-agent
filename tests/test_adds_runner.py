@@ -111,10 +111,13 @@ class Transport:
 
 
 class Yahoo:
-    """The roto session as a pass may see it, logging every method it is asked for."""
+    """The roto session as a pass may see it, logging every method it is asked for; ``sent``
+    is what its request hook would log (each page load as sent, and ``blocks``)."""
 
-    def __init__(self, fail: Exception | None = None) -> None:
+    def __init__(self, fail: Exception | None = None, blocks=()) -> None:
         self.log: list[tuple[str, str]] = []
+        self.sent: list[tuple[str, str, str]] = []
+        self.blocks = list(blocks)
         self.fail = fail
         self.pages = {
             urls.team(LID, "5", FDATE): (ROTO / "live" / "team_2902.html").read_text(),
@@ -123,6 +126,8 @@ class Yahoo:
 
     def fetch(self, url: str) -> PageResult:
         self.log.append(("GET", url))
+        self.sent.append(("GET", url, "sent"))
+        self.sent += self.blocks
         if self.fail is not None:
             raise self.fail
         if url not in self.pages:
@@ -150,7 +155,7 @@ class Opener:
         self.opened += 1
         if self.enter is not None:
             raise self.enter
-        yield self.yahoo, self.leagues
+        yield self.yahoo, self.leagues, self.yahoo.sent
 
 
 class Adviser:
@@ -256,9 +261,9 @@ def test_a_shadow_pass_on_recorded_signals_and_pages_would_add_and_never_posts(h
     assert [u for _, u in w.signal_log()][:2] == [SCOREBOARD, BOXSCORE]
     assert any("public.api.bsky.app" in u for _, u in w.signal_log())
     logged = list(result.requests)
-    assert logged == [*w.signal_log(), *w.yahoo.log]
-    assert all(m == "GET" for m, _ in logged)
-    assert not any("addplayer" in u for _, u in logged)
+    assert logged == [*((m, u, "sent") for m, u in w.signal_log()), *w.yahoo.sent]
+    assert all(m == "GET" and how == "sent" for m, _, how in logged)
+    assert not any("addplayer" in u for _, u, _ in logged)
 
     lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
     assert lines[0].startswith("04:30 would add Kyle Kuzma for Aaron Nesmith in League 7 — ")
@@ -279,11 +284,11 @@ def test_the_watcher_hands_yahoo_only_a_page_read(home):
     @contextlib.contextmanager
     def opener():
         yahoo = Spy()
-        yield yahoo, [LEAGUE]
+        yield yahoo, [LEAGUE], []
         seen.append(yahoo)
 
     w.watcher.run(NOW, SHADOW, opener)
-    reading = adds_runner._Reading(seen[0], [])
+    reading = adds_runner._Reading(seen[0])
     assert [n for n in dir(reading) if not n.startswith("_")] == ["fetch"]
 
 
@@ -452,7 +457,11 @@ def test_the_last_pass_status_counts_any_request_that_is_not_a_read(home):
         adds_per_league_day=2,
         adds_per_night=None,
     )
-    sent = (("GET", "https://a.example"), ("POST", "https://b.example"))
+    sent = (
+        ("GET", "https://a.example", "sent"),
+        ("POST", "https://b.example", "sent"),
+        ("POST", "https://c.example", "blocked: not a lineup save"),
+    )
     w.watcher._finish(SHADOW, empty, WatchResult("ok", None, requests=sent), {})
     assert json.loads(w.store.value(adds_runner.LAST_PASS))["posts_sent"] == 1
 
@@ -681,7 +690,7 @@ def test_the_recording_holds_the_pass_and_old_nights_go(home):
     out = json.loads((folder / "result.json").read_text())
     assert out["decisions"][0]["add"] == {"id": KUZMA, "name": "Kyle Kuzma"}
     assert {e["kind"] for e in out["events"]} == {"starter_out", "breakout"}
-    assert all(m == "GET" for m, _ in json.loads((folder / "requests.json").read_text()))
+    assert all(m == "GET" for m, _, _ in json.loads((folder / "requests.json").read_text()))
 
 
 SECRETS = ("GUIDSECRET123", "T0KEN", "Real League Name", "Real Team Name", "secret123")
@@ -927,3 +936,32 @@ def test_a_replay_uses_only_the_earlier_games_the_pass_had(home, monkeypatch, ca
     with caplog.at_level("WARNING", logger="lineups_agent.adds_runner"):
         replay(home / "nights", FDATE, ())
     assert "1 of the pass's 1 earlier games are gone from the history" in caplog.text
+
+
+def test_the_request_log_holds_yahoo_as_the_session_sent_or_blocked_it(home):
+    block = ("POST", "https://basketball.fantasysports.yahoo.com/nba/2902/x", "blocked: denied")
+    yahoo = Yahoo(blocks=[block])
+    result = World(home).run(yahoo=yahoo)
+    yahoo_log = [r for r in result.requests if "yahoo.com" in r[1]]
+    assert yahoo_log == [
+        ("GET", urls.team(LID, "5", FDATE), "sent"),
+        block,
+        ("GET", urls.free_agents(LID), "sent"),
+        block,
+    ]
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    assert [tuple(r) for r in json.loads((folder / "requests.json").read_text())] == list(
+        result.requests
+    )
+    status = json.loads(World(home).store.value(adds_runner.LAST_PASS))
+    assert status["posts_sent"] == 0  # a blocked POST was never sent
+
+
+def test_a_session_that_fails_mid_pass_still_logs_what_it_sent(home):
+    yahoo = Yahoo()
+    del yahoo.pages[urls.free_agents(LID)]  # 404: the pass ends with no league read
+    result = World(home).run(yahoo=yahoo)
+    assert [u for _, u, _ in result.requests if "yahoo.com" in u] == [
+        urls.team(LID, "5", FDATE),
+        urls.free_agents(LID),
+    ]

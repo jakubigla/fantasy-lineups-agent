@@ -176,21 +176,65 @@ def flush_blocks(
         )
 
 
+class RequestLog:
+    """While a log is open for an account (a watch pass's), every request its guarded
+    session let out (``sent``, as handed on) or the guard blocked, as
+    ``(method, url, "sent" | "blocked: <reason>")``. Called from Playwright callbacks: it
+    only appends."""
+
+    def __init__(self) -> None:
+        self._open: dict[Account, list[tuple[str, str, str]]] = {}
+
+    def sent(self, account: Account) -> Callable[[str, str], None]:
+        def record(method: str, url: str) -> None:
+            if (entries := self._open.get(account)) is not None:
+                entries.append((method, url, "sent"))
+
+        return record
+
+    def blocked(self, account: Account) -> BlockSink:
+        def record(method: str, url: str, reason: str, alarming: bool) -> None:
+            if (entries := self._open.get(account)) is not None:
+                entries.append((method, url, f"blocked: {reason}"))
+
+        return record
+
+    @contextmanager
+    def collect(self, account: Account) -> Iterator[list[tuple[str, str, str]]]:
+        entries: list[tuple[str, str, str]] = []
+        self._open[account] = entries
+        try:
+            yield entries
+        finally:
+            self._open.pop(account, None)
+
+
 def make_session_factory(
-    limits: Callable[[], Any], store: StateStore, blocks: Callable[[], GuardBlocks]
+    limits: Callable[[], Any],
+    store: StateStore,
+    blocks: Callable[[], GuardBlocks],
+    requests: Callable[[], RequestLog] = RequestLog,
 ) -> SessionFactory:
-    """The one way a BrowserSession is built: persistent page counter and guard
-    recorder. ``limits`` is called per session so a reloaded config applies."""
+    """The one way a BrowserSession is built: persistent page counter, guard recorder and
+    request log. ``limits`` is called per session so a reloaded config applies."""
     tz = ZoneInfo(load_config().local_tz)
     page_counter = store.page_counter(lambda: datetime.now(tz).date())
 
     def sessions(account: Account) -> BrowserSession:
+        guard = blocks().recorder(account)
+        logged = requests().blocked(account)
+
+        def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
+            guard(method, url, reason, alarming)
+            logged(method, url, reason, alarming)
+
         return BrowserSession(
             account,
             frozenset(),  # load_leagues / the daemon set the user's teams
             limits(),
-            blocks().recorder(account),
+            on_block,
             page_counter=page_counter,
+            on_request=requests().sent(account),
         )
 
     return sessions
@@ -239,6 +283,7 @@ class Daemon:
         self._watcher = watcher  # an AddsWatcher; None: no adds watch passes
         self._droppable = droppable  # None: no droppable upkeep on roster reads
         self.blocks = GuardBlocks()
+        self.requests = RequestLog()  # a watch pass's Yahoo requests, as sent or blocked
         self._watch_at: datetime | None = None
         self._watch_backfill = False  # a day pass's backfill still to run
         self._slate: Slate | None = None
@@ -706,11 +751,13 @@ class Daemon:
         )
 
     @contextmanager
-    def _adds_yahoo(self) -> Iterator[tuple[Any, list[LeagueInfo]]]:
-        """The roto session and its leagues, for a watch pass that needs Yahoo."""
+    def _adds_yahoo(self) -> Iterator[tuple[Any, list[LeagueInfo], list[tuple[str, str, str]]]]:
+        """The roto session, its leagues and the session's request log (every request as
+        sent or blocked), for a watch pass that needs Yahoo."""
         try:
-            with self._sessions("roto") as session:
-                yield session, self._leagues_for(session, "roto", self._now(), refresh=False)
+            with self.requests.collect("roto") as sent, self._sessions("roto") as session:
+                leagues = self._leagues_for(session, "roto", self._now(), refresh=False)
+                yield session, leagues, sent
         finally:
             self._flush_blocks("roto")
 
@@ -910,7 +957,9 @@ def main() -> int:
     notes = NotesStore(paths.notes_file())
     alerts = Alerts(store)
     adviser = Adviser(cfg.claude, store)
-    sessions = make_session_factory(lambda: daemon.cfg.limits, store, lambda: daemon.blocks)
+    sessions = make_session_factory(
+        lambda: daemon.cfg.limits, store, lambda: daemon.blocks, lambda: daemon.requests
+    )
     droppable = DroppableStore(paths.droppable_file())
     watcher = adds_runner.AddsWatcher(
         store, droppable=droppable, history=BoxScoreStore(), alert=alerts.alert

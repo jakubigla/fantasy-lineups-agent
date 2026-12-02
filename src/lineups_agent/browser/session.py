@@ -4,7 +4,9 @@ Every request any page of the context makes goes through ``guard.decide``;
 anything denied is aborted before it leaves the machine and reported to
 ``on_block(method, url, reason, alarming)``; ``alarming`` (``guard.is_alarming``)
 marks the agent itself trying something forbidden, while routine blocks
-(foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Traffic the route hook cannot see is shut off: service workers are
+(foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Anything allowed is
+reported, once handed on, to ``on_request(method, url)``: an observer, for a request log; it
+can't change or stop a request. Traffic the route hook cannot see is shut off: service workers are
 blocked at launch, SharedWorker is removed from every frame by an init script
 (its requests skip context routes; dedicated workers' requests do not), WebSockets
 are closed, popups are closed, and Chrome is told not to restore old tabs at
@@ -326,11 +328,13 @@ class BrowserSession:
         rng: random.Random | None = None,
         proxy: dict[str, str] | None = None,
         before_guard: Callable[[Any], None] | None = None,
+        on_request: Callable[[str, str], None] | None = None,
     ) -> None:
         self._account: Account = account
         self._own_teams = own_teams
         self._limits = limits
         self._on_block = on_block
+        self._on_request = on_request
         self._rules = rules or GuardRules.load()
         self._page_counter: PageCounter = page_counter or InMemoryPageCounter()
         self._sleep = sleep
@@ -454,6 +458,8 @@ class BrowserSession:
                 route.fallback()  # no other route in production: goes to the network
             except Exception:  # noqa: BLE001 - the page is gone; nothing was sent
                 log.debug("route.fallback failed for %s %s", method, url)
+                return
+            self._report_sent(method, url)
             return
         with suppress(Exception):  # already handled, or the page is gone
             route.abort("blockedbyclient")
@@ -494,6 +500,15 @@ class BrowserSession:
             log.debug("popup close failed", exc_info=True)
         finally:
             self._report_block("GET", url, "popup closed")
+
+    def _report_sent(self, method: str, url: str) -> None:
+        """Runs inside the route callback, after the request was handed on."""
+        if self._on_request is None:
+            return
+        try:
+            self._on_request(method, url)
+        except Exception:
+            log.exception("on_request callback failed")
 
     def _report_block(self, method: str, url: str, reason: str, alarming: bool = False) -> None:
         """Runs inside Playwright callbacks: no I/O beyond the log line here."""

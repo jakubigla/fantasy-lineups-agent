@@ -20,7 +20,7 @@ from lineups_agent.browser.session import (
     PageBudgetExceeded,
 )
 from lineups_agent.config import AddsConfig, Config, load_config
-from lineups_agent.daemon import Daemon
+from lineups_agent.daemon import Daemon, GuardBlocks, RequestLog, make_session_factory
 from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.models import KeptChoices, LeagueInfo, Move, RosterRow, TeamPage
@@ -1189,9 +1189,13 @@ class Watcher:
         if self.crash_at is not None and now >= self.crash_at:
             raise RuntimeError("watch broke")
         if self.open_yahoo:
-            with yahoo() as (session, leagues):
+            with yahoo() as (session, leagues, sent):
                 assert session.account == "roto"
                 self.leagues.append([lg.league_id for lg in leagues])
+                h = self.h_ref[0]
+                h.daemon.requests.sent("roto")("GET", "https://yahoo.example/team")
+                h.daemon.requests.sent("h2h")("GET", "https://yahoo.example/other")
+                self.sent = list(sent)
         h = self.h_ref[0]
         h.store.log(
             "adds_decision",
@@ -1276,6 +1280,7 @@ def test_a_watch_pass_gets_the_roto_session_and_its_leagues(make):
     h.run(dt(2026, 11, 25, 21, 10))
     assert w.leagues == [["83009"]]
     assert h.sessions[-2:] == [("roto", "open"), ("roto", "close")]
+    assert w.sent == [("GET", "https://yahoo.example/team", "sent")]  # roto's, as sent
 
 
 def test_stopping_the_daemon_stops_a_running_add_call(make):
@@ -1454,7 +1459,7 @@ def test_no_yahoo_tips_tonight_and_no_slate_means_no_watch(make):
 def test_a_request_the_guard_blocks_in_a_watch_pass_alerts_at_the_end_of_that_pass(make):
     class Blocked(Watcher):
         def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
-            with yahoo() as (session, leagues):
+            with yahoo() as (session, leagues, _sent):
                 h = self.h_ref[0]
                 h.daemon.blocks.recorder("roto")(
                     "POST", "https://basketball.fantasysports.yahoo.com/nba/83009/x", "denied", True
@@ -1495,3 +1500,38 @@ def test_watch_crashes_never_silence_a_lineup_crash(make):
     assert keys == {("adds:crash", False), ("crash", True)}  # status shows the quiet one
     summary = (h.summaries / "2026-11-25.md").read_text()
     assert "- watch pass: crashed: RuntimeError('watch broke') (00:00, then " in summary
+
+
+def test_the_request_log_keeps_what_an_open_accounts_session_sent_or_blocked():
+    requests = RequestLog()
+    requests.sent("roto")("GET", "https://a.example")  # no log open: not kept
+    with requests.collect("roto") as sent:
+        requests.sent("roto")("GET", "https://b.example")
+        requests.blocked("roto")("POST", "https://c.example", "not a lineup save", True)
+        requests.sent("h2h")("GET", "https://d.example")
+    requests.sent("roto")("GET", "https://e.example")
+    assert sent == [
+        ("GET", "https://b.example", "sent"),
+        ("POST", "https://c.example", "blocked: not a lineup save"),
+    ]
+
+
+def test_every_session_reports_to_the_guard_record_and_the_request_log(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    store = StateStore(tmp_path / "state.sqlite3")
+    blocks, requests = GuardBlocks(), RequestLog()
+    sessions = make_session_factory(lambda: CFG.limits, store, lambda: blocks, lambda: requests)
+    session = sessions("roto")
+    with requests.collect("roto") as sent:
+        session._on_request("GET", "https://a.example")
+        session._on_block("POST", "https://b.example", "denied", True)
+    assert sent == [
+        ("GET", "https://a.example", "sent"),
+        ("POST", "https://b.example", "blocked: denied"),
+    ]
+    assert blocks.drain("roto")[1] == [
+        {"method": "POST", "url": "https://b.example", "reason": "denied"}
+    ]
+    plain = make_session_factory(lambda: CFG.limits, store, lambda: blocks)("h2h")
+    plain._on_request("GET", "https://c.example")  # its own log, never open: nothing kept
+    store.close()

@@ -104,7 +104,9 @@ class Reader(Protocol):
 
 
 # Opens the roto account's Yahoo session: the session and the account's leagues.
-YahooOpener = Callable[[], AbstractContextManager[tuple[Any, Sequence[LeagueInfo]]]]
+Sent = list[tuple[str, str, str]]  # (method, URL, "sent" or "blocked: <reason>")
+# The roto session, its leagues and the session's own log of what it sent or blocked.
+YahooOpener = Callable[[], AbstractContextManager[tuple[Any, Sequence[LeagueInfo], Sent]]]
 
 
 class Writer(Protocol):
@@ -167,7 +169,9 @@ class WatchResult:
     events: tuple[Event, ...] = ()
     decisions: tuple[LeagueDecision, ...] = ()
     unread: tuple[tuple[str, str], ...] = ()  # (league id, why) for leagues not read
-    requests: tuple[tuple[str, str], ...] = ()  # (method, URL), every request of the pass
+    # (method, URL, "sent" or "blocked: <reason>"): every request of the pass, Yahoo's as
+    # its guarded session handed them on or blocked them.
+    requests: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -585,14 +589,13 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
 
 
 class _Reading:
-    """The only face of the Yahoo session a watch pass uses: a page read, logged."""
+    """The only face of the Yahoo session a watch pass uses: a page read. What it sends
+    is logged by the session itself (the opener's request log)."""
 
-    def __init__(self, session: Reader, requests: list[tuple[str, str]]) -> None:
+    def __init__(self, session: Reader) -> None:
         self._session = session
-        self._requests = requests
 
     def fetch(self, url: str) -> PageResult:
-        self._requests.append(("GET", url))
         return self._session.fetch(url)
 
 
@@ -716,8 +719,8 @@ class AddsWatcher:
             )
             self._status(now, {"mode": mode, "result": "refused", "reason": reason})
             return WatchResult("refused", None)
-        requests: list[tuple[str, str]] = []
-        transport = recording(lambda m, u: requests.append((m, u)), self._transport)
+        requests: Sent = []
+        transport = recording(lambda m, u: requests.append((m, u, "sent")), self._transport)
         nba = NbaLive(transport=transport)
         if backfill:
             self._backfill(nba, now, must_yield)
@@ -764,16 +767,17 @@ class AddsWatcher:
         cfg: Config,
         yahoo: YahooOpener,
         history: Sequence[NbaBoxScore],
-        requests: list[tuple[str, str]],
+        requests: Sent,
         writer: Writer | None,
         must_yield: Callable[[], bool],
     ) -> "_Outcome":
         """Read each roto league and decide, inside one Yahoo session, until a lineup check
         is due (``must_yield``)."""
         out = _Outcome(base, requests)
+        sent: Sent = []
         try:
-            with yahoo() as (session, leagues):
-                reader = _Reading(session, requests)
+            with yahoo() as (session, leagues, sent):
+                reader = _Reading(session)
                 reads: list[LeagueRead] = []
                 taken = self._taken(base.at, base.fdate)
                 ours = [
@@ -826,6 +830,7 @@ class AddsWatcher:
             out.result = "page_budget"
         except (FetchFailed, ParseError) as e:
             out.result = f"yahoo: {e}"
+        requests.extend(sent)
         return out
 
     def _read(
@@ -966,7 +971,7 @@ class AddsWatcher:
             "adds": would,
             "posts": posts,
             "requests": len(result.requests),
-            "posts_sent": sum(1 for m, _ in result.requests if m != "GET"),
+            "posts_sent": sum(1 for m, _, how in result.requests if m != "GET" and how == "sent"),
         }
         self._log(PASS, summary, now)
         self._status(now, {"mode": cfg.adds.mode, **summary})
@@ -991,7 +996,7 @@ def _hand_off(writer: Writer | None, session: Any, d: LeagueDecision) -> LeagueD
 @dataclass
 class _Outcome:
     inputs: PassInputs
-    requests: list[tuple[str, str]]
+    requests: Sent
     result: str = "ok"
     events: tuple[Event, ...] = ()
     decisions: tuple[LeagueDecision, ...] = ()
