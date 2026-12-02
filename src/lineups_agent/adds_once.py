@@ -135,9 +135,9 @@ def run_adds_once(
     session.expect_add_drop(league_id, add_id, drop_id)
 
     def record(saved: bool | None, posts: int, problem: str | None) -> None:
-        # Kept, perhaps kept, or sent at all (a slow roster may hide a kept save):
-        # every add/drop that reached Yahoo counts against the caps.
-        if saved is not False or posts:
+        # Kept, perhaps kept, or read back as not kept (a slow roster may hide a kept
+        # save): every add/drop that reached Yahoo counts against the caps.
+        if posts:
             store.bump(adds_counter(league_id), fdate)
         store.log(
             "add_drop",
