@@ -616,6 +616,19 @@ def test_posts_older_than_the_window_are_dropped(home):
     assert [p for p in recorded.inputs.posts if p.source == "x"] == [post(30)]
 
 
+def test_a_kept_post_is_dropped_once_it_ages_past_the_window(home):
+    early = NOW - timedelta(hours=18)  # the same fantasy date, early in it
+    old = post(18 * 60 + 30)  # 30 minutes old at the first pass, 18.5 hours at the second
+    w = World(home, posts=(old,))
+    w.run(now=early)
+    (first,) = load_night(home / "nights", FDATE)
+    assert [p for p in first.inputs.posts if p.source == "x"] == [old]
+    w.x_posts = ()
+    w.run()
+    (last,) = [r for r in load_night(home / "nights", FDATE) if r.inputs.at == NOW]
+    assert [p for p in last.inputs.posts if p.source == "x"] == []
+
+
 def test_a_source_that_raises_costs_only_its_posts(home):
     w = World(home)
 
