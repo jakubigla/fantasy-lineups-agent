@@ -24,8 +24,9 @@ def notify(title: str, body: str, runner=subprocess.run) -> None:
         print(f"notification failed: {exc}", file=sys.stderr)
 
 
-# Alerts the user must act on; everything else is logged only (status, nightly summary).
-NOTIFY_PREFIXES = ("login:", "guard:")
+# Alerts the user must act on, and every roster change (a roto add/drop, ADR 0002);
+# everything else is logged only (status, nightly summary).
+NOTIFY_PREFIXES = ("login:", "guard:", "roster:")
 NOTIFY_KEYS = frozenset({"crash", "battery"})
 
 

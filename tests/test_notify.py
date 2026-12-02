@@ -73,11 +73,20 @@ def test_only_actionable_alerts_notify(store):
         "save_failed:1",
         "login:h2h",
         "guard:roto",
+        "roster:2902:6702",
+        "roster:2902",
         "crash",
         "battery",
     ):
         assert alerts.alert(key, key, "body", T0) is True
-    assert sent == ["login:h2h", "guard:roto", "crash", "battery"]
+    assert sent == [
+        "login:h2h",
+        "guard:roto",
+        "roster:2902:6702",
+        "roster:2902",
+        "crash",
+        "battery",
+    ]
     logged = {e["payload"]["key"]: e["payload"] for e in store.events(T0, ["alert"])}
     assert logged["fetch:1"]["sent"] is True and logged["fetch:1"]["notified"] is False
     assert logged["crash"]["notified"] is True

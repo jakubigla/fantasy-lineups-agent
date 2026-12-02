@@ -13,17 +13,25 @@ import os
 import socket
 import subprocess
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from lineups_agent import cli, paths
 from lineups_agent.browser import login as login_mod
-from lineups_agent.browser.guard import GuardRules
+from lineups_agent.browser.guard import AddDrop, GuardRules
 from lineups_agent.browser.session import (
+    ADD_FORM,
+    SET_DROP_JS,
+    SUBMIT_JS,
     BrowserBusy,
     BrowserSession,
     FetchFailed,
@@ -31,12 +39,15 @@ from lineups_agent.browser.session import (
     MissingRoster,
     NeedsLogin,
     PageBudgetExceeded,
+    PageResult,
     ProfileLock,
+    add_form_problem,
     detect_auth_problem,
     disable_session_restore,
     il_player_slots,
 )
 from lineups_agent.config import Limits
+from lineups_agent.yahoo.parsers import parse_add_form
 
 BASE = "https://basketball.fantasysports.yahoo.com"
 TEAM_URL = f"{BASE}/nba/51006/9"
@@ -816,3 +827,385 @@ def test_submit_lineup_fails_closed_without_roster(home, proxy, page):
     with open_session(stub, proxy) as session, pytest.raises(FetchFailed):
         session.submit_lineup(TEAM_URL, FULL_FIELDS)
     assert stub.posts == []
+
+
+# -- the add/drop save (a fake Yahoo; the POST still goes through the route hook) ----
+
+ADDS_FIX = Path(__file__).parent / "fixtures/yahoo/roto"
+ADD_HTML = (ADDS_FIX / "adds/addplayer_2902.html").read_text()
+ROSTER_HTML = (ADDS_FIX / "live/team_2902.html").read_text()
+ADD_POST_URL = f"{BASE}/nba/2902/5/addplayer"
+ROTO_OWN = frozenset({("2902", "5")})
+ADD, DROP = "6702", "5012"  # a free agent; a roster player (Damian Lillard)
+KEPT_HTML = ROSTER_HTML.replace(f'data-ys-playerid="{DROP}"', f'data-ys-playerid="{ADD}"')
+DEC_3 = date(2026, 12, 3)
+
+
+def _form_data(html_text: str, drop: str | None) -> list[list[str]]:
+    form = parse_add_form(html_text)
+    return [list(p) for p in form.hidden] + ([["dpid", drop]] if drop else [])
+
+
+class FakeYahoo:
+    """Stands in for the page and ``_load``: serves the add page and the team pages
+    from ``add_pages`` / ``team_pages`` (each read takes the next), and sends the
+    add form's POST through the session's real route hook, so the guard decides."""
+
+    def __init__(self, session, add_pages=(ADD_HTML,), team_pages=(ROSTER_HTML,), **kw):
+        self.session = session
+        self.add_pages, self.team_pages = list(add_pages), list(team_pages)
+        self.posts: list[str] = []
+        self.reads: list[str] = []
+        self.blocked: list[tuple] = []
+        self.outgoing = kw.get("outgoing")  # what the form would send; None: as read
+        self.set_error = kw.get("set_error")
+        self.load_error = kw.get("load_error")
+        self.read_error = kw.get("read_error")
+        self.html = ""
+        session._page = self
+        session._load = self._load
+        session.fetch_add_page = self._add_page
+        session.fetch = self._fetch
+
+    def _page_result(self, url, body):
+        return PageResult(url, url, body, datetime.now(UTC))
+
+    def _add_page(self, league, yahoo_id):
+        self.reads.append(f"add {league} {yahoo_id}")
+        self.html = self.add_pages.pop(0) if len(self.add_pages) > 1 else self.add_pages[0]
+        return self._page_result(f"{BASE}/nba/{league}/addplayer?apid={yahoo_id}", self.html)
+
+    def _fetch(self, url):
+        self.reads.append(f"team {url}")
+        if self.read_error is not None:
+            raise self.read_error
+        body = self.team_pages.pop(0) if len(self.team_pages) > 1 else self.team_pages[0]
+        return self._page_result(url, body)
+
+    # the page
+    def evaluate(self, script, arg=None):
+        if script == SET_DROP_JS:
+            if self.set_error is not None:
+                raise self.set_error
+            self.drop = arg[2]
+            return self.outgoing if self.outgoing is not None else _form_data(self.html, arg[2])
+        assert script == SUBMIT_JS and arg == ADD_FORM
+        body = urlencode([tuple(p) for p in _form_data(self.html, self.drop)])
+        request = _FakeRequest(ADD_POST_URL, "POST", post_data=body, headers=FORM_HEADERS)
+        route = _FakeRoute()
+        self.session._on_route(route, request)
+        if route.calls == ["fallback"]:
+            self.posts.append(body)
+        else:
+            self.aborted = True
+        return None
+
+    @contextmanager
+    def expect_navigation(self, wait_until):
+        self.aborted = False
+        nav = SimpleNamespace(value=None)
+        yield nav
+        nav.value = "response"
+
+    def _load(self, url, navigate):
+        navigate()
+        if self.aborted:
+            raise FetchFailed("roto", "navigation blocked by guard")
+        if self.load_error is not None:
+            raise self.load_error
+        return 200, self._page_result(url, "<p>after the POST</p>")
+
+
+FORM_HEADERS = {"content-type": "application/x-www-form-urlencoded"}
+
+
+def add_session(mode="live", account="roto", blocks=None):
+    def on_block(method, url, reason, alarming):
+        if blocks is not None:
+            blocks.append((method, url, reason, alarming))
+
+    return BrowserSession(account, ROTO_OWN, FAST, on_block, adds_mode=mode)
+
+
+def submit(session, drop=DROP, alerts=None):
+    session.expect_add_drop("2902", ADD, drop)
+    sink = alerts if alerts is not None else []
+    return session.submit_add_drop("2902", "5", DEC_3, alert=lambda k, t, b: sink.append((k, t, b)))
+
+
+def test_add_drop_saved_when_the_team_page_shows_the_add_and_not_the_drop():
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, result.problem) == (True, 1, None)
+    [body] = yahoo.posts
+    assert parse_qs(body) == {
+        "stage": ["2"],
+        "crumb": ["X"],
+        "stat1": ["P"],
+        "stat2": ["P"],
+        "apid": [ADD],
+        "dpid": [DROP],
+    }
+    assert yahoo.reads == [
+        f"add 2902 {ADD}",
+        f"team {BASE}/nba/2902/5?date=2026-12-03&stat1=K",
+    ]
+    assert [label for label, _ in result.pages] == ["add_page", "response", "team"]
+    [(key, title, body)] = alerts
+    assert key == f"roster:2902:{ADD}" and title == "Roster changed"
+    assert "Jalen Williams" in body and "Damian Lillard" in body
+    assert session._armed_add_drop is None and session._registered is None
+
+
+def test_add_drop_rejected_twice_is_sent_twice_then_a_roster_alert():
+    session = add_session()
+    yahoo = FakeYahoo(session)  # the team page never changes
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts) == (False, 2)
+    assert len(yahoo.posts) == 2  # one retry, no third POST
+    assert [r.split()[0] for r in yahoo.reads] == ["add", "team", "add", "team"]
+    assert "did not keep" in result.problem
+    [(key, title, _)] = alerts
+    assert (key, title) == ("roster:2902", "Add/drop not saved")
+
+
+def test_add_drop_kept_on_the_retry_is_saved():
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, KEPT_HTML])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
+    assert [k for k, _, _ in alerts] == [f"roster:2902:{ADD}"]
+
+
+DROP_BOX = f'<input type="checkbox" name="dpid" value="{DROP}" id="checkbox-{DROP}">'
+
+
+@pytest.mark.parametrize(
+    ("page", "why"),
+    [
+        (ADD_HTML.replace(DROP_BOX, DROP_BOX[:-1] + " disabled>"), "won't let Damian Lillard"),
+        (ADD_HTML.replace(DROP_BOX, ""), "won't let Damian Lillard"),
+        (
+            ADD_HTML.replace(f'data-ys-playerid="{DROP}"', 'data-ys-playerid="99"').replace(
+                DROP_BOX, DROP_BOX.replace(DROP, "99")
+            ),
+            "not offered",
+        ),
+        (ADD_HTML.replace('id="add-drop-players-form"', 'id="x"'), "could not read"),
+        (ADD_HTML.replace("/nba/2902/5/addplayer", "/nba/2902/6/addplayer"), "not team 2902/5"),
+        (ADD_HTML.replace('name="crumb"', 'name="bid"'), "unexpected fields"),
+        (ADD_HTML.replace('value="10278"', f'value="{ADD}"', 1), "could not read"),
+    ],
+    ids=["disabled", "no-box", "not-offered", "unreadable", "other-team", "odd-field", "odd-box"],
+)
+def test_add_drop_refused_on_the_add_page_sends_nothing(page, why):
+    session = add_session()
+    yahoo = FakeYahoo(session, add_pages=[page])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, yahoo.posts) == (False, 0, [])
+    assert why in result.problem
+    assert yahoo.reads == [f"add 2902 {ADD}"]  # no team read: nothing to check
+    assert alerts == []
+
+
+def test_add_form_problem_checks_the_add_and_the_roster():
+    form = parse_add_form(ADD_HTML)
+    pair = AddDrop("2902", ADD, DROP)
+    assert add_form_problem(form, "2902", "5", pair) is None
+    assert "not 6703" in add_form_problem(form, "2902", "5", AddDrop("2902", "6703", DROP))
+    on_roster = dataclasses.replace(
+        form,
+        drop_options=(*form.drop_options, dataclasses.replace(form.drop_options[0], yahoo_id=ADD)),
+    )
+    assert "already on the roster" in add_form_problem(on_roster, "2902", "5", pair)
+    assert add_form_problem(form, "2902", "5", AddDrop("2902", ADD, None)) is None
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_add_drop_outside_live_mode_is_refused_by_the_guard(mode):
+    blocks: list = []
+    session = add_session(mode, blocks=blocks)
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, yahoo.posts) == (False, 0, [])
+    assert "guard refused" in result.problem
+    assert yahoo.reads == [f"add 2902 {ADD}"]  # one try: nothing left, nothing to retry
+    [(method, url, reason, alarming)] = blocks
+    assert (method, url, alarming) == ("POST", ADD_POST_URL, True)  # a guard: alert
+    assert "adds mode" in reason
+    assert alerts == []
+    assert session._armed_add_drop is None
+
+
+def test_add_drop_form_that_would_send_something_else_is_not_sent():
+    session = add_session()
+    extra = [*_form_data(ADD_HTML, DROP), ["claim", "1"]]
+    yahoo = FakeYahoo(session, outgoing=extra)
+    result = submit(session)
+    assert (result.posts, yahoo.posts) == (0, [])
+    assert "does not match" in result.problem
+
+
+def test_add_drop_form_the_page_refuses_to_tick_is_not_sent():
+    session = add_session()
+    yahoo = FakeYahoo(session, set_error=PlaywrightError("no enabled drop box"))
+    result = submit(session)
+    assert (result.posts, yahoo.posts) == (0, [])
+    assert "no enabled drop box" in result.problem
+
+
+def test_add_drop_post_that_failed_after_leaving_is_checked_on_the_team_page():
+    session = add_session()
+    yahoo = FakeYahoo(
+        session, team_pages=[KEPT_HTML], load_error=FetchFailed("roto", "unsafe redirect")
+    )
+    result = submit(session)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 1, 1)
+    assert [label for label, _ in result.pages] == ["add_page", "team"]
+
+
+def test_add_drop_unconfirmed_when_the_team_page_cannot_be_read():
+    session = add_session()
+    FakeYahoo(session, read_error=FetchFailed("roto", 503))
+    alerts: list = []
+    with pytest.raises(FetchFailed):
+        submit(session, alerts=alerts)
+    [(key, title, body)] = alerts
+    assert (key, title) == ("roster:2902", "Add/drop not confirmed")
+    assert "Check the roster" in body
+
+
+def test_add_without_a_drop_posts_no_dpid():
+    session = add_session()
+    added = ROSTER_HTML.replace(
+        "</tbody>", f'<tr><td><a class="name" data-ys-playerid="{ADD}">J</a></td></tr></tbody>', 1
+    )
+    yahoo = FakeYahoo(session, team_pages=[added])
+    result = submit(session, drop=None)
+    assert result.saved
+    [body] = yahoo.posts
+    assert "dpid" not in parse_qs(body) and parse_qs(body)["apid"] == [ADD]
+
+
+def test_submit_add_drop_needs_a_registration_for_that_league_and_an_own_team():
+    session = add_session()
+    FakeYahoo(session, team_pages=[KEPT_HTML])
+    with pytest.raises(ValueError, match="no add/drop registered"):
+        session.submit_add_drop("2902", "5", DEC_3, alert=lambda *a: None)
+    session.expect_add_drop("2903", ADD, DROP)
+    with pytest.raises(ValueError, match="no add/drop registered"):
+        session.submit_add_drop("2902", "5", DEC_3, alert=lambda *a: None)
+    session.expect_add_drop("2902", ADD, DROP)
+    with pytest.raises(ValueError, match="not an own team"):
+        session.submit_add_drop("2902", "6", DEC_3, alert=lambda *a: None)
+    # Each registration is used up by one submit, whatever happened.
+    with pytest.raises(ValueError, match="no add/drop registered"):
+        session.submit_add_drop("2902", "5", DEC_3, alert=lambda *a: None)
+
+
+@pytest.mark.parametrize(
+    ("league", "add", "drop", "match"),
+    [
+        ("2902", "06702", DROP, "Yahoo ids"),
+        ("2902", ADD, "", "Yahoo ids"),
+        ("29a", ADD, DROP, "Yahoo ids"),
+        ("2902", ADD, ADD, "both"),
+    ],
+)
+def test_expect_add_drop_refuses_bad_ids(league, add, drop, match):
+    with pytest.raises(ValueError, match=match):
+        add_session().expect_add_drop(league, add, drop)
+
+
+def test_expect_add_drop_refuses_the_h2h_account():
+    with pytest.raises(ValueError, match="h2h account never adds"):
+        add_session(account="h2h").expect_add_drop("2902", ADD, DROP)
+
+
+# -- the add/drop save in a real Chrome --------------------------------------------
+
+ADD_URL = f"{BASE}/nba/2902/addplayer?apid={ADD}"
+VERIFY_URL = f"{BASE}/nba/2902/5?date=2026-12-03&stat1=K"
+
+
+def open_add_session(stub, proxy, blocks=None, mode="live"):
+    session = open_session(stub, proxy, blocks, account="roto", adds_mode=mode)
+    session.set_own_teams(ROTO_OWN)
+    return session
+
+
+@pytest.mark.browser
+def test_browser_add_drop_posts_the_registered_pair_and_checks_the_roster(home, proxy):
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): html("<p>done</p>"),
+            VERIFY_URL: html(KEPT_HTML),
+        }
+    )
+    blocks: list = []
+    alerts: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts) == (True, 1)
+    [(url, body, headers)] = stub.posts
+    assert url == ADD_POST_URL
+    assert headers["content-type"].startswith("application/x-www-form-urlencoded")
+    assert parse_qs(body) == {
+        "stage": ["2"],
+        "crumb": ["X"],
+        "stat1": ["P"],
+        "stat2": ["P"],
+        "apid": [ADD],
+        "dpid": [DROP],
+    }
+    assert [s for s in stub.seen if "/nba/2902" in s] == [
+        f"GET {ADD_URL}",
+        f"POST {ADD_POST_URL}",
+        f"GET {VERIFY_URL}",
+    ]
+    assert not any(b[0] == "POST" for b in blocks)
+    assert [k for k, _, _ in alerts] == [f"roster:2902:{ADD}"]
+
+
+@pytest.mark.browser
+def test_browser_add_drop_rejected_twice_sends_two_posts(home, proxy):
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): html("<p>error</p>"),
+            VERIFY_URL: html(ROSTER_HTML),
+        }
+    )
+    alerts: list = []
+    with open_add_session(stub, proxy) as session:
+        result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(stub.posts)) == (False, 2, 2)
+    assert [k for k, _, _ in alerts] == ["roster:2902"]
+
+
+@pytest.mark.browser
+def test_browser_add_drop_in_shadow_mode_never_leaves(home, proxy):
+    stub = Stub({ADD_URL: html(ADD_HTML), ("POST", ADD_POST_URL): html("<p>done</p>")})
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks, mode="shadow") as session:
+        result = submit(session)
+    assert (result.saved, result.posts, stub.posts) == (False, 0, [])
+    assert "guard refused" in result.problem
+    assert [b[:2] for b in blocks if b[0] == "POST"] == [("POST", ADD_POST_URL)]
+
+
+@pytest.mark.browser
+def test_browser_add_drop_not_droppable_sends_nothing(home, proxy):
+    page = ADD_HTML.replace(DROP_BOX, DROP_BOX[:-1] + " disabled>")
+    stub = Stub({ADD_URL: html(page), ("POST", ADD_POST_URL): html("<p>done</p>")})
+    with open_add_session(stub, proxy) as session:
+        result = submit(session)
+    assert (result.saved, result.posts, stub.posts) == (False, 0, [])
+    assert "won't let" in result.problem

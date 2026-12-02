@@ -528,6 +528,23 @@ def lineup_of(page: TeamPage) -> Lineup:
     return {row.yahoo_id: row.slot for row in page.rows}
 
 
+def roster_ids(html: str) -> frozenset[str]:
+    """The Yahoo ids of every player on a team page's roster table (IL rows too), to
+    check an add/drop on the page read after it. A page without the table or without
+    a player in it raises: it can't confirm anything."""
+    page = "team page"
+    table = _need(LexborHTMLParser(html).css_first("table#statTable0"), page, "table#statTable0")
+    ids: set[str] = set()
+    for link in table.css("tbody tr a.name"):
+        yahoo_id = link.attributes.get("data-ys-playerid") or ""
+        if not yahoo_id.isdigit():
+            raise ParseError(page, f"player link without an id ({yahoo_id!r})")
+        ids.add(yahoo_id)
+    if not ids:
+        raise ParseError(page, "no players on the roster table")
+    return frozenset(ids)
+
+
 # --- available players ------------------------------------------------------
 
 _TEAM_POSITIONS = re.compile(r"([A-Za-z]+) - ([A-Za-z,]+)")

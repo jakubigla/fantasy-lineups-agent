@@ -14,8 +14,8 @@ The Playwright page and context stay private. Nothing may use their
 APIRequestContext (``page.request`` / ``context.request``: it sends requests with
 the logged-in cookies and bypasses every route), add its own routes (they would
 run before the guard), or navigate directly (that skips pacing, the page budget
-and the redirect checks). All traffic goes through ``fetch``, ``fetch_add_page`` and
-``submit_lineup``.
+and the redirect checks). All traffic goes through ``fetch``, ``fetch_add_page``,
+``submit_lineup`` and ``submit_add_drop``.
 
 Logging in happens outside Playwright, in a plain Chrome on the same profile
 (``lineups login <account>``); this session only reuses the saved cookies.
@@ -50,7 +50,9 @@ from selectolax.lexbor import LexborHTMLParser
 
 from lineups_agent import paths
 from lineups_agent.browser.guard import (
+    PLAYER_ID,
     READ_METHODS,
+    AddDrop,
     GuardRules,
     RequestInfo,
     decide,
@@ -58,9 +60,11 @@ from lineups_agent.browser.guard import (
     is_alarming,
     normalize_host,
 )
-from lineups_agent.config import Limits
+from lineups_agent.config import AddsMode, Limits
+from lineups_agent.models import AddForm
 from lineups_agent.paths import Account
 from lineups_agent.yahoo import urls
+from lineups_agent.yahoo.parsers import ParseError, parse_add_form, roster_ids
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +123,27 @@ DISABLE_FIELDS_JS = """([selector, names]) => {
 }"""
 SUBMIT_JS = "(selector) => document.querySelector(selector).submit()"
 DIGITS = re.compile(r"[0-9]+", re.ASCII)
+ADD_FORM = "form#add-drop-players-form"
+# The add/drop form's hidden fields, as recorded (docs/discovery.md): the guard's
+# [add_drop_post] lets out exactly these plus the registered dpid.
+ADD_FORM_HIDDEN = ("stage", "crumb", "stat1", "stat2", "apid")
+# A rejected add/drop is sent once more at most: two POSTs per registration.
+MAX_ADD_DROP_POSTS = 2
+# Unticks every drop box of the add form, ticks the one for ``drop`` (none when
+# null), fires no event, and returns exactly what form.submit() would send.
+SET_DROP_JS = """([selector, field, drop]) => {
+  const form = document.querySelector(selector);
+  if (!form) throw new Error("no form " + selector);
+  const boxes = Array.from(form.elements).filter(
+    (el) => el.name === field && el.type === "checkbox");
+  for (const box of boxes) box.checked = false;
+  if (drop !== null) {
+    const box = boxes.find((el) => el.value === drop);
+    if (!box || box.disabled) throw new Error("no enabled drop box for " + drop);
+    box.checked = true;
+  }
+  return Array.from(new FormData(form).entries()).map(([k, v]) => [k, String(v)]);
+}"""
 
 
 class BrowserBusy(Exception):
@@ -219,6 +244,55 @@ def chrome_binary() -> Path:
 
 class MissingRoster(ValueError):
     """The page has no ``table#statTable0`` or no ``form#roster-edit-form``."""
+
+
+class _NotSent(Exception):
+    """The add/drop POST never left the machine (refused before it, or by the guard)."""
+
+
+@dataclass(frozen=True)
+class AddDropResult:
+    """What ``submit_add_drop`` did. ``posts`` counts the POSTs that may have
+    reached Yahoo; ``problem`` says why nothing was saved; ``pages`` holds every
+    page read or answered on the way, labelled ``add_page``, ``response`` or
+    ``team``, for the record."""
+
+    saved: bool
+    posts: int
+    problem: str | None
+    pages: tuple[tuple[str, PageResult], ...]
+
+
+def add_form_problem(form: AddForm, league: str, team: str, pair: AddDrop) -> str | None:
+    """Why the add page just read must not be submitted for ``pair``, or None.
+
+    The form posts to the own team's ``addplayer``, adds the registered player, has
+    exactly the recorded hidden fields, and offers the registered drop as droppable
+    (``DropOption.droppable``); the player to add is not on the drop list already.
+    """
+    if form.action != f"/nba/{league}/{team}/addplayer":
+        return f"the add page's form posts to {form.action}, not team {league}/{team}"
+    if form.add_id != pair.add_id:
+        return f"the add page is for player {form.add_id}, not {pair.add_id}"
+    names = sorted(name for name, _ in form.hidden)
+    if names != sorted(ADD_FORM_HIDDEN):
+        return f"the add page's form has unexpected fields {names}"
+    if any(d.yahoo_id == pair.add_id for d in form.drop_options):
+        return f"{form.add_name} is already on the roster"
+    if pair.drop_id is None:
+        return None
+    option = next((d for d in form.drop_options if d.yahoo_id == pair.drop_id), None)
+    if option is None:
+        return f"drop {pair.drop_id} is not offered on Yahoo's add page"
+    if not option.droppable:
+        return f"Yahoo won't let {option.name} ({pair.drop_id}) be dropped now"
+    return None
+
+
+def _describe(form: AddForm, pair: AddDrop) -> str:
+    drop = next((d.name for d in form.drop_options if d.yahoo_id == pair.drop_id), None)
+    text = f"add {form.add_name} ({pair.add_id})"
+    return text + (f", drop {drop} ({pair.drop_id})" if pair.drop_id is not None else "")
 
 
 def il_player_slots(html: str, *, strict: bool = False) -> dict[str, str]:
@@ -326,7 +400,10 @@ class BrowserSession:
         rng: random.Random | None = None,
         proxy: dict[str, str] | None = None,
         before_guard: Callable[[Any], None] | None = None,
+        adds_mode: AddsMode = "off",
     ) -> None:
+        """``adds_mode`` is handed to the guard with every request: the add/drop
+        POST leaves only while it is ``live`` (``[add_drop_post]``)."""
         self._account: Account = account
         self._own_teams = own_teams
         self._limits = limits
@@ -348,6 +425,14 @@ class BrowserSession:
         # The add/drop page URL fetch_add_page is loading: the guard lets out that
         # one top-frame request, then it is cleared.
         self._armed_add_page: str | None = None
+        self._adds_mode = adds_mode
+        # The add/drop expect_add_drop registered, for the next submit_add_drop only.
+        self._registered: AddDrop | None = None
+        # That add/drop while submit_add_drop is posting it: the guard lets out one
+        # POST of exactly it, then it is cleared.
+        self._armed_add_drop: AddDrop | None = None
+        # POSTs the route hook has let out, so a failed submit knows whether one left.
+        self._posts_out = 0
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -438,10 +523,15 @@ class BrowserSession:
                 account=self._account,
                 top_frame=top_frame,
                 armed_add_page=self._armed_add_page,
+                adds_mode=self._adds_mode,
+                armed_add_drop=self._armed_add_drop,
             )
             allowed, reason = verdict.allowed, verdict.reason
             if allowed and url == self._armed_add_page:
                 self._armed_add_page = None  # one request per arming
+            if allowed and method.upper() == "POST":
+                self._posts_out += 1
+                self._armed_add_drop = None  # one POST per registration
             if not allowed:
                 alarming = is_alarming(info, self._rules, top_frame=top_frame)
             if not allowed and top_frame and is_login_url(url, self._rules):
@@ -669,4 +759,132 @@ class BrowserSession:
         status, result = self._load(page_url, navigate)
         if status >= 400:
             raise FetchFailed(self._account, status)
+        return result
+
+    def expect_add_drop(self, league: str, add_id: str, drop_id: str | None) -> None:
+        """Register the one add/drop ``validate_add`` passed, for the next
+        ``submit_add_drop`` in ``league`` only: the guard lets out a POST of exactly
+        this add and drop (``drop_id`` None: no drop), once per attempt, and
+        nothing else under ``addplayer``. Which add and drop are allowed (a free
+        agent, a player on the droppable list) is the caller's check."""
+        ids = [league, add_id] + ([drop_id] if drop_id is not None else [])
+        if not all(PLAYER_ID.fullmatch(i) for i in ids):
+            raise ValueError(f"add/drop ids must be Yahoo ids: {ids}")
+        if add_id == drop_id:
+            raise ValueError(f"player {add_id} can't be both the add and the drop")
+        if self._account not in self._rules.add_drop_accounts:
+            raise ValueError(f"the {self._account} account never adds or drops")
+        self._registered = AddDrop(league, add_id, drop_id)
+
+    def submit_add_drop(
+        self,
+        league: str,
+        team: str,
+        verify_date: date | None,
+        *,
+        alert: Callable[[str, str, str], None],
+    ) -> AddDropResult:
+        """Save the registered add/drop on own team ``league``/``team``, and check it.
+
+        Uses up the registration (``expect_add_drop``). Each attempt reads the add
+        page fresh (``fetch_add_page``), refuses it unless ``add_form_problem`` finds
+        nothing (the drop offered and droppable there), ticks the drop, checks the
+        form would send exactly the recorded fields, and posts it with the guard
+        armed for that one POST. Then the team page for ``verify_date`` (the day the
+        add takes effect) is read again: the save holds only if it shows the add and
+        not the drop. A save Yahoo did not keep is sent once more at most.
+
+        ``alert(key, title, body)`` gets a ``roster:`` alert for every outcome after a
+        POST: saved, not kept twice, or unconfirmed (the re-read failed; its error is
+        raised after the alert). A refusal before any POST alerts nothing: the reason
+        is in the result. Pacing and the page budget hold for every load.
+        """
+        pair, self._registered = self._registered, None
+        if pair is None or pair.league != league:
+            raise ValueError(f"no add/drop registered for league {league}")
+        if (league, team) not in self._own_teams:
+            raise ValueError(f"{league}/{team} is not an own team")
+        pages: list[tuple[str, PageResult]] = []
+        posts = 0
+        what = f"add {pair.add_id}"
+        problem = "not sent"
+
+        def done(saved: bool, why: str | None) -> AddDropResult:
+            return AddDropResult(saved, posts, why, tuple(pages))
+
+        while posts < MAX_ADD_DROP_POSTS:
+            page = self.fetch_add_page(league, pair.add_id)
+            pages.append(("add_page", page))
+            try:
+                form = parse_add_form(page.html)
+            except ParseError as exc:
+                problem = f"could not read the add page: {exc}"
+                break
+            refused = add_form_problem(form, league, team, pair)
+            if refused is not None:
+                problem = refused
+                break
+            what = _describe(form, pair)
+            try:
+                response = self._post_add_drop(form, pair)
+            except _NotSent as exc:
+                problem = str(exc)
+                break
+            except FetchFailed as exc:  # it left: only the re-read can tell
+                response, problem = None, f"the add/drop POST failed: {exc}"
+            posts += 1
+            if response is not None:
+                pages.append(("response", response))
+            try:
+                after = self.fetch(urls.team(league, team, verify_date))
+                pages.append(("team", after))
+                ids = roster_ids(after.html)
+            except Exception as exc:
+                alert(
+                    f"roster:{league}",
+                    "Add/drop not confirmed",
+                    f"League {league}: {what} was sent, but the team page could not be "
+                    f"read back ({exc}). Check the roster on Yahoo.",
+                )
+                raise
+            if pair.add_id in ids and (pair.drop_id is None or pair.drop_id not in ids):
+                alert(
+                    f"roster:{league}:{pair.add_id}", "Roster changed", f"League {league}: {what}."
+                )
+                return done(True, None)
+            problem = f"Yahoo did not keep the add/drop ({what}) after {posts} tries"
+        if posts:
+            alert(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
+        return done(False, problem)
+
+    def _post_add_drop(self, form: AddForm, pair: AddDrop) -> PageResult:
+        """Tick the drop and POST the add form, armed for exactly ``pair``.
+
+        Raises ``_NotSent`` when nothing left the machine: the form in the page
+        differs from the one parsed, or the guard refused the POST."""
+        expected = sorted(
+            [*form.hidden, *([(form.drop_field, pair.drop_id)] if pair.drop_id else [])]
+        )
+        try:
+            outgoing = self._page.evaluate(SET_DROP_JS, [ADD_FORM, form.drop_field, pair.drop_id])
+        except PlaywrightError as exc:
+            raise _NotSent(f"add form: {_first_line(exc)}") from exc
+        if outgoing is None or sorted(map(tuple, outgoing)) != expected:
+            raise _NotSent("the add form in the page does not match the one read")
+
+        def navigate() -> Any:
+            with self._page.expect_navigation(wait_until="domcontentloaded") as nav:
+                self._armed_add_drop = pair  # after pacing: armed for this submit only
+                self._page.evaluate(SUBMIT_JS, ADD_FORM)
+            return nav.value
+
+        before = self._posts_out
+        try:
+            _, result = self._load(urls.BASE + form.action, navigate)
+        except FetchFailed as exc:
+            if self._posts_out == before:
+                raise _NotSent(f"the guard refused the add/drop POST ({exc})") from exc
+            raise
+        finally:
+            self._armed_add_drop = None
         return result
