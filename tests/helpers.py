@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from lineups_agent.models import Game, RosterRow, TeamPage
+from lineups_agent.models import FreeAgent, Game, LeagueInfo, RosterRow, TeamPage
 
 TZ = ZoneInfo("Europe/Warsaw")
 DAY = (2026, 11, 26)
@@ -58,4 +58,43 @@ def make_page(
         slot_counts=dict(slot_counts),
         form=None,
         roster_illegal=roster_illegal,
+    )
+
+
+def make_free_agent(
+    name: str,
+    team: str = "MIL",
+    availability: str = "FA",
+    status: str | None = None,
+    yahoo_id: str | None = None,
+) -> FreeAgent:
+    """A free-agent row; the id defaults to the name, lower case, spaces as hyphens."""
+    return FreeAgent(
+        yahoo_id=yahoo_id or name.lower().replace(" ", "-"),
+        name=name,
+        nba_team=team,
+        positions=("C",),
+        status=status,
+        availability=availability,  # type: ignore[arg-type]
+        waiver_date=date(2026, 12, 4) if availability == "W" else None,
+        news=False,
+        percent_rostered=10,
+        percent_rostered_change=3,
+        rank_season=150,
+        rank_l14=90,
+    )
+
+
+def make_league(league_id: str = "L1", scoring: str = "roto") -> LeagueInfo:
+    return LeagueInfo(
+        league_id=league_id,
+        team_id="1",
+        name=f"League {league_id}",
+        account="h2h" if scoring == "h2h" else "roto",
+        scoring=scoring,  # type: ignore[arg-type]
+        deadline="today",
+        slot_counts={"C": 1, "BN": 2},
+        season_start=None,
+        season_end=None,
+        week=None,
     )

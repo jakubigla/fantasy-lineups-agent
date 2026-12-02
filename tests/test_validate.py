@@ -3,10 +3,14 @@ from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from helpers import make_page, make_row
+import pytest
+from helpers import make_free_agent, make_league, make_page, make_row
 
-from lineups_agent.engine.validate import diff, form_fields, validate
-from lineups_agent.models import FormSnapshot, Move, TeamPage
+from lineups_agent.config import AddsConfig
+from lineups_agent.engine.adds import Candidate
+from lineups_agent.engine.droppable import Droppable
+from lineups_agent.engine.validate import diff, form_fields, validate, validate_add
+from lineups_agent.models import AddAnswer, FormSnapshot, Move, TeamPage
 from lineups_agent.yahoo.parsers import lineup_of, parse_team_page
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -199,3 +203,143 @@ def test_form_fields_leave_out_a_swap_left_out():
 def test_form_fields_leave_unpaired_il_rows_out():
     p = swap_page(cade_status=None)
     assert [n for n, _ in form_fields(p, lineup_of(p))] == ["date", "cade", "x"]
+
+
+# --- validate_add -----------------------------------------------------------------------
+
+CAPS = AddsConfig(mode="shadow", adds_per_league_day=2)
+
+
+def _roster(open_spot: bool = False, locked: bool = False) -> TeamPage:
+    rows = [
+        replace(make_row("s1", ["C"], slot="C", rank=5), name="Star"),
+        replace(make_row("d1", ["C"], slot="BN", rank=250, locked=locked), name="Stream"),
+    ]
+    return make_page(rows, {"C": 1, "BN": 2 if open_spot else 1})
+
+
+WARE = make_free_agent("Kel'el Ware", yahoo_id="w1")
+CANDIDATES = (Candidate(agent=WARE, events=(), tonight=None),)
+LISTED = [Droppable(id=1, league="L1", player="Stream", added_by="owner")]
+
+
+def _answer(add="w1", drop="d1", league="L1") -> AddAnswer:
+    return AddAnswer(league, add, drop, horizon_days=7, confidence="high", reason="new starter")
+
+
+def _check(answer=None, league=None, page=None, free_agents=(WARE,), **kw) -> list[str]:
+    args = {
+        "candidates": CANDIDATES,
+        "free_agents": free_agents,
+        "droppable": LISTED,
+        "adds_today": 0,
+        "adds_tonight": 0,
+        "caps": CAPS,
+        **kw,
+    }
+    return validate_add(answer or _answer(), league or make_league(), page or _roster(), **args)
+
+
+def test_a_candidate_for_a_listed_unlocked_drop_passes():
+    assert _check() == []
+
+
+def test_no_drop_passes_with_an_open_spot_only():
+    assert _check(_answer(drop=None), page=_roster(open_spot=True)) == []
+    assert _check(_answer(drop=None)) == ["no drop, and the roster has no open spot"]
+
+
+def test_a_drop_off_the_list_is_rejected_with_the_reason():
+    assert _check(_answer(drop="s1")) == ["drop s1 (Star) is not on the droppable list"]
+
+
+def test_the_list_of_another_league_does_not_count():
+    other = [Droppable(id=1, league="L2", player="Stream", added_by="owner")]
+    assert _check(droppable=other) == ["drop d1 (Stream) is not on the droppable list"]
+
+
+def test_a_drop_not_on_the_roster_or_locked_is_rejected():
+    assert _check(_answer(drop="x9")) == ["drop x9 is not on the roster"]
+    assert _check(page=_roster(locked=True)) == ["drop d1 (Stream) is locked"]
+
+
+def test_a_waiver_add_is_rejected_with_the_reason():
+    on_waivers = replace(WARE, availability="W")
+    assert _check(free_agents=(on_waivers,)) == [
+        "add w1 is not a free agent on the page just read (availability W)"
+    ]
+
+
+def test_an_add_gone_from_the_list_or_out_since_is_rejected():
+    assert _check(free_agents=()) == [
+        "add w1 is not a free agent on the page just read (not listed)"
+    ]
+    assert _check(free_agents=(replace(WARE, status="O"),)) == ["add w1 is out (O)"]
+
+
+def test_an_add_that_is_not_a_candidate_of_this_pass_is_rejected():
+    other = make_free_agent("Someone", yahoo_id="o1")
+    assert _check(_answer(add="o1"), free_agents=(WARE, other)) == [
+        "add o1 is not one of this pass's candidates"
+    ]
+
+
+def test_an_add_already_on_the_roster_is_rejected():
+    mine = replace(WARE, yahoo_id="s1")
+    found = (Candidate(agent=mine, events=(), tonight=None),)
+    assert _check(_answer(add="s1"), free_agents=(mine,), candidates=found) == [
+        "add s1 is already on the roster"
+    ]
+
+
+def test_no_add_chosen_is_not_an_add():
+    assert _check(_answer(add=None)) == ["no player to add"]
+
+
+def test_a_third_add_in_a_league_that_day_is_rejected_with_the_reason():
+    assert _check(adds_today=1) == []
+    assert _check(adds_today=2) == ["2 adds in this league today, cap 2"]
+
+
+def test_the_nightly_cap_holds_only_when_set():
+    assert _check(adds_tonight=9) == []
+    night = AddsConfig(mode="live", adds_per_league_day=2, adds_per_night=3)
+    assert _check(adds_tonight=2, caps=night) == []
+    assert _check(adds_tonight=3, caps=night) == ["3 adds tonight, cap 3"]
+
+
+def test_an_h2h_league_is_rejected_with_the_reason():
+    assert _check(league=make_league(scoring="h2h")) == [
+        "league L1 is not a roto league in the roto account"
+    ]
+    roto_in_h2h_account = replace(make_league(), account="h2h")
+    assert _check(league=roto_in_h2h_account) == [
+        "league L1 is not a roto league in the roto account"
+    ]
+
+
+def test_an_answer_or_page_for_another_league_is_rejected():
+    assert _check(_answer(league="L2")) == ["answer is for league L2, not L1"]
+    assert "team page is for league L1, not L2" in _check(
+        _answer(league="L2"), league=make_league("L2")
+    )
+
+
+def test_no_add_while_adds_are_off():
+    assert _check(caps=AddsConfig(mode="off")) == ["adds are off"]
+
+
+def test_a_roto_scored_league_is_needed_in_the_roto_account_too():
+    h2h_in_roto_account = replace(make_league(), scoring="h2h")
+    assert _check(league=h2h_in_roto_account) == [
+        "league L1 is not a roto league in the roto account"
+    ]
+
+
+@pytest.mark.parametrize("slot", ["IL", "IL+"])
+def test_a_drop_from_il_is_rejected_since_it_frees_no_spot(slot):
+    page = _roster()
+    rows = tuple(replace(r, slot=slot) if r.yahoo_id == "d1" else r for r in page.rows)
+    assert _check(page=replace(page, rows=rows)) == [
+        f"drop d1 (Stream) is in {slot}, which frees no roster spot"
+    ]

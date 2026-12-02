@@ -1,12 +1,25 @@
-"""Last check before a lineup is posted to Yahoo."""
+"""Last checks: before a lineup is posted to Yahoo, and on an add Claude chose."""
 
 from collections import Counter
+from collections.abc import Sequence
 
 from lineups_agent.browser.guard import SLOT_VALUES
+from lineups_agent.config import AddsConfig
+from lineups_agent.engine.adds import Candidate, droppable_rows, has_open_spot
+from lineups_agent.engine.droppable import Droppable
+from lineups_agent.engine.eligibility import OUT_STATUSES
 from lineups_agent.engine.il_swaps import editable_ids, find_swaps, illegal_resolved
-from lineups_agent.models import IL_SLOTS, Lineup, Move, TeamPage
+from lineups_agent.models import (
+    IL_SLOTS,
+    AddAnswer,
+    FreeAgent,
+    LeagueInfo,
+    Lineup,
+    Move,
+    TeamPage,
+)
 
-__all__ = ["diff", "form_fields", "validate"]
+__all__ = ["add_blocked", "diff", "form_fields", "validate", "validate_add"]
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -79,3 +92,87 @@ def diff(page: TeamPage, lineup: Lineup) -> list[Move]:
         for r in page.rows
         if r.yahoo_id in lineup and lineup[r.yahoo_id] != r.slot
     ]
+
+
+def add_blocked(
+    league: LeagueInfo,
+    page: TeamPage,
+    *,
+    adds_today: int,
+    adds_tonight: int,
+    caps: AddsConfig,
+) -> list[str]:
+    """Why no add can happen in ``league`` now, whoever is chosen; empty means one may.
+    Shadow mode may decide (it writes nothing); off may not.
+
+    ``page`` is the team page just read; ``adds_today`` the adds made in this league this
+    fantasy day, ``adds_tonight`` those made in every league tonight.
+    """
+    problems: list[str] = []
+    if caps.mode == "off":
+        problems.append("adds are off")
+    if league.account != "roto" or league.scoring != "roto":
+        problems.append(f"league {league.league_id} is not a roto league in the roto account")
+    if page.league_id != league.league_id:
+        problems.append(f"team page is for league {page.league_id}, not {league.league_id}")
+    if adds_today >= caps.adds_per_league_day:
+        problems.append(f"{adds_today} adds in this league today, cap {caps.adds_per_league_day}")
+    if caps.adds_per_night is not None and adds_tonight >= caps.adds_per_night:
+        problems.append(f"{adds_tonight} adds tonight, cap {caps.adds_per_night}")
+    return problems
+
+
+def validate_add(
+    answer: AddAnswer,
+    league: LeagueInfo,
+    page: TeamPage,
+    *,
+    candidates: Sequence[Candidate],
+    free_agents: Sequence[FreeAgent],
+    droppable: Sequence[Droppable],
+    adds_today: int,
+    adds_tonight: int,
+    caps: AddsConfig,
+) -> list[str]:
+    """Problems with Claude's add; empty means it may go on to the write.
+
+    The add must be one of this pass's ``candidates`` and still a free agent (``FA``, not
+    out) on ``free_agents``, the list just read. The drop must be on the roster in ``page``
+    (the team page just read), on ``droppable`` (the league's list), not locked and not in
+    IL (dropping him would leave the added player no spot); with no drop the roster needs
+    an open spot. ``add_blocked`` must hold nothing.
+    """
+    problems = add_blocked(
+        league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps
+    )
+    if answer.league_id != league.league_id:
+        problems.append(f"answer is for league {answer.league_id}, not {league.league_id}")
+    add = answer.add_id
+    if add is None:
+        return [*problems, "no player to add"]
+    if add not in {c.agent.yahoo_id for c in candidates}:
+        problems.append(f"add {add} is not one of this pass's candidates")
+    listed = next((a for a in free_agents if a.yahoo_id == add), None)
+    if listed is None or listed.availability != "FA":
+        shown = "not listed" if listed is None else f"availability {listed.availability}"
+        problems.append(f"add {add} is not a free agent on the page just read ({shown})")
+    elif listed.status in OUT_STATUSES:
+        problems.append(f"add {add} is out ({listed.status})")
+    if any(r.yahoo_id == add for r in page.rows):
+        problems.append(f"add {add} is already on the roster")
+
+    drop = answer.drop_id
+    if drop is None:
+        if not has_open_spot(page):
+            problems.append("no drop, and the roster has no open spot")
+        return problems
+    row = next((r for r in page.rows if r.yahoo_id == drop), None)
+    if row is None:
+        problems.append(f"drop {drop} is not on the roster")
+    elif drop not in {r.yahoo_id for r in droppable_rows(page, droppable)}:
+        problems.append(f"drop {drop} ({row.name}) is not on the droppable list")
+    elif row.locked:
+        problems.append(f"drop {drop} ({row.name}) is locked")
+    elif row.slot in IL_SLOTS:
+        problems.append(f"drop {drop} ({row.name}) is in {row.slot}, which frees no roster spot")
+    return problems
