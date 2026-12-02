@@ -609,6 +609,14 @@ def test_add_form_reads_action_fields_and_drop_options():
     )
 
 
+def test_add_form_keeps_the_page_heading_the_add_type():
+    assert parse_add_form(add_form_html()).heading == "Add Free Agent"
+    claim = add_form_html().replace(">Add Free Agent<", ">Add Player via Waivers<")
+    assert parse_add_form(claim).heading == "Add Player via Waivers"
+    with pytest.raises(ParseError, match="page heading"):
+        parse_add_form(add_form_html().replace('class="F-page-header"', 'class="other"'))
+
+
 def test_add_form_drop_checkboxes_without_a_name_raise():
     html = add_form_html().replace('name="dpid" ', "")
     with pytest.raises(ParseError, match="drop checkboxes"):

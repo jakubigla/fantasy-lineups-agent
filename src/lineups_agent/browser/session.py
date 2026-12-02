@@ -129,6 +129,9 @@ ADD_FORM = "form#add-drop-players-form"
 # The add/drop form's hidden fields, as recorded (docs/discovery.md): the guard's
 # [add_drop_post] lets out exactly these plus the registered dpid.
 ADD_FORM_HIDDEN = ("stage", "crumb", "stat1", "stat2", "apid")
+# The add page's heading for an instant free-agent add (docs/discovery.md). Any other
+# heading (a waiver claim's page, never recorded) is refused: the agent never claims.
+FREE_AGENT_ADD = "Add Free Agent"
 # A rejected add/drop is sent once more at most: two POSTs per registration.
 MAX_ADD_DROP_POSTS = 2
 # Unticks every drop box of the add form, ticks the one for ``drop`` (none when
@@ -281,10 +284,13 @@ class AddDropResult:
 def add_form_problem(form: AddForm, league: str, team: str, pair: AddDrop) -> str | None:
     """Why the add page just read must not be submitted for ``pair``, or None.
 
-    The form posts to the own team's ``addplayer``, adds the registered player, has
+    The page is an instant free-agent add (its heading, never a waiver claim), the
+    form posts to the own team's ``addplayer``, adds the registered player, has
     exactly the recorded hidden fields, and offers the registered drop as droppable
     (``DropOption.droppable``); the player to add is not on the drop list already.
     """
+    if form.heading != FREE_AGENT_ADD:
+        return f"the add page is not a free-agent add ({form.heading!r}): never a claim"
     if form.action != f"/nba/{league}/{team}/addplayer":
         return f"the add page's form posts to {form.action}, not team {league}/{team}"
     if form.add_id != pair.add_id:

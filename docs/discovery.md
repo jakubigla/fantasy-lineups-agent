@@ -357,7 +357,7 @@ league where the session has its own team. Only this one state was loaded: a `W`
 page (a claim) and the page for a roster with an open spot were not. Fixture:
 `addplayer_2902.html`.
 
-The page is titled "Add Free Agent": `#statTable-add` shows the player to add, and
+The page is headed "Add Free Agent" (`h2.F-page-header` inside the form; the write refuses any other heading, so a waiver claim's page is never submitted): `#statTable-add` shows the player to add, and
 `table.statTable-drop` (`#statTable-drop-1`) lists every roster player with a `dpid`
 checkbox and a `button.add-drop-trigger-btn` (`type=button`,
 `data-check-box-value={id}`) that the page's script uses to tick it. No row was locked or

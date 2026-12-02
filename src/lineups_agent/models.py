@@ -297,6 +297,9 @@ class AddForm:
     add_name: str
     drop_field: str  # the checkbox name that carries the drop's id ("dpid")
     drop_options: tuple[DropOption, ...]
+    # The page's heading inside the form: "Add Free Agent" for an instant add. A waiver
+    # claim's page says something else; the agent never claims (ADR 0002).
+    heading: str
 
 
 Confidence = Literal["low", "medium", "high"]

@@ -677,8 +677,9 @@ def _percent_rostered(
 def parse_add_form(html: str) -> AddForm:
     """The form of the add/drop confirmation page (``urls.add_player``).
 
-    Reads the action, the hidden fields, the player to add and the drop checkboxes
-    (one ``dpid`` per roster player). The page's only submit control is inside
+    Reads the action, the hidden fields, the page heading (the add type: "Add Free
+    Agent" for an instant add), the player to add and the drop checkboxes (one
+    ``dpid`` per roster player). The page's only submit control is inside
     ``<noscript>`` (docs/discovery.md), so it is not read. Anything missing raises.
     """
     page = "add/drop page"
@@ -707,6 +708,7 @@ def parse_add_form(html: str) -> AddForm:
     if len(drop_names) != 1 or None in drop_names:
         raise ParseError(page, f"drop checkboxes named {sorted(map(str, drop_names))!r}")
     drop_field = str(drop_names.pop())
+    heading = _norm(_need(form.css_first("h2.F-page-header"), page, "page heading").text())
     return AddForm(
         action=action,
         method=method,
@@ -715,6 +717,7 @@ def parse_add_form(html: str) -> AddForm:
         add_name=add_name,
         drop_field=drop_field,
         drop_options=tuple(_drop_option(tr, page) for tr in drop_rows),
+        heading=heading,
     )
 
 

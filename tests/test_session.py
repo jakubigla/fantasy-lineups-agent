@@ -986,6 +986,7 @@ def test_add_drop_kept_on_the_retry_is_saved():
     assert [k for k, _, _ in alerts] == [f"roster:2902:{ADD}"]
 
 
+CLAIM_HTML = ADD_HTML.replace(">Add Free Agent<", ">Add Player via Waivers<")
 DROP_BOX = f'<input type="checkbox" name="dpid" value="{DROP}" id="checkbox-{DROP}">'
 
 
@@ -1004,8 +1005,14 @@ DROP_BOX = f'<input type="checkbox" name="dpid" value="{DROP}" id="checkbox-{DRO
         (ADD_HTML.replace("/nba/2902/5/addplayer", "/nba/2902/6/addplayer"), "not team 2902/5"),
         (ADD_HTML.replace('name="crumb"', 'name="bid"'), "unexpected fields"),
         (ADD_HTML.replace('value="10278"', f'value="{ADD}"', 1), "could not read"),
+        # a waiver claim's page (synthetic edit of the sanitized add-page fixture): the
+        # agent never claims, whatever the form would post
+        (CLAIM_HTML, "not a free-agent add"),
     ],
-    ids=["disabled", "no-box", "not-offered", "unreadable", "other-team", "odd-field", "odd-box"],
+    ids=[
+        *("disabled", "no-box", "not-offered", "unreadable", "other-team", "odd-field"),
+        *("odd-box", "waiver-claim"),
+    ],
 )
 def test_add_drop_refused_on_the_add_page_sends_nothing(page, why):
     session = add_session()
@@ -1019,6 +1026,10 @@ def test_add_drop_refused_on_the_add_page_sends_nothing(page, why):
 
 
 def test_add_form_problem_checks_the_add_and_the_roster():
+    claim = parse_add_form(CLAIM_HTML)
+    assert "not a free-agent add" in add_form_problem(
+        claim, "2902", "5", AddDrop("2902", ADD, DROP)
+    )
     form = parse_add_form(ADD_HTML)
     pair = AddDrop("2902", ADD, DROP)
     assert add_form_problem(form, "2902", "5", pair) is None
