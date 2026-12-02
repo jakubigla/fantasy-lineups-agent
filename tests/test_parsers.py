@@ -615,6 +615,17 @@ def test_add_form_keeps_the_page_heading_the_add_type():
     assert parse_add_form(claim).heading == "Add Player via Waivers"
     with pytest.raises(ParseError, match="page heading"):
         parse_add_form(add_form_html().replace('class="F-page-header"', 'class="other"'))
+    # read inside the form only: a page-level header before it says nothing
+    before = '<div id="add-drop-player-content">'
+    outside = f'{before}<h2 class="F-page-header">Add Free Agent</h2>'
+    assert parse_add_form(claim.replace(before, outside, 1)).heading == "Add Player via Waivers"
+    moved = (
+        add_form_html()
+        .replace('class="F-page-header"', 'class="other"')
+        .replace(before, outside, 1)
+    )
+    with pytest.raises(ParseError, match="page heading"):
+        parse_add_form(moved)
 
 
 def test_add_form_drop_checkboxes_without_a_name_raise():

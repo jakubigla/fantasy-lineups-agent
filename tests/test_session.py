@@ -988,6 +988,15 @@ def test_add_drop_kept_on_the_retry_is_saved():
 
 
 CLAIM_HTML = ADD_HTML.replace(">Add Free Agent<", ">Add Player via Waivers<")
+# The heading is read inside the form: a free-agent header before the form must not
+# vouch for a claim heading inside it, nor stand in for a missing one.
+_FA_BEFORE_FORM = '<div id="add-drop-player-content"><h2 class="F-page-header">Add Free Agent</h2>'
+FA_OUTSIDE_CLAIM_INSIDE = CLAIM_HTML.replace(
+    '<div id="add-drop-player-content">', _FA_BEFORE_FORM, 1
+)
+FA_OUTSIDE_ONLY = ADD_HTML.replace('class="F-page-header"', 'class="other"').replace(
+    '<div id="add-drop-player-content">', _FA_BEFORE_FORM, 1
+)
 DROP_BOX = f'<input type="checkbox" name="dpid" value="{DROP}" id="checkbox-{DROP}">'
 
 
@@ -1009,10 +1018,12 @@ DROP_BOX = f'<input type="checkbox" name="dpid" value="{DROP}" id="checkbox-{DRO
         # a waiver claim's page (synthetic edit of the sanitized add-page fixture): the
         # agent never claims, whatever the form would post
         (CLAIM_HTML, "not a free-agent add"),
+        (FA_OUTSIDE_CLAIM_INSIDE, "not a free-agent add"),
+        (FA_OUTSIDE_ONLY, "could not read the add page"),
     ],
     ids=[
         *("disabled", "no-box", "not-offered", "unreadable", "other-team", "odd-field"),
-        *("odd-box", "waiver-claim"),
+        *("odd-box", "waiver-claim", "fa-outside-claim-inside", "fa-outside-only"),
     ],
 )
 def test_add_drop_refused_on_the_add_page_sends_nothing(page, why):
