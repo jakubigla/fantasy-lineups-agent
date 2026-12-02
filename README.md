@@ -265,7 +265,8 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 >
 > - trade or claim players, place a waiver claim or FAB bid, or change settings;
 > - add or drop in your H2H account, add a player on waivers, drop a player off your droppable
->   list, or add or drop anything while adds mode is `off` or `shadow`;
+>   list, or add or drop anything while adds mode is `off` or `shadow`, except the one
+>   `lineups adds-once --live-ok` save you run yourself;
 > - move anyone into or out of IL or IL+ except in that one-for-one swap;
 > - move a player whose game has started, or retry a rejected save in a loop;
 > - hide that it is automated or try to get around bot detection: on a login page or captcha it
