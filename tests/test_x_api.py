@@ -203,6 +203,89 @@ def test_the_news_accounts_are_read_through_one_filtered_search(store, token_fil
     assert store.count(POSTS, DEC) == 10
 
 
+NEWEST_AT = datetime(2026, 12, 2, 15, 5, 1, 758000, tzinfo=UTC)  # from NEWEST's snowflake
+NEWS_QUERY = "(from:UnderdogNBA) (out) -is:retweet -is:reply"
+
+
+def news(store, token_file, transport, now) -> XApi:
+    known(store, UnderdogNBA=UNDERDOG)
+    return x_api(
+        store, token_file, transport, now=now, filtered_accounts=("UnderdogNBA",), keywords=("out",)
+    )
+
+
+def test_a_search_since_id_older_than_the_window_is_not_sent(store, token_file):
+    """Verifier V1's repro: the search sits idle 8 days (a break, the off-season, the Mac off),
+    and its kept since_id is from before recent search's 7-day window."""
+    news(store, token_file, Transport(SEARCH), NOW).latest(NOW - timedelta(hours=3))
+    assert store.value(f"x:since:search:{NEWS_QUERY}") == NEWEST
+    later = NOW + timedelta(days=8)
+    t = Transport(EMPTY)
+    news(store, token_file, t, later).latest(later - timedelta(days=30))
+    [(_, params)] = t.calls()
+    assert "since_id" not in params
+    assert params["start_time"] == "2026-12-03T17:30:00Z"  # later - 7 days + 1 minute
+
+
+@pytest.mark.parametrize(
+    ("after_window_start", "sent"),
+    [
+        (timedelta(hours=1), True),  # posted exactly the margin inside the window
+        (timedelta(hours=1) - timedelta(milliseconds=1), False),
+        (timedelta(days=6), True),
+    ],
+)
+def test_a_search_since_id_is_sent_only_with_a_margin_inside_the_window(
+    store, token_file, after_window_start, sent
+):
+    store.set_value(f"x:since:search:{NEWS_QUERY}", NEWEST)
+    now = NEWEST_AT + timedelta(days=7) - after_window_start
+    t = Transport(EMPTY)
+    news(store, token_file, t, now).latest(now - timedelta(hours=3))
+    [(_, params)] = t.calls()
+    assert ("since_id" in params) is sent
+    assert ("start_time" in params) is not sent
+
+
+def test_a_timeline_since_id_has_no_window(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    store.set_value(f"x:since:user:{UNDERDOG}", NEWEST)
+    later = NOW + timedelta(days=60)
+    t = Transport(EMPTY)
+    x_api(store, token_file, t, now=later, timeline_accounts=("UnderdogNBA",)).latest(later)
+    assert t.calls()[0][1]["since_id"] == NEWEST
+
+
+def test_a_400_from_search_clears_its_cursor_logged_once(store, token_file, caplog):
+    key = f"x:since:search:{NEWS_QUERY}"
+    store.set_value(key, NEWEST)
+    t = Transport(http_error(400), EMPTY)
+    source = news(store, token_file, t, NOW)
+    with caplog.at_level(logging.WARNING):
+        assert source.latest(SINCE) == ()
+    assert len(caplog.records) == 1
+    assert "could not search the news accounts: HTTP 400; its cursor is cleared" in caplog.text
+    assert store.value(key) is None
+    source.latest(SINCE)  # the next poll heals: start_time, no since_id
+    assert "since_id" not in t.calls()[1][1] and "start_time" in t.calls()[1][1]
+
+
+@pytest.mark.parametrize("failure", [http_error(503), http_error(404), b"[]"])
+def test_other_search_failures_keep_the_cursor(store, token_file, failure):
+    key = f"x:since:search:{NEWS_QUERY}"
+    store.set_value(key, NEWEST)
+    news(store, token_file, Transport(failure), NOW).latest(SINCE)
+    assert store.value(key) == NEWEST
+
+
+def test_a_400_from_a_timeline_keeps_its_cursor(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    store.set_value(f"x:since:user:{UNDERDOG}", NEWEST)
+    t = Transport(http_error(400))
+    x_api(store, token_file, t, timeline_accounts=("UnderdogNBA",)).latest(SINCE)
+    assert store.value(f"x:since:user:{UNDERDOG}") == NEWEST
+
+
 def test_a_first_search_starts_inside_the_seven_day_window(store, token_file):
     known(store, UnderdogNBA=UNDERDOG)
     t = Transport(EMPTY)
@@ -323,6 +406,27 @@ def test_with_1999_spent_no_call_is_made_and_the_1st_resumes(store, token_file, 
                 timeline_accounts=("UnderdogNBA",))  # fmt: skip
     assert len(jan.latest(SINCE)) == 5
     assert store.count(POSTS, date(2027, 1, 1)) == 5
+
+
+def test_once_the_budget_is_reached_x_is_not_called_until_the_1st(store, token_file, caplog):
+    """Verifier V2's repro: after a read is refused, a newly configured account's user lookup
+    ($0.010, which would still fit) is not sent either."""
+    known(store, UnderdogNBA=UNDERDOG)
+    store.bump(POSTS, DEC, by=3980)  # $19.90: room for a lookup, not for a page of posts
+    now = datetime(2026, 12, 10, 3, 0, tzinfo=UTC)
+    t = Transport()
+    x_api(store, token_file, t, now=now, timeline_accounts=("UnderdogNBA",)).latest(SINCE)
+    assert t.requests == [] and store.value("x:budget_reached") == "2026-12-01"
+    both = ("UnderdogNBA", "redrock_bball")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert x_api(store, token_file, t, now=now, timeline_accounts=both).latest(SINCE) == ()
+    assert t.requests == []
+    assert len(caplog.records) == 1 and "monthly budget reached" in caplog.text
+    jan = datetime(2027, 1, 1, 0, 0, tzinfo=UTC)
+    t = Transport(USERS_BY, EMPTY, EMPTY)
+    x_api(store, token_file, t, now=jan, timeline_accounts=both).latest(SINCE)
+    assert [path for path, _ in t.calls()][0] == "/2/users/by"
 
 
 def test_a_call_that_fits_the_budget_is_made(store, token_file):

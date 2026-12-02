@@ -134,6 +134,9 @@ class StateStore:
     def set_value(self, key: str, value: str) -> None:
         self._write("INSERT OR REPLACE INTO kv VALUES (?, ?)", (key, value))
 
+    def clear_value(self, key: str) -> None:
+        self._write("DELETE FROM kv WHERE key=?", (key,))
+
     def page_counter(self, today: Callable[[], date]) -> Callable[[Account], int]:
         """A BrowserSession PageCounter: bumps ``pages:<account>`` for today."""
 

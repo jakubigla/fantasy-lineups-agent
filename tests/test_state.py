@@ -124,3 +124,12 @@ def test_named_values_round_trip_and_persist(tmp_path):
     s = StateStore(tmp_path / "s.db")
     assert s.value("x:user:someone") == "13"
     s.close()
+
+
+def test_a_cleared_value_is_gone_and_clearing_twice_is_fine(store):
+    store.set_value("x:since:search:q", "12")
+    store.set_value("x:since:search:other", "13")
+    store.clear_value("x:since:search:q")
+    store.clear_value("x:since:search:q")
+    assert store.value("x:since:search:q") is None
+    assert store.value("x:since:search:other") == "13"

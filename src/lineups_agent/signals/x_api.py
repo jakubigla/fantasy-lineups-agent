@@ -10,11 +10,14 @@ recorded responses (``tests/fixtures/x/``):
   player out, hurt, returning or starting are returned, and X bills per post returned.
 
 Both poll with ``since_id`` (the last ``newest_id``, kept in the state DB) once they have one,
-else with ``start_time``. User ids are looked up once (``GET /2/users/by``) and kept there too.
+else with ``start_time``. Recent search covers only the last 7 days, so a search ``since_id``
+posted before that window (read from the id itself) is replaced by ``start_time``, and a 400
+from search clears its cursor. User ids are looked up once (``GET /2/users/by``) and kept in the
+state DB too.
 
 Budget: X bills per resource returned (a post, a user), so this source counts what each call
 returned per calendar month (UTC) and prices it with ``[adds]``'s prices. A call whose worst
-case would pass ``x_monthly_budget_usd`` is not made, and X is not read again that month. X
+case would pass ``x_monthly_budget_usd`` is not made, and X is not called again that month. X
 deduplicates a resource within a UTC day, so the local count only overstates the bill. The
 owner sets the same limit in X's console, so X refuses calls (402) even if this count is wrong.
 
@@ -57,6 +60,11 @@ HOST = "api.x.com"
 MAX_RESULTS = 25
 QUERY_LIMIT = 512  # recent search, self-serve access (docs.x.com, "Build a query")
 SEARCH_WINDOW = timedelta(days=7)  # recent search's start_time must fall within it
+# A search since_id must be this much younger than the window's start, else start_time is sent.
+SINCE_ID_MARGIN = timedelta(hours=1)
+# X ids are snowflakes: milliseconds since this epoch, shifted left 22 bits.
+_SNOWFLAKE_EPOCH_MS = 1288834974657
+BUDGET_REACHED = "x:budget_reached"  # the state DB key holding the month the budget ran out
 # Monthly counters in the state DB, keyed by the month's first day.
 POSTS = "x_posts"
 USERS = "x_users"
@@ -117,11 +125,15 @@ class XApi:
         filtered = _valid(self._settings.filtered_accounts)
         if not (timeline or filtered):
             return ()
+        now = self._now().astimezone(UTC)
+        if self._store.value(BUDGET_REACHED) == now.date().replace(day=1).isoformat():
+            log.warning("x: monthly budget reached; X waits for next month")
+            return ()
         token = read_token(self._settings.token_file)
         if token is None:
             log.warning("x: no bearer token in the configured file")
             return ()
-        poll = _Poll(self, token, self._now().astimezone(UTC))
+        poll = _Poll(self, token, now)
         posts: list[SocialPost] = []
         try:
             ids = poll.user_ids(timeline + filtered)
@@ -185,6 +197,7 @@ class _Poll:
     def search(
         self, handles: list[str], since: datetime, authors: Mapping[str, str]
     ) -> list[SocialPost]:
+        key = None
         try:
             query = search_query(handles, self.s.keywords)
             params = {
@@ -192,12 +205,24 @@ class _Poll:
                 "max_results": str(MAX_RESULTS),
                 "tweet.fields": "created_at,author_id,note_tweet",
             }
-            earliest = self.now - SEARCH_WINDOW + timedelta(minutes=1)
+            window = self.now - SEARCH_WINDOW
             key = f"x:since:search:{query}"
-            data = self.read("/2/tweets/search/recent", params, key, max(since, earliest))
+            start = max(since, window + timedelta(minutes=1))
+            data = self.read(
+                "/2/tweets/search/recent",
+                params,
+                key,
+                start,
+                since_id_after=window + SINCE_ID_MARGIN,
+            )
             return parse_posts(data, authors=authors)
         except SourceError as e:
-            self.failed("search the news accounts", e)
+            if e.status == 400 and key is not None:
+                # Most likely a cursor X no longer takes: the next poll starts from start_time.
+                self.store.clear_value(key)
+                self.failed("search the news accounts", e, "; its cursor is cleared")
+            else:
+                self.failed("search the news accounts", e)
             return []
 
     def timeline(self, handle: str, uid: str, since: datetime) -> list[SocialPost]:
@@ -213,11 +238,19 @@ class _Poll:
             self.failed(f"read @{handle}", e)
             return []
 
-    def read(self, path: str, params: dict[str, str], key: str, start: datetime) -> dict:
+    def read(
+        self,
+        path: str,
+        params: dict[str, str],
+        key: str,
+        start: datetime,
+        since_id_after: datetime | None = None,
+    ) -> dict:
         """One paid read of posts: after the ``newest_id`` kept under ``key``, else from
-        ``start``. Counts the posts returned and keeps the new ``newest_id``."""
+        ``start``. A kept id posted before ``since_id_after`` is not sent: ``start`` is.
+        Counts the posts returned and keeps the new ``newest_id``."""
         since_id = self.store.value(key)
-        if since_id:
+        if since_id and (since_id_after is None or _posted(since_id) >= since_id_after):
             params["since_id"] = since_id
         else:
             params["start_time"] = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -261,8 +294,8 @@ class _Poll:
             "x: monthly budget $%.2f reached ($%.2f spent); X waits for next month", budget, spent
         )
         month = self.month.isoformat()
-        if self.store.value("x:budget_reached") != month:
-            self.store.set_value("x:budget_reached", month)
+        if self.store.value(BUDGET_REACHED) != month:
+            self.store.set_value(BUDGET_REACHED, month)
             Alerts(self.store).alert(
                 f"x-budget:{month[:7]}",
                 "X budget reached",
@@ -271,10 +304,15 @@ class _Poll:
             )
         raise _Stop
 
-    def failed(self, what: str, e: SourceError) -> None:
-        log.warning("x: could not %s: %s", what, e)
+    def failed(self, what: str, e: SourceError, note: str = "") -> None:
+        log.warning("x: could not %s: %s%s", what, e, note)
         if e.status in _STOP:
             raise _Stop from None
+
+
+def _posted(post_id: str) -> datetime:
+    """When an X id was made, from its snowflake timestamp."""
+    return datetime.fromtimestamp(((int(post_id) >> 22) + _SNOWFLAKE_EPOCH_MS) / 1000, UTC)
 
 
 def _valid(handles: tuple[str, ...]) -> list[str]:
