@@ -1,0 +1,91 @@
+"""Read-only JSON GETs pinned to one host: no cookies, no redirects, a timeout.
+
+Every signal request goes through ``get_json``. It refuses a URL on any other host before
+anything is sent, and it never follows a redirect, so a response can't move it elsewhere.
+"""
+
+import json
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+__all__ = ["USER_AGENT", "SourceError", "Transport", "get_json"]
+
+USER_AGENT = "fantasy-lineups-agent"
+
+# Sends one request and returns the body; raises urllib's errors or OSError.
+Transport = Callable[[urllib.request.Request, float], bytes]
+
+
+class SourceError(Exception):
+    """A signal source could not be read. The message is short and safe to log."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+# No HTTPCookieProcessor: nothing is stored or sent back.
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _urlopen(req: urllib.request.Request, timeout_s: float) -> bytes:
+    with _OPENER.open(req, timeout=timeout_s) as resp:
+        return resp.read()
+
+
+def _check_url(url: str, host: str) -> None:
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != host
+        or parts.port is not None
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise SourceError(f"refused {parts.scheme}://{parts.hostname}: only https://{host}")
+
+
+def get_json(
+    url: str,
+    *,
+    host: str,
+    timeout_s: float,
+    retries: int = 0,
+    headers: Mapping[str, str] | None = None,
+    transport: Transport | None = None,
+) -> Any:
+    """GET ``url`` from ``host`` and parse it as JSON, or raise ``SourceError``.
+
+    Retries only a timeout, a network error or a 5xx, at most ``retries`` times.
+    """
+    _check_url(url, host)
+    req = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT, **(headers or {})}, method="GET"
+    )
+    send = transport or _urlopen
+    for attempt in range(retries + 1):
+        last = attempt == retries
+        try:
+            body = send(req, timeout_s)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or last:
+                raise SourceError(f"HTTP {e.code}") from None
+        except (OSError, ValueError) as e:  # URLError, timeouts, a broken connection
+            if last:
+                raise SourceError(_describe(e)) from None
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise SourceError("response is not JSON") from None
+
+
+def _describe(e: Exception) -> str:
+    reason = e.reason if isinstance(e, urllib.error.URLError) else e
+    if isinstance(reason, TimeoutError):
+        return "timed out"
+    return f"{type(reason).__name__}: {reason}"[:200]

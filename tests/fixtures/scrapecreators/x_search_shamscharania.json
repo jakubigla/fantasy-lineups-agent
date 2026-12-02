@@ -1,0 +1,4141 @@
+{
+ "success": true,
+ "query": "from:ShamsCharania",
+ "posts": [
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2127202190213124206"
+    ],
+    "editable_until_msecs": "1796003098000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 563,
+    "bookmarked": false,
+    "conversation_id_str": "2127202190213124206",
+    "created_at": "Mon Nov 30 00:44:58 +0000 2026",
+    "display_text_range": [
+     0,
+     276
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/4vMSoBNYOL",
+       "expanded_url": "https://x.com/ShamsCharania/status/2127202190213124206/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 736,
+           "w": 736,
+           "x": 502,
+           "y": 154
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 431,
+           "w": 431,
+           "x": 294,
+           "y": 90
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 736,
+           "w": 736,
+           "x": 502,
+           "y": 154
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 244,
+           "w": 244,
+           "x": 166,
+           "y": 51
+          }
+         ]
+        }
+       },
+       "id_str": "2127202165533835267",
+       "indices": [
+        277,
+        300
+       ],
+       "media_key": "3_2127202165533835267",
+       "media_results": {
+        "result": {
+         "media_key": "3_2127202165533835267"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HYVXGWIWAAMleTu.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 918,
+          "w": 1639,
+          "x": 0,
+          "y": 104
+         },
+         {
+          "h": 1639,
+          "w": 1639,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1868,
+          "w": 1639,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 358,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1639,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1639
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1639
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/4vMSoBNYOL"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/4vMSoBNYOL",
+       "expanded_url": "https://x.com/ShamsCharania/status/2127202190213124206/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 736,
+           "w": 736,
+           "x": 502,
+           "y": 154
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 431,
+           "w": 431,
+           "x": 294,
+           "y": 90
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 736,
+           "w": 736,
+           "x": 502,
+           "y": 154
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 244,
+           "w": 244,
+           "x": 166,
+           "y": 51
+          }
+         ]
+        }
+       },
+       "id_str": "2127202165533835267",
+       "indices": [
+        277,
+        300
+       ],
+       "media_key": "3_2127202165533835267",
+       "media_results": {
+        "result": {
+         "media_key": "3_2127202165533835267"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HYVXGWIWAAMleTu.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 918,
+          "w": 1639,
+          "x": 0,
+          "y": 104
+         },
+         {
+          "h": 1639,
+          "w": 1639,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1868,
+          "w": 1639,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 358,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1639,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1639
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1639
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/4vMSoBNYOL"
+      }
+     ]
+    },
+    "favorite_count": 17002,
+    "favorited": false,
+    "full_text": "Free agent guard Cam Thomas is signing a two-year deal with the Utah Jazz, sources tell ESPN. With Jusuf Nurkic back in the lineup, the Jazz are working to balance the roster, adding the career 15 points per game scorer and waiving veteran center Tony Bradley to create space. https://t.co/4vMSoBNYOL",
+    "id_str": "2127202190213124206",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 1201,
+    "reply_count": 699,
+    "retweet_count": 1558,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "rest_id": "2127202190213124206",
+   "unmention_data": {},
+   "views": {
+    "count": "2446832",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2127202190213124206"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2121010157022769537"
+    ],
+    "editable_until_msecs": "1794526802000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 355,
+    "bookmarked": false,
+    "conversation_id_str": "2121010157022769537",
+    "created_at": "Thu Nov 12 22:40:02 +0000 2026",
+    "display_text_range": [
+     0,
+     159
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/QOQFFyBd7I",
+       "expanded_url": "https://x.com/ShamsCharania/status/2121010157022769537/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 512,
+           "w": 512,
+           "x": 572,
+           "y": 184
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 300,
+           "w": 300,
+           "x": 335,
+           "y": 107
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 512,
+           "w": 512,
+           "x": 572,
+           "y": 184
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 170,
+           "w": 170,
+           "x": 189,
+           "y": 61
+          }
+         ]
+        }
+       },
+       "id_str": "2121010153042440192",
+       "indices": [
+        160,
+        183
+       ],
+       "media_key": "3_2121010153042440192",
+       "media_results": {
+        "result": {
+         "media_key": "3_2121010153042440192"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HW9XfyEXcAAqq7-.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 2
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 358,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/QOQFFyBd7I"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/QOQFFyBd7I",
+       "expanded_url": "https://x.com/ShamsCharania/status/2121010157022769537/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 512,
+           "w": 512,
+           "x": 572,
+           "y": 184
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 300,
+           "w": 300,
+           "x": 335,
+           "y": 107
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 512,
+           "w": 512,
+           "x": 572,
+           "y": 184
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 170,
+           "w": 170,
+           "x": 189,
+           "y": 61
+          }
+         ]
+        }
+       },
+       "id_str": "2121010153042440192",
+       "indices": [
+        160,
+        183
+       ],
+       "media_key": "3_2121010153042440192",
+       "media_results": {
+        "result": {
+         "media_key": "3_2121010153042440192"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HW9XfyEXcAAqq7-.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 2
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 358,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/QOQFFyBd7I"
+      }
+     ]
+    },
+    "favorite_count": 18727,
+    "favorited": false,
+    "full_text": "The NBA is suspending Houston Rockets guard Marcus Smart for three games for punching Golden State center Charles Bassey on Wednesday night, sources tell ESPN. https://t.co/QOQFFyBd7I",
+    "id_str": "2121010157022769537",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 522,
+    "reply_count": 601,
+    "retweet_count": 1373,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "rest_id": "2121010157022769537",
+   "unmention_data": {},
+   "views": {
+    "count": "1620069",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2121010157022769537"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2120682856884388286"
+    ],
+    "editable_until_msecs": "1794448768000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 118,
+    "bookmarked": false,
+    "conversation_id_str": "2120682856884388286",
+    "created_at": "Thu Nov 12 00:59:28 +0000 2026",
+    "display_text_range": [
+     0,
+     177
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/hA1NeDNpG0",
+       "expanded_url": "https://x.com/ShamsCharania/status/2120682856884388286/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 118,
+           "w": 118,
+           "x": 1510,
+           "y": 328
+          },
+          {
+           "h": 932,
+           "w": 932,
+           "x": 426,
+           "y": 184
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 69,
+           "w": 69,
+           "x": 884,
+           "y": 192
+          },
+          {
+           "h": 546,
+           "w": 546,
+           "x": 249,
+           "y": 107
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 118,
+           "w": 118,
+           "x": 1510,
+           "y": 328
+          },
+          {
+           "h": 932,
+           "w": 932,
+           "x": 426,
+           "y": 184
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 39,
+           "w": 39,
+           "x": 501,
+           "y": 108
+          },
+          {
+           "h": 309,
+           "w": 309,
+           "x": 141,
+           "y": 61
+          }
+         ]
+        }
+       },
+       "id_str": "2120682853025435648",
+       "indices": [
+        178,
+        201
+       ],
+       "media_key": "3_2120682853025435648",
+       "media_results": {
+        "result": {
+         "media_key": "3_2120682853025435648"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HW4t0afX0AAItaJ.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 255,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/hA1NeDNpG0"
+      }
+     ],
+     "user_mentions": [
+      {
+       "id_str": "59845318",
+       "indices": [
+        115,
+        130
+       ],
+       "name": "Priority Sports",
+       "screen_name": "PrioritySports"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/hA1NeDNpG0",
+       "expanded_url": "https://x.com/ShamsCharania/status/2120682856884388286/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 118,
+           "w": 118,
+           "x": 1510,
+           "y": 328
+          },
+          {
+           "h": 932,
+           "w": 932,
+           "x": 426,
+           "y": 184
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 69,
+           "w": 69,
+           "x": 884,
+           "y": 192
+          },
+          {
+           "h": 546,
+           "w": 546,
+           "x": 249,
+           "y": 107
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 118,
+           "w": 118,
+           "x": 1510,
+           "y": 328
+          },
+          {
+           "h": 932,
+           "w": 932,
+           "x": 426,
+           "y": 184
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 39,
+           "w": 39,
+           "x": 501,
+           "y": 108
+          },
+          {
+           "h": 309,
+           "w": 309,
+           "x": 141,
+           "y": 61
+          }
+         ]
+        }
+       },
+       "id_str": "2120682853025435648",
+       "indices": [
+        178,
+        201
+       ],
+       "media_key": "3_2120682853025435648",
+       "media_results": {
+        "result": {
+         "media_key": "3_2120682853025435648"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HW4t0afX0AAItaJ.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 255,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/hA1NeDNpG0"
+      }
+     ]
+    },
+    "favorite_count": 4762,
+    "favorited": false,
+    "full_text": "Free agent center Mason Plumlee is signing a deal with the Sacramento Kings, Mark Bartelstein and Andy Shiffman of @PrioritySports tell ESPN. Plumlee enters his 14th NBA season. https://t.co/hA1NeDNpG0",
+    "id_str": "2120682856884388286",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 357,
+    "reply_count": 303,
+    "retweet_count": 414,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "rest_id": "2120682856884388286",
+   "unmention_data": {},
+   "views": {
+    "count": "1134252",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2120682856884388286"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2121329790942601427"
+    ],
+    "editable_until_msecs": "1794603009000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 807,
+    "bookmarked": false,
+    "conversation_id_str": "2121329790942601427",
+    "created_at": "Fri Nov 13 19:50:09 +0000 2026",
+    "display_text_range": [
+     0,
+     220
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/OoozAwcqvN",
+       "expanded_url": "https://x.com/ShamsCharania/status/2121329790942601427/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 176,
+           "w": 176,
+           "x": 622,
+           "y": 1226
+          },
+          {
+           "h": 520,
+           "w": 520,
+           "x": 530,
+           "y": 118
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 103,
+           "w": 103,
+           "x": 364,
+           "y": 718
+          },
+          {
+           "h": 304,
+           "w": 304,
+           "x": 310,
+           "y": 69
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 176,
+           "w": 176,
+           "x": 622,
+           "y": 1226
+          },
+          {
+           "h": 520,
+           "w": 520,
+           "x": 530,
+           "y": 118
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 58,
+           "w": 58,
+           "x": 206,
+           "y": 407
+          },
+          {
+           "h": 172,
+           "w": 172,
+           "x": 176,
+           "y": 39
+          }
+         ]
+        }
+       },
+       "id_str": "2121329786895171584",
+       "indices": [
+        221,
+        244
+       ],
+       "media_key": "3_2121329786895171584",
+       "media_results": {
+        "result": {
+         "media_key": "3_2121329786895171584"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HXB6M69XgAAlBTP.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 1131
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 410
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 181
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 153,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/OoozAwcqvN"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/OoozAwcqvN",
+       "expanded_url": "https://x.com/ShamsCharania/status/2121329790942601427/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 176,
+           "w": 176,
+           "x": 622,
+           "y": 1226
+          },
+          {
+           "h": 520,
+           "w": 520,
+           "x": 530,
+           "y": 118
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 103,
+           "w": 103,
+           "x": 364,
+           "y": 718
+          },
+          {
+           "h": 304,
+           "w": 304,
+           "x": 310,
+           "y": 69
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 176,
+           "w": 176,
+           "x": 622,
+           "y": 1226
+          },
+          {
+           "h": 520,
+           "w": 520,
+           "x": 530,
+           "y": 118
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 58,
+           "w": 58,
+           "x": 206,
+           "y": 407
+          },
+          {
+           "h": 172,
+           "w": 172,
+           "x": 176,
+           "y": 39
+          }
+         ]
+        }
+       },
+       "id_str": "2121329786895171584",
+       "indices": [
+        221,
+        244
+       ],
+       "media_key": "3_2121329786895171584",
+       "media_results": {
+        "result": {
+         "media_key": "3_2121329786895171584"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HXB6M69XgAAlBTP.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 1131
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 410
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 181
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 153,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/OoozAwcqvN"
+      }
+     ]
+    },
+    "favorite_count": 24617,
+    "favorited": false,
+    "full_text": "New Orleans Pelicans guard Dejounte Murray wants a trade from the franchise, and his agent Klutch Sports CEO Rich Paul and team officials have started working on a resolution for the one-time All-Star, sources tell ESPN. https://t.co/OoozAwcqvN",
+    "id_str": "2121329790942601427",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 2477,
+    "reply_count": 1661,
+    "retweet_count": 2108,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "rest_id": "2121329790942601427",
+   "unmention_data": {},
+   "views": {
+    "count": "4560378",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2121329790942601427"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/2008631587919872001/CY-7MMLV_normal.jpg"
+      },
+      "core": {
+       "created_at": "Fri Mar 27 21:13:16 +0000 2009",
+       "name": "Sleeper",
+       "screen_name": "SleeperHQ"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoyNzA5ODY5NQ==",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": false,
+       "default_profile_image": false,
+       "description": "Everything sports, all in one app.\nPicks: @SleeperPicksHQ | Help: @SleeperSupport",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "linktr.ee/sleeperHQ_",
+           "expanded_url": "https://linktr.ee/sleeperHQ_",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/SlAj4CL0MN"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 19758,
+       "follow_request_sent": false,
+       "followers_count": 299346,
+       "friends_count": 5173,
+       "has_custom_timelines": true,
+       "is_translator": false,
+       "listed_count": 1266,
+       "media_count": 12619,
+       "needs_phone_verification": false,
+       "normal_followers_count": 299346,
+       "notifications": false,
+       "pinned_tweet_ids_str": [
+        "2087648932180697481"
+       ],
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/27098695/1773763429",
+       "profile_interstitial_type": "",
+       "statuses_count": 43005,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/SlAj4CL0MN",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "San Francisco, CA"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "professional": {
+       "category": [],
+       "professional_type": "Business",
+       "rest_id": "1616201135186145281"
+      },
+      "profile_bio": {
+       "description": "Everything sports, all in one app.\nPicks: @SleeperPicksHQ | Help: @SleeperSupport"
+      },
+      "profile_description_language": "en",
+      "profile_image_shape": "Square",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "27098695",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false,
+       "verified_type": "Business"
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2126881880100515981"
+    ],
+    "editable_until_msecs": "1795926730000",
+    "edits_remaining": "5",
+    "is_edit_eligible": false
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {},
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 22,
+    "bookmarked": false,
+    "conversation_id_str": "2126881370748145756",
+    "created_at": "Sun Nov 29 03:32:10 +0000 2026",
+    "display_text_range": [
+     15,
+     61
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/QZPYxdOZxU",
+       "expanded_url": "https://x.com/SleeperHQ/status/2126881880100515981/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 45,
+           "w": 45,
+           "x": 257,
+           "y": 456
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 42,
+           "w": 42,
+           "x": 240,
+           "y": 427
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 45,
+           "w": 45,
+           "x": 257,
+           "y": 456
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 23,
+           "w": 23,
+           "x": 136,
+           "y": 242
+          }
+         ]
+        }
+       },
+       "id_str": "2126881876384296960",
+       "indices": [
+        62,
+        85
+       ],
+       "media_key": "3_2126881876384296960",
+       "media_results": {
+        "result": {
+         "media_key": "3_2126881876384296960"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HYQzzEEaMAASZlp.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 717,
+          "w": 1280,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 720,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 632,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 360,
+          "x": 44,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 1280,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 720,
+        "width": 1280
+       },
+       "sizes": {
+        "large": {
+         "h": 720,
+         "resize": "fit",
+         "w": 1280
+        },
+        "medium": {
+         "h": 675,
+         "resize": "fit",
+         "w": 1200
+        },
+        "small": {
+         "h": 383,
+         "resize": "fit",
+         "w": 680
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/QZPYxdOZxU"
+      }
+     ],
+     "user_mentions": [
+      {
+       "id_str": "178580925",
+       "indices": [
+        0,
+        14
+       ],
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/QZPYxdOZxU",
+       "expanded_url": "https://x.com/SleeperHQ/status/2126881880100515981/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 45,
+           "w": 45,
+           "x": 257,
+           "y": 456
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 42,
+           "w": 42,
+           "x": 240,
+           "y": 427
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 45,
+           "w": 45,
+           "x": 257,
+           "y": 456
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 23,
+           "w": 23,
+           "x": 136,
+           "y": 242
+          }
+         ]
+        }
+       },
+       "id_str": "2126881876384296960",
+       "indices": [
+        62,
+        85
+       ],
+       "media_key": "3_2126881876384296960",
+       "media_results": {
+        "result": {
+         "media_key": "3_2126881876384296960"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HYQzzEEaMAASZlp.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 717,
+          "w": 1280,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 720,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 632,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 360,
+          "x": 44,
+          "y": 0
+         },
+         {
+          "h": 720,
+          "w": 1280,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 720,
+        "width": 1280
+       },
+       "sizes": {
+        "large": {
+         "h": 720,
+         "resize": "fit",
+         "w": 1280
+        },
+        "medium": {
+         "h": 675,
+         "resize": "fit",
+         "w": 1200
+        },
+        "small": {
+         "h": 383,
+         "resize": "fit",
+         "w": 680
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/QZPYxdOZxU"
+      }
+     ]
+    },
+    "favorite_count": 2330,
+    "favorited": false,
+    "full_text": "@ShamsCharania Trae Young trying to find who’s fault this  is https://t.co/QZPYxdOZxU",
+    "id_str": "2126881880100515981",
+    "in_reply_to_screen_name": "ShamsCharania",
+    "in_reply_to_status_id_str": "2126881370748145756",
+    "in_reply_to_user_id_str": "178580925",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 0,
+    "reply_count": 9,
+    "retweet_count": 13,
+    "retweeted": false,
+    "user_id_str": "27098695"
+   },
+   "rest_id": "2126881880100515981",
+   "unmention_data": {},
+   "views": {
+    "count": "73116",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/SleeperHQ/status/2126881880100515981"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2112358156953358700"
+    ],
+    "editable_until_msecs": "1792464004000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 105,
+    "bookmarked": false,
+    "conversation_id_str": "2112358156953358700",
+    "created_at": "Tue Oct 20 01:40:04 +0000 2026",
+    "display_text_range": [
+     0,
+     280
+    ],
+    "entities": {},
+    "favorite_count": 5371,
+    "favorited": false,
+    "full_text": "McDaniels strategically secures an additional $40 million guaranteed for an additional season while protecting his upside and creating the flexibility to negotiate another extension as early as 2028 at a starting salary of up to 140% of the new higher $40M salary -- or enter free",
+    "id_str": "2112358156953358700",
+    "is_quote_status": true,
+    "lang": "en",
+    "quote_count": 36,
+    "quoted_status_id_str": "2112357775900856372",
+    "quoted_status_permalink": {
+     "display": "x.com/ShamsCharania/…",
+     "expanded": "https://twitter.com/ShamsCharania/status/2112357775900856372",
+     "url": "https://t.co/iwHcPeoKYi"
+    },
+    "reply_count": 73,
+    "retweet_count": 270,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "note_tweet": {
+    "is_expandable": true,
+    "note_tweet_results": {
+     "result": {
+      "entity_set": {
+       "hashtags": [],
+       "symbols": [],
+       "urls": [],
+       "user_mentions": []
+      },
+      "id": "Tm90ZVR3ZWV0OjIxMTIzNTgxNTY4OTA1MDkzMTI=",
+      "text": "McDaniels strategically secures an additional $40 million guaranteed for an additional season while protecting his upside and creating the flexibility to negotiate another extension as early as 2028 at a starting salary of up to 140% of the new higher $40M salary -- or enter free agency in 2030 with 10 years of NBA service.\n\nThe 26-year-old now has total of four years and $124M on his Wolves deal."
+     }
+    }
+   },
+   "quoted_status_result": {
+    "result": {
+     "__typename": "Tweet",
+     "core": {
+      "user_results": {
+       "result": {
+        "__typename": "User",
+        "affiliates_highlighted_label": {},
+        "avatar": {
+         "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+        },
+        "core": {
+         "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+         "name": "Shams Charania",
+         "screen_name": "ShamsCharania"
+        },
+        "dm_permissions": {
+         "can_dm": false
+        },
+        "follow_request_sent": false,
+        "has_graduated_access": true,
+        "id": "VXNlcjoxNzg1ODA5MjU=",
+        "is_blue_verified": true,
+        "legacy": {
+         "default_profile": true,
+         "default_profile_image": false,
+         "description": "ESPN Senior NBA Insider",
+         "entities": {
+          "description": {},
+          "url": {
+           "urls": [
+            {
+             "display_url": "tinyurl.com/3sjnn36c",
+             "expanded_url": "https://tinyurl.com/3sjnn36c",
+             "indices": [
+              0,
+              23
+             ],
+             "url": "https://t.co/lDGjIY1fl8"
+            }
+           ]
+          }
+         },
+         "fast_followers_count": 0,
+         "favourites_count": 623,
+         "follow_request_sent": false,
+         "followers_count": 4117360,
+         "friends_count": 617,
+         "has_custom_timelines": false,
+         "is_translator": false,
+         "listed_count": 22134,
+         "media_count": 1890,
+         "needs_phone_verification": false,
+         "normal_followers_count": 4117360,
+         "notifications": false,
+         "possibly_sensitive": false,
+         "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+         "profile_interstitial_type": "",
+         "statuses_count": 19316,
+         "time_zone": "",
+         "translator_type": "none",
+         "url": "https://t.co/lDGjIY1fl8",
+         "utc_offset": 0,
+         "withheld_description": "",
+         "withheld_scope": ""
+        },
+        "location": {
+         "location": "Chicago, IL"
+        },
+        "media_permissions": {
+         "can_media_tag": false
+        },
+        "parody_commentary_fan_label": "None",
+        "privacy": {
+         "protected": false
+        },
+        "profile_bio": {
+         "description": "ESPN Senior NBA Insider"
+        },
+        "profile_image_shape": "Circle",
+        "relationship_perspectives": {
+         "blocked_by": false,
+         "blocking": false,
+         "followed_by": false,
+         "following": false,
+         "muting": false
+        },
+        "rest_id": "178580925",
+        "super_follow_eligible": false,
+        "super_followed_by": false,
+        "super_following": false,
+        "verification": {
+         "verified": false
+        }
+       }
+      }
+     },
+     "edit_control": {
+      "edit_tweet_ids": [
+       "2112357775900856372"
+      ],
+      "editable_until_msecs": "1792463914000",
+      "edits_remaining": "5",
+      "is_edit_eligible": true
+     },
+     "grok_analysis_button": true,
+     "is_translatable": false,
+     "legacy": {
+      "bookmark_count": 446,
+      "bookmarked": false,
+      "conversation_id_str": "2112357775900856372",
+      "created_at": "Tue Oct 20 01:38:34 +0000 2026",
+      "display_text_range": [
+       0,
+       252
+      ],
+      "entities": {
+       "media": [
+        {
+         "display_url": "pic.x.com/PYtDRrLves",
+         "expanded_url": "https://x.com/ShamsCharania/status/2112357775900856372/photo/1",
+         "ext_media_availability": {
+          "status": "Available"
+         },
+         "features": {
+          "large": {
+           "faces": [
+            {
+             "h": 512,
+             "w": 512,
+             "x": 430,
+             "y": 166
+            }
+           ]
+          },
+          "medium": {
+           "faces": [
+            {
+             "h": 300,
+             "w": 300,
+             "x": 252,
+             "y": 97
+            }
+           ]
+          },
+          "orig": {
+           "faces": [
+            {
+             "h": 512,
+             "w": 512,
+             "x": 430,
+             "y": 166
+            }
+           ]
+          },
+          "small": {
+           "faces": [
+            {
+             "h": 170,
+             "w": 170,
+             "x": 142,
+             "y": 55
+            }
+           ]
+          }
+         },
+         "id_str": "2112357771777880064",
+         "indices": [
+          253,
+          276
+         ],
+         "media_key": "3_2112357771777880064",
+         "media_results": {
+          "result": {
+           "media_key": "3_2112357771777880064"
+          }
+         },
+         "media_url_https": "https://pbs.twimg.com/media/HVCaM6FbMAAxkgC.jpg",
+         "original_info": {
+          "focus_rects": [
+           {
+            "h": 917,
+            "w": 1638,
+            "x": 0,
+            "y": 1131
+           },
+           {
+            "h": 1638,
+            "w": 1638,
+            "x": 0,
+            "y": 410
+           },
+           {
+            "h": 1867,
+            "w": 1638,
+            "x": 0,
+            "y": 181
+           },
+           {
+            "h": 2048,
+            "w": 1024,
+            "x": 0,
+            "y": 0
+           },
+           {
+            "h": 2048,
+            "w": 1638,
+            "x": 0,
+            "y": 0
+           }
+          ],
+          "height": 2048,
+          "width": 1638
+         },
+         "sizes": {
+          "large": {
+           "h": 2048,
+           "resize": "fit",
+           "w": 1638
+          },
+          "medium": {
+           "h": 1200,
+           "resize": "fit",
+           "w": 960
+          },
+          "small": {
+           "h": 680,
+           "resize": "fit",
+           "w": 544
+          },
+          "thumb": {
+           "h": 150,
+           "resize": "crop",
+           "w": 150
+          }
+         },
+         "type": "photo",
+         "url": "https://t.co/PYtDRrLves"
+        }
+       ]
+      },
+      "extended_entities": {
+       "media": [
+        {
+         "display_url": "pic.x.com/PYtDRrLves",
+         "expanded_url": "https://x.com/ShamsCharania/status/2112357775900856372/photo/1",
+         "ext_media_availability": {
+          "status": "Available"
+         },
+         "features": {
+          "large": {
+           "faces": [
+            {
+             "h": 512,
+             "w": 512,
+             "x": 430,
+             "y": 166
+            }
+           ]
+          },
+          "medium": {
+           "faces": [
+            {
+             "h": 300,
+             "w": 300,
+             "x": 252,
+             "y": 97
+            }
+           ]
+          },
+          "orig": {
+           "faces": [
+            {
+             "h": 512,
+             "w": 512,
+             "x": 430,
+             "y": 166
+            }
+           ]
+          },
+          "small": {
+           "faces": [
+            {
+             "h": 170,
+             "w": 170,
+             "x": 142,
+             "y": 55
+            }
+           ]
+          }
+         },
+         "id_str": "2112357771777880064",
+         "indices": [
+          253,
+          276
+         ],
+         "media_key": "3_2112357771777880064",
+         "media_results": {
+          "result": {
+           "media_key": "3_2112357771777880064"
+          }
+         },
+         "media_url_https": "https://pbs.twimg.com/media/HVCaM6FbMAAxkgC.jpg",
+         "original_info": {
+          "focus_rects": [
+           {
+            "h": 917,
+            "w": 1638,
+            "x": 0,
+            "y": 1131
+           },
+           {
+            "h": 1638,
+            "w": 1638,
+            "x": 0,
+            "y": 410
+           },
+           {
+            "h": 1867,
+            "w": 1638,
+            "x": 0,
+            "y": 181
+           },
+           {
+            "h": 2048,
+            "w": 1024,
+            "x": 0,
+            "y": 0
+           },
+           {
+            "h": 2048,
+            "w": 1638,
+            "x": 0,
+            "y": 0
+           }
+          ],
+          "height": 2048,
+          "width": 1638
+         },
+         "sizes": {
+          "large": {
+           "h": 2048,
+           "resize": "fit",
+           "w": 1638
+          },
+          "medium": {
+           "h": 1200,
+           "resize": "fit",
+           "w": 960
+          },
+          "small": {
+           "h": 680,
+           "resize": "fit",
+           "w": 544
+          },
+          "thumb": {
+           "h": 150,
+           "resize": "crop",
+           "w": 150
+          }
+         },
+         "type": "photo",
+         "url": "https://t.co/PYtDRrLves"
+        }
+       ]
+      },
+      "favorite_count": 23713,
+      "favorited": false,
+      "full_text": "Minnesota Timberwolves All-Defense forward Jaden McDaniels has agreed to a one-year, $40 million extension that will keep him under contract through the 2029-30 season, agents Nima Namakian of Innovate Sports and Bill Duffy of WME Basketball tell ESPN. https://t.co/PYtDRrLves",
+      "id_str": "2112357775900856372",
+      "is_quote_status": false,
+      "lang": "en",
+      "possibly_sensitive": false,
+      "possibly_sensitive_editable": true,
+      "quote_count": 822,
+      "reply_count": 563,
+      "retweet_count": 1751,
+      "retweeted": false,
+      "user_id_str": "178580925"
+     },
+     "rest_id": "2112357775900856372",
+     "unmention_data": {},
+     "views": {
+      "count": "3033766",
+      "state": "EnabledWithCount"
+     }
+    }
+   },
+   "rest_id": "2112358156953358700",
+   "unmention_data": {},
+   "views": {
+    "count": "1161042",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2112358156953358700"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2124594228470726755"
+    ],
+    "editable_until_msecs": "1795381311000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 239,
+    "bookmarked": false,
+    "conversation_id_str": "2124594228470726755",
+    "created_at": "Sun Nov 22 20:01:51 +0000 2026",
+    "display_text_range": [
+     0,
+     188
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/FEoUWHaFMM",
+       "expanded_url": "https://x.com/ShamsCharania/status/2124594228470726755/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 504,
+           "w": 504,
+           "x": 516,
+           "y": 68
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 295,
+           "w": 295,
+           "x": 302,
+           "y": 39
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 504,
+           "w": 504,
+           "x": 516,
+           "y": 68
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 167,
+           "w": 167,
+           "x": 171,
+           "y": 22
+          }
+         ]
+        }
+       },
+       "id_str": "2124594224083451904",
+       "indices": [
+        189,
+        212
+       ],
+       "media_key": "3_2124594224083451904",
+       "media_results": {
+        "result": {
+         "media_key": "3_2124594224083451904"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HXwTMLJXQAAZ7dZ.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 255,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/FEoUWHaFMM"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/FEoUWHaFMM",
+       "expanded_url": "https://x.com/ShamsCharania/status/2124594228470726755/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 504,
+           "w": 504,
+           "x": 516,
+           "y": 68
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 295,
+           "w": 295,
+           "x": 302,
+           "y": 39
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 504,
+           "w": 504,
+           "x": 516,
+           "y": 68
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 167,
+           "w": 167,
+           "x": 171,
+           "y": 22
+          }
+         ]
+        }
+       },
+       "id_str": "2124594224083451904",
+       "indices": [
+        189,
+        212
+       ],
+       "media_key": "3_2124594224083451904",
+       "media_results": {
+        "result": {
+         "media_key": "3_2124594224083451904"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HXwTMLJXQAAZ7dZ.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 255,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/FEoUWHaFMM"
+      }
+     ]
+    },
+    "favorite_count": 10241,
+    "favorited": false,
+    "full_text": "Free agent guard Gabe Vincent is finalizing a deal with the Sacramento Kings, sources tell ESPN. Vincent, 30, provides the Kings a veteran backup point guard behind rookie Darius Acuff Jr. https://t.co/FEoUWHaFMM",
+    "id_str": "2124594228470726755",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 416,
+    "reply_count": 417,
+    "retweet_count": 751,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "rest_id": "2124594228470726755",
+   "unmention_data": {},
+   "views": {
+    "count": "1940152",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2124594228470726755"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2108935925484892464"
+    ],
+    "editable_until_msecs": "1791648081000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 1426,
+    "bookmarked": false,
+    "conversation_id_str": "2108935925484892464",
+    "created_at": "Sat Oct 10 15:01:21 +0000 2026",
+    "display_text_range": [
+     0,
+     274
+    ],
+    "entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/yLwSmS1M2z",
+       "expanded_url": "https://x.com/ShamsCharania/status/2108935925484892464/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 472,
+           "w": 472,
+           "x": 446,
+           "y": 128
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 276,
+           "w": 276,
+           "x": 261,
+           "y": 75
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 472,
+           "w": 472,
+           "x": 446,
+           "y": 128
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 156,
+           "w": 156,
+           "x": 148,
+           "y": 42
+          }
+         ]
+        }
+       },
+       "id_str": "2108935920476913664",
+       "indices": [
+        275,
+        298
+       ],
+       "media_key": "3_2108935920476913664",
+       "media_results": {
+        "result": {
+         "media_key": "3_2108935920476913664"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HURyC8oWgAAk-iS.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 1131
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 410
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 181
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/yLwSmS1M2z"
+      }
+     ]
+    },
+    "extended_entities": {
+     "media": [
+      {
+       "display_url": "pic.x.com/yLwSmS1M2z",
+       "expanded_url": "https://x.com/ShamsCharania/status/2108935925484892464/photo/1",
+       "ext_media_availability": {
+        "status": "Available"
+       },
+       "features": {
+        "large": {
+         "faces": [
+          {
+           "h": 472,
+           "w": 472,
+           "x": 446,
+           "y": 128
+          }
+         ]
+        },
+        "medium": {
+         "faces": [
+          {
+           "h": 276,
+           "w": 276,
+           "x": 261,
+           "y": 75
+          }
+         ]
+        },
+        "orig": {
+         "faces": [
+          {
+           "h": 472,
+           "w": 472,
+           "x": 446,
+           "y": 128
+          }
+         ]
+        },
+        "small": {
+         "faces": [
+          {
+           "h": 156,
+           "w": 156,
+           "x": 148,
+           "y": 42
+          }
+         ]
+        }
+       },
+       "id_str": "2108935920476913664",
+       "indices": [
+        275,
+        298
+       ],
+       "media_key": "3_2108935920476913664",
+       "media_results": {
+        "result": {
+         "media_key": "3_2108935920476913664"
+        }
+       },
+       "media_url_https": "https://pbs.twimg.com/media/HURyC8oWgAAk-iS.jpg",
+       "original_info": {
+        "focus_rects": [
+         {
+          "h": 917,
+          "w": 1638,
+          "x": 0,
+          "y": 1131
+         },
+         {
+          "h": 1638,
+          "w": 1638,
+          "x": 0,
+          "y": 410
+         },
+         {
+          "h": 1867,
+          "w": 1638,
+          "x": 0,
+          "y": 181
+         },
+         {
+          "h": 2048,
+          "w": 1024,
+          "x": 0,
+          "y": 0
+         },
+         {
+          "h": 2048,
+          "w": 1638,
+          "x": 0,
+          "y": 0
+         }
+        ],
+        "height": 2048,
+        "width": 1638
+       },
+       "sizes": {
+        "large": {
+         "h": 2048,
+         "resize": "fit",
+         "w": 1638
+        },
+        "medium": {
+         "h": 1200,
+         "resize": "fit",
+         "w": 960
+        },
+        "small": {
+         "h": 680,
+         "resize": "fit",
+         "w": 544
+        },
+        "thumb": {
+         "h": 150,
+         "resize": "crop",
+         "w": 150
+        }
+       },
+       "type": "photo",
+       "url": "https://t.co/yLwSmS1M2z"
+      }
+     ]
+    },
+    "favorite_count": 24957,
+    "favorited": false,
+    "full_text": "Just in: Golden State Warriors guard Brandin Podziemski has agreed to a five-year, $110 million fully guaranteed rookie-scale contract extension, agent Bill Duffy of WME Basketball tells ESPN. The deal includes a mutual option in the fifth year (2031-32) and a trade kicker. https://t.co/yLwSmS1M2z",
+    "id_str": "2108935925484892464",
+    "is_quote_status": false,
+    "lang": "en",
+    "possibly_sensitive": false,
+    "possibly_sensitive_editable": true,
+    "quote_count": 4981,
+    "reply_count": 3269,
+    "retweet_count": 1858,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "rest_id": "2108935925484892464",
+   "unmention_data": {},
+   "views": {
+    "count": "8942386",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2108935925484892464"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117372,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117372,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2112009829833420926"
+    ],
+    "editable_until_msecs": "1792380957000",
+    "edits_remaining": "5",
+    "is_edit_eligible": true
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": true
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 102,
+    "bookmarked": false,
+    "conversation_id_str": "2112009829833420926",
+    "created_at": "Mon Oct 19 02:35:57 +0000 2026",
+    "display_text_range": [
+     0,
+     276
+    ],
+    "entities": {},
+    "favorite_count": 5773,
+    "favorited": false,
+    "full_text": "Critical extension for the Thunder to lock in Wallace ahead of restricted free agency next summer -- now having their starting five all under contract for several years. Wallace led the NBA in total steals and deflections last season and has ranked third in steals per game in",
+    "id_str": "2112009829833420926",
+    "is_quote_status": true,
+    "lang": "en",
+    "quote_count": 22,
+    "quoted_status_id_str": "2112008869610475934",
+    "quoted_status_permalink": {
+     "display": "x.com/ShamsCharania/…",
+     "expanded": "https://twitter.com/ShamsCharania/status/2112008869610475934",
+     "url": "https://t.co/BH8CfGQKK6"
+    },
+    "reply_count": 84,
+    "retweet_count": 309,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "note_tweet": {
+    "is_expandable": true,
+    "note_tweet_results": {
+     "result": {
+      "entity_set": {
+       "hashtags": [],
+       "symbols": [],
+       "urls": [],
+       "user_mentions": []
+      },
+      "id": "Tm90ZVR3ZWV0OjIxMTIwMDk4Mjk3NzQ3NjE5ODQ=",
+      "richtext": {
+       "richtext_tags": []
+      },
+      "text": "Critical extension for the Thunder to lock in Wallace ahead of restricted free agency next summer -- now having their starting five all under contract for several years. Wallace led the NBA in total steals and deflections last season and has ranked third in steals per game in each of the last 2 seasons, per ESPN Research. He now steps into a starting role with a new extension."
+     }
+    }
+   },
+   "quoted_status_result": {
+    "result": {
+     "__typename": "Tweet",
+     "core": {
+      "user_results": {
+       "result": {
+        "__typename": "User",
+        "affiliates_highlighted_label": {},
+        "avatar": {
+         "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+        },
+        "core": {
+         "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+         "name": "Shams Charania",
+         "screen_name": "ShamsCharania"
+        },
+        "dm_permissions": {
+         "can_dm": false
+        },
+        "follow_request_sent": false,
+        "has_graduated_access": true,
+        "id": "VXNlcjoxNzg1ODA5MjU=",
+        "is_blue_verified": true,
+        "legacy": {
+         "default_profile": true,
+         "default_profile_image": false,
+         "description": "ESPN Senior NBA Insider",
+         "entities": {
+          "description": {},
+          "url": {
+           "urls": [
+            {
+             "display_url": "tinyurl.com/3sjnn36c",
+             "expanded_url": "https://tinyurl.com/3sjnn36c",
+             "indices": [
+              0,
+              23
+             ],
+             "url": "https://t.co/lDGjIY1fl8"
+            }
+           ]
+          }
+         },
+         "fast_followers_count": 0,
+         "favourites_count": 623,
+         "follow_request_sent": false,
+         "followers_count": 4117372,
+         "friends_count": 617,
+         "has_custom_timelines": false,
+         "is_translator": false,
+         "listed_count": 22134,
+         "media_count": 1890,
+         "needs_phone_verification": false,
+         "normal_followers_count": 4117372,
+         "notifications": false,
+         "possibly_sensitive": false,
+         "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+         "profile_interstitial_type": "",
+         "statuses_count": 19316,
+         "time_zone": "",
+         "translator_type": "none",
+         "url": "https://t.co/lDGjIY1fl8",
+         "utc_offset": 0,
+         "withheld_description": "",
+         "withheld_scope": ""
+        },
+        "location": {
+         "location": "Chicago, IL"
+        },
+        "media_permissions": {
+         "can_media_tag": false
+        },
+        "parody_commentary_fan_label": "None",
+        "privacy": {
+         "protected": false
+        },
+        "profile_bio": {
+         "description": "ESPN Senior NBA Insider"
+        },
+        "profile_image_shape": "Circle",
+        "relationship_perspectives": {
+         "blocked_by": false,
+         "blocking": false,
+         "followed_by": false,
+         "following": false,
+         "muting": false
+        },
+        "rest_id": "178580925",
+        "super_follow_eligible": false,
+        "super_followed_by": false,
+        "super_following": false,
+        "verification": {
+         "verified": false
+        }
+       }
+      }
+     },
+     "edit_control": {
+      "edit_tweet_ids": [
+       "2112008869610475934"
+      ],
+      "editable_until_msecs": "1792380728000",
+      "edits_remaining": "5",
+      "is_edit_eligible": true
+     },
+     "grok_analysis_button": true,
+     "is_translatable": false,
+     "legacy": {
+      "bookmark_count": 642,
+      "bookmarked": false,
+      "conversation_id_str": "2112008869610475934",
+      "created_at": "Mon Oct 19 02:32:08 +0000 2026",
+      "display_text_range": [
+       0,
+       225
+      ],
+      "entities": {
+       "media": [
+        {
+         "display_url": "pic.x.com/vCNVSJjp0q",
+         "expanded_url": "https://x.com/ShamsCharania/status/2112008869610475934/photo/1",
+         "ext_media_availability": {
+          "status": "Available"
+         },
+         "features": {
+          "large": {
+           "faces": [
+            {
+             "h": 472,
+             "w": 472,
+             "x": 578,
+             "y": 106
+            }
+           ]
+          },
+          "medium": {
+           "faces": [
+            {
+             "h": 276,
+             "w": 276,
+             "x": 338,
+             "y": 62
+            }
+           ]
+          },
+          "orig": {
+           "faces": [
+            {
+             "h": 472,
+             "w": 472,
+             "x": 578,
+             "y": 106
+            }
+           ]
+          },
+          "small": {
+           "faces": [
+            {
+             "h": 156,
+             "w": 156,
+             "x": 191,
+             "y": 35
+            }
+           ]
+          }
+         },
+         "id_str": "2112008866112380928",
+         "indices": [
+          226,
+          249
+         ],
+         "media_key": "3_2112008866112380928",
+         "media_results": {
+          "result": {
+           "media_key": "3_2112008866112380928"
+          }
+         },
+         "media_url_https": "https://pbs.twimg.com/media/HU9c37MaoAAdQj3.jpg",
+         "original_info": {
+          "focus_rects": [
+           {
+            "h": 917,
+            "w": 1638,
+            "x": 0,
+            "y": 1131
+           },
+           {
+            "h": 1638,
+            "w": 1638,
+            "x": 0,
+            "y": 410
+           },
+           {
+            "h": 1867,
+            "w": 1638,
+            "x": 0,
+            "y": 181
+           },
+           {
+            "h": 2048,
+            "w": 1024,
+            "x": 307,
+            "y": 0
+           },
+           {
+            "h": 2048,
+            "w": 1638,
+            "x": 0,
+            "y": 0
+           }
+          ],
+          "height": 2048,
+          "width": 1638
+         },
+         "sizes": {
+          "large": {
+           "h": 2048,
+           "resize": "fit",
+           "w": 1638
+          },
+          "medium": {
+           "h": 1200,
+           "resize": "fit",
+           "w": 960
+          },
+          "small": {
+           "h": 680,
+           "resize": "fit",
+           "w": 544
+          },
+          "thumb": {
+           "h": 150,
+           "resize": "crop",
+           "w": 150
+          }
+         },
+         "type": "photo",
+         "url": "https://t.co/vCNVSJjp0q"
+        }
+       ]
+      },
+      "extended_entities": {
+       "media": [
+        {
+         "display_url": "pic.x.com/vCNVSJjp0q",
+         "expanded_url": "https://x.com/ShamsCharania/status/2112008869610475934/photo/1",
+         "ext_media_availability": {
+          "status": "Available"
+         },
+         "features": {
+          "large": {
+           "faces": [
+            {
+             "h": 472,
+             "w": 472,
+             "x": 578,
+             "y": 106
+            }
+           ]
+          },
+          "medium": {
+           "faces": [
+            {
+             "h": 276,
+             "w": 276,
+             "x": 338,
+             "y": 62
+            }
+           ]
+          },
+          "orig": {
+           "faces": [
+            {
+             "h": 472,
+             "w": 472,
+             "x": 578,
+             "y": 106
+            }
+           ]
+          },
+          "small": {
+           "faces": [
+            {
+             "h": 156,
+             "w": 156,
+             "x": 191,
+             "y": 35
+            }
+           ]
+          }
+         },
+         "id_str": "2112008866112380928",
+         "indices": [
+          226,
+          249
+         ],
+         "media_key": "3_2112008866112380928",
+         "media_results": {
+          "result": {
+           "media_key": "3_2112008866112380928"
+          }
+         },
+         "media_url_https": "https://pbs.twimg.com/media/HU9c37MaoAAdQj3.jpg",
+         "original_info": {
+          "focus_rects": [
+           {
+            "h": 917,
+            "w": 1638,
+            "x": 0,
+            "y": 1131
+           },
+           {
+            "h": 1638,
+            "w": 1638,
+            "x": 0,
+            "y": 410
+           },
+           {
+            "h": 1867,
+            "w": 1638,
+            "x": 0,
+            "y": 181
+           },
+           {
+            "h": 2048,
+            "w": 1024,
+            "x": 307,
+            "y": 0
+           },
+           {
+            "h": 2048,
+            "w": 1638,
+            "x": 0,
+            "y": 0
+           }
+          ],
+          "height": 2048,
+          "width": 1638
+         },
+         "sizes": {
+          "large": {
+           "h": 2048,
+           "resize": "fit",
+           "w": 1638
+          },
+          "medium": {
+           "h": 1200,
+           "resize": "fit",
+           "w": 960
+          },
+          "small": {
+           "h": 680,
+           "resize": "fit",
+           "w": 544
+          },
+          "thumb": {
+           "h": 150,
+           "resize": "crop",
+           "w": 150
+          }
+         },
+         "type": "photo",
+         "url": "https://t.co/vCNVSJjp0q"
+        }
+       ]
+      },
+      "favorite_count": 26337,
+      "favorited": false,
+      "full_text": "Just in: Oklahoma City Thunder All-Defensive guard Cason Wallace has agreed to a five-year, $139 million rookie-scale contract extension, agents Jeff Schwartz, Max Lipsett and Marcus Monk of Excel Sports Management tell ESPN. https://t.co/vCNVSJjp0q",
+      "id_str": "2112008869610475934",
+      "is_quote_status": false,
+      "lang": "en",
+      "possibly_sensitive": false,
+      "possibly_sensitive_editable": true,
+      "quote_count": 2066,
+      "reply_count": 1020,
+      "retweet_count": 3110,
+      "retweeted": false,
+      "user_id_str": "178580925"
+     },
+     "rest_id": "2112008869610475934",
+     "unmention_data": {},
+     "views": {
+      "count": "5658384",
+      "state": "EnabledWithCount"
+     }
+    }
+   },
+   "rest_id": "2112009829833420926",
+   "unmention_data": {},
+   "views": {
+    "count": "1228578",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2112009829833420926"
+  },
+  {
+   "__typename": "Tweet",
+   "core": {
+    "user_results": {
+     "result": {
+      "__typename": "User",
+      "affiliates_highlighted_label": {},
+      "avatar": {
+       "image_url": "https://pbs.twimg.com/profile_images/1896948936008511488/EhA-z5ac_normal.jpg"
+      },
+      "core": {
+       "created_at": "Sun Aug 15 04:12:47 +0000 2010",
+       "name": "Shams Charania",
+       "screen_name": "ShamsCharania"
+      },
+      "dm_permissions": {
+       "can_dm": false
+      },
+      "follow_request_sent": false,
+      "has_graduated_access": true,
+      "id": "VXNlcjoxNzg1ODA5MjU=",
+      "is_blue_verified": true,
+      "legacy": {
+       "default_profile": true,
+       "default_profile_image": false,
+       "description": "ESPN Senior NBA Insider",
+       "entities": {
+        "description": {},
+        "url": {
+         "urls": [
+          {
+           "display_url": "tinyurl.com/3sjnn36c",
+           "expanded_url": "https://tinyurl.com/3sjnn36c",
+           "indices": [
+            0,
+            23
+           ],
+           "url": "https://t.co/lDGjIY1fl8"
+          }
+         ]
+        }
+       },
+       "fast_followers_count": 0,
+       "favourites_count": 623,
+       "follow_request_sent": false,
+       "followers_count": 4117360,
+       "friends_count": 617,
+       "has_custom_timelines": false,
+       "is_translator": false,
+       "listed_count": 22134,
+       "media_count": 1890,
+       "needs_phone_verification": false,
+       "normal_followers_count": 4117360,
+       "notifications": false,
+       "possibly_sensitive": false,
+       "profile_banner_url": "https://pbs.twimg.com/profile_banners/178580925/1728323693",
+       "profile_interstitial_type": "",
+       "statuses_count": 19316,
+       "time_zone": "",
+       "translator_type": "none",
+       "url": "https://t.co/lDGjIY1fl8",
+       "utc_offset": 0,
+       "withheld_description": "",
+       "withheld_scope": ""
+      },
+      "location": {
+       "location": "Chicago, IL"
+      },
+      "media_permissions": {
+       "can_media_tag": false
+      },
+      "parody_commentary_fan_label": "None",
+      "privacy": {
+       "protected": false
+      },
+      "profile_bio": {
+       "description": "ESPN Senior NBA Insider"
+      },
+      "profile_image_shape": "Circle",
+      "relationship_perspectives": {
+       "blocked_by": false,
+       "blocking": false,
+       "followed_by": false,
+       "following": false,
+       "muting": false
+      },
+      "rest_id": "178580925",
+      "super_follow_eligible": false,
+      "super_followed_by": false,
+      "super_following": false,
+      "verification": {
+       "verified": false
+      }
+     }
+    }
+   },
+   "edit_control": {
+    "edit_tweet_ids": [
+     "2111109670429409481"
+    ],
+    "editable_until_msecs": "1792166342000",
+    "edits_remaining": "5",
+    "is_edit_eligible": false
+   },
+   "grok_analysis_button": true,
+   "grok_annotations": {
+    "is_image_editable_by_grok": false
+   },
+   "is_translatable": false,
+   "legacy": {
+    "bookmark_count": 3024,
+    "bookmarked": false,
+    "conversation_id_str": "2111109670429409481",
+    "created_at": "Fri Oct 16 14:59:02 +0000 2026",
+    "display_text_range": [
+     0,
+     280
+    ],
+    "entities": {
+     "user_mentions": [
+      {
+       "id_str": "34735936",
+       "indices": [
+        88,
+        100
+       ],
+       "name": "David Payne Purdum",
+       "screen_name": "DavidPurdum"
+      }
+     ]
+    },
+    "favorite_count": 27589,
+    "favorited": false,
+    "full_text": "The NBA and prominent sportsbooks have agreed to ban multiple types of bets, per me and @DavidPurdum, such as:\n\n- Parlay bets involving the under on the same player's statistics \n- \"First of\" market; examples: winner of opening tip, an individual's specific shot, rebound, assist,",
+    "id_str": "2111109670429409481",
+    "is_quote_status": false,
+    "lang": "en",
+    "quote_count": 2252,
+    "reply_count": 1373,
+    "retweet_count": 2044,
+    "retweeted": false,
+    "user_id_str": "178580925"
+   },
+   "note_tweet": {
+    "is_expandable": true,
+    "note_tweet_results": {
+     "result": {
+      "entity_set": {
+       "hashtags": [],
+       "symbols": [],
+       "urls": [],
+       "user_mentions": [
+        {
+         "id_str": "34735936",
+         "indices": [
+          88,
+          100
+         ],
+         "name": "David Payne Purdum",
+         "screen_name": "DavidPurdum"
+        }
+       ]
+      },
+      "id": "Tm90ZVR3ZWV0OjIxMTExMDk2NzAzNjIzODY0MzI=",
+      "text": "The NBA and prominent sportsbooks have agreed to ban multiple types of bets, per me and @DavidPurdum, such as:\n\n- Parlay bets involving the under on the same player's statistics \n- \"First of\" market; examples: winner of opening tip, an individual's specific shot, rebound, assist, steal \n- Under bets on players expected to play less than 12 minutes a game"
+     }
+    }
+   },
+   "rest_id": "2111109670429409481",
+   "unmention_data": {},
+   "views": {
+    "count": "9762527",
+    "state": "EnabledWithCount"
+   },
+   "url": "https://x.com/ShamsCharania/status/2111109670429409481"
+  }
+ ],
+ "cursor": "2"
+}

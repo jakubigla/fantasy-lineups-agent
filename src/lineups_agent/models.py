@@ -12,6 +12,8 @@ __all__ = [
     "Account",
     "ChoiceKind",
     "ChoicePoint",
+    "Event",
+    "EventKind",
     "Fills",
     "FormSnapshot",
     "Game",
@@ -19,15 +21,21 @@ __all__ = [
     "KeptChoices",
     "LeagueInfo",
     "Lineup",
+    "LinkedPost",
     "Move",
+    "NbaBoxScore",
+    "NbaGame",
+    "NbaPlayerLine",
     "Plan",
     "RosterRow",
     "ScoringKind",
+    "SocialPost",
     "TeamPage",
 ]
 
 ScoringKind = Literal["h2h", "roto"]
 ChoiceKind = Literal["overflow", "late_swap", "roto_margin"]
+EventKind = Literal["starter_out", "returning", "lineup_change", "breakout"]
 
 IL_SLOTS = frozenset({"IL", "IL+"})
 BENCH = "BN"
@@ -143,3 +151,87 @@ class Plan:
     # roto: "pace_unknown", "pace_relaxed", "floor_relaxed", "floor_sat:<id>:<floor>",
     # "pace_behind:<slot>:<played>:<expected>:<limit>"
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NbaGame:
+    """One game on the NBA.com live scoreboard or atop a box score."""
+
+    game_id: str
+    status: int  # 1 scheduled, 2 in progress, 3 final
+    status_text: str
+    period: int
+    clock: str  # ISO 8601 duration left in the period ("PT05M12.00S"), "" when not running
+    tip: datetime  # UTC
+    home: str  # team tricode
+    away: str
+
+
+@dataclass(frozen=True)
+class NbaPlayerLine:
+    """One player's row in an NBA.com live box score."""
+
+    person_id: int
+    name: str
+    team: str  # tricode
+    starter: bool
+    position: str | None  # NBA.com gives it for starters only
+    status: str  # "ACTIVE" or "INACTIVE"
+    not_playing_reason: str | None  # "INACTIVE_INJURY", "DNP_COACH", ...
+    not_playing_description: str | None  # "Right MCL Sprain"
+    on_court: bool
+    played: bool
+    minutes: float
+    points: int
+    rebounds: int
+    assists: int
+    steals: int
+    blocks: int
+    threes: int
+    turnovers: int
+
+
+@dataclass(frozen=True)
+class NbaBoxScore:
+    game: NbaGame
+    players: tuple[NbaPlayerLine, ...]
+
+
+@dataclass(frozen=True)
+class SocialPost:
+    """A post read through ScrapeCreators: an X post or a Reddit post."""
+
+    source: Literal["x", "reddit"]
+    author: str  # X handle, or the subreddit as "r/<name>"
+    post_id: str
+    text: str  # X: the post; Reddit: title, blank line, body
+    url: str
+    posted_at: datetime  # UTC
+
+
+@dataclass(frozen=True)
+class Event:
+    """Something on the NBA side that can make a free agent worth adding."""
+
+    kind: EventKind
+    player: str  # the NBA player the event is about
+    person_id: int
+    team: str  # tricode
+    game_id: str
+    reason: str  # one line for Claude and the summary
+    # Who stands to gain: his backups for ``starter_out``, the player himself for the
+    # other kinds. NBA names, best first.
+    beneficiaries: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        """Stable across passes, so a later pass can tell it has seen this event."""
+        return f"{self.kind}:{self.person_id}:{self.game_id}"
+
+
+@dataclass(frozen=True)
+class LinkedPost:
+    """A post passed on as text, with the players it names."""
+
+    post: SocialPost
+    players: tuple[str, ...]

@@ -1,0 +1,222 @@
+"""NBA.com live client and the pinned GET it uses, on recorded responses only."""
+
+import io
+import json
+import logging
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime
+from email.message import Message
+from pathlib import Path
+
+import pytest
+
+from lineups_agent.signals import http
+from lineups_agent.signals.http import SourceError, get_json
+from lineups_agent.signals.nba_live import (
+    BOXSCORE_URL,
+    SCOREBOARD_URL,
+    NbaLive,
+    parse_boxscore,
+    parse_minutes,
+    parse_scoreboard,
+)
+
+NBA = Path(__file__).parent / "fixtures" / "nba"
+
+
+def recorded(name: str) -> bytes:
+    return (NBA / name).read_bytes()
+
+
+class Transport:
+    """Plays back one outcome per call and records each request."""
+
+    def __init__(self, *outcomes: bytes | Exception) -> None:
+        self.outcomes = list(outcomes)
+        self.requests: list[tuple[urllib.request.Request, float]] = []
+
+    def __call__(self, req: urllib.request.Request, timeout_s: float) -> bytes:
+        self.requests.append((req, timeout_s))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://cdn.nba.com/x", code, "err", Message(), io.BytesIO())
+
+
+def test_scoreboard_reads_the_recorded_night():
+    t = Transport(recorded("scoreboard_2026-12-01.json"))
+    games = NbaLive(transport=t).scoreboard()
+    assert len(games) == 8
+    first = games[0]
+    assert (first.game_id, first.status, first.status_text) == ("0022600319", 3, "Final")
+    assert (first.away, first.home, first.period) == ("IND", "CLE", 4)
+    assert first.tip == datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    req, timeout_s = t.requests[0]
+    assert req.full_url == SCOREBOARD_URL and req.get_method() == "GET"
+    assert timeout_s == 10
+
+
+def test_boxscore_reads_starters_minutes_and_who_sat():
+    t = Transport(recorded("boxscore_0022600300.json"))
+    box = NbaLive(transport=t).boxscore("0022600300")
+    assert t.requests[0][0].full_url == BOXSCORE_URL.format(game_id="0022600300")
+    assert (box.game.away, box.game.home, box.game.status) == ("OKC", "MIL", 3)
+    by_name = {p.name: p for p in box.players}
+    turner = by_name["Myles Turner"]
+    assert (turner.team, turner.starter, turner.position, turner.status) == (
+        "MIL",
+        True,
+        "C",
+        "ACTIVE",
+    )
+    assert turner.minutes == pytest.approx(14.9) and turner.points == 8 and turner.played
+    ware = by_name["Kel'el Ware"]
+    assert (ware.starter, ware.position, ware.points) == (False, None, 30)
+    assert ware.minutes == pytest.approx(30 + 50 / 60) and ware.on_court
+    herro = by_name["Tyler Herro"]
+    assert herro.status == "INACTIVE" and not herro.played
+    assert herro.not_playing_reason == "INACTIVE_INJURY"
+    assert herro.not_playing_description == "Right Foot Inflammation / Soreness"
+    assert by_name["Shai Gilgeous-Alexander"].team == "OKC"
+    dieng = by_name["Ousmane Dieng"]
+    line = (dieng.points, dieng.rebounds, dieng.assists, dieng.steals, dieng.blocks)
+    assert line + (dieng.threes, dieng.turnovers) == (13, 9, 9, 1, 2, 3, 1)
+
+
+def test_parse_minutes():
+    assert parse_minutes("PT14M54.00S") == pytest.approx(14.9)
+    assert parse_minutes("PT00M24.00S") == pytest.approx(0.4)
+    assert parse_minutes("PT1H02M00.00S") == pytest.approx(62)
+    assert parse_minutes("") == 0
+    with pytest.raises(SourceError):
+        parse_minutes("14:54")
+
+
+def test_a_changed_layout_is_a_source_error_not_a_crash():
+    with pytest.raises(SourceError, match="scoreboard layout"):
+        parse_scoreboard({"games": []})
+    with pytest.raises(SourceError, match="box score layout"):
+        parse_boxscore({"game": {"gameId": "1"}})
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        http_error(403),
+        http_error(429),
+        TimeoutError("timed out"),
+        urllib.error.URLError(TimeoutError("timed out")),
+        b"<html>Access Denied</html>",
+        json.dumps({"scoreboard": {}}).encode(),
+    ],
+)
+def test_a_failing_scoreboard_gives_no_games_and_logs_once(outcome, caplog):
+    t = Transport(outcome, outcome)
+    with caplog.at_level(logging.WARNING):
+        assert NbaLive(transport=t).scoreboard() == ()
+    assert len(caplog.records) == 1
+    assert "could not read the scoreboard" in caplog.records[0].getMessage()
+
+
+def test_a_failing_boxscore_gives_none_and_logs_once(caplog):
+    t = Transport(http_error(404))
+    with caplog.at_level(logging.WARNING):
+        assert NbaLive(transport=t).boxscore("0022600300") is None
+    assert len(caplog.records) == 1
+    assert "box score 0022600300" in caplog.records[0].getMessage()
+
+
+def test_a_bad_game_id_never_reaches_the_network(caplog):
+    t = Transport()
+    with caplog.at_level(logging.WARNING):
+        assert NbaLive(transport=t).boxscore("../../other") is None
+    assert t.requests == []
+    assert "bad game id" in caplog.text
+
+
+def test_a_timeout_is_retried_once():
+    t = Transport(TimeoutError("timed out"), recorded("scoreboard_2026-12-01.json"))
+    assert len(NbaLive(transport=t).scoreboard()) == 8
+    assert len(t.requests) == 2
+
+
+def test_a_5xx_is_retried_once_then_given_up():
+    t = Transport(http_error(503), http_error(503))
+    assert NbaLive(transport=t).scoreboard() == ()
+    assert len(t.requests) == 2
+
+
+def test_a_4xx_is_not_retried():
+    t = Transport(http_error(403))
+    assert NbaLive(transport=t).scoreboard() == ()
+    assert len(t.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://stats.nba.com/stats/boxscore",
+        "https://cdn.nba.com.evil.example/x.json",
+        "https://evil.example/cdn.nba.com/x.json",
+        "http://cdn.nba.com/static/json/x.json",
+        "https://cdn.nba.com:8443/x.json",
+        "https://user@cdn.nba.com/x.json",
+        "https://api.scrapecreators.com/v1/reddit/subreddit",
+        "file:///etc/passwd",
+    ],
+)
+def test_the_client_refuses_any_other_host_before_sending(url):
+    t = Transport(b"{}")
+    with pytest.raises(SourceError, match="refused"):
+        get_json(url, host="cdn.nba.com", timeout_s=1, transport=t)
+    assert t.requests == []
+
+
+def test_get_json_sends_a_plain_get_with_no_cookie():
+    t = Transport(b'{"ok": 1}')
+    assert get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=3, transport=t) == {"ok": 1}
+    req, _ = t.requests[0]
+    assert req.get_method() == "GET" and req.data is None
+    assert req.get_header("User-agent") == http.USER_AGENT
+    assert not req.has_header("Cookie")
+
+
+def test_the_real_opener_follows_no_redirect_and_keeps_no_cookies():
+    handlers = {type(h) for h in http._OPENER.handlers}
+    assert urllib.request.HTTPCookieProcessor not in handlers
+    assert urllib.request.HTTPRedirectHandler not in handlers
+    req = urllib.request.Request(SCOREBOARD_URL)
+    with pytest.raises(urllib.error.HTTPError, match="redirect refused"):
+        http._NoRedirect().redirect_request(
+            req, None, 302, "Found", Message(), "https://evil.example/"
+        )
+
+
+def test_the_real_transport_reads_the_body(monkeypatch):
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    seen = {}
+
+    def fake_open(req, timeout):
+        seen["timeout"] = timeout
+        return Resp(b'{"a": 1}')
+
+    monkeypatch.setattr(http._OPENER, "open", fake_open)
+    assert get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=7) == {"a": 1}
+    assert seen["timeout"] == 7
+
+
+def test_an_oserror_is_described_without_a_trace():
+    t = Transport(ConnectionResetError("reset by peer"))
+    with pytest.raises(SourceError, match="ConnectionResetError: reset by peer"):
+        get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=1, transport=t)
