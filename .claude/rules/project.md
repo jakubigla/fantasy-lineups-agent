@@ -5,7 +5,7 @@ paths:
 
 # fantasy-lineups-agent
 
-A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a small Claude Code plugin to talk to it. On Yahoo it only moves players between active slots and the bench on the user's own teams, plus one-for-one IL swaps.
+A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a small Claude Code plugin to talk to it. On Yahoo it moves players between active slots and the bench on the user's own teams, plus one-for-one IL swaps, and, only in the roto account with adds mode `live`, adds a free agent and drops at most one player from the droppable list.
 
 Replace this seed with durable project-wide coding agent instructions.
 

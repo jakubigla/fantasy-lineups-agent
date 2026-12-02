@@ -243,7 +243,7 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 | **needs login** | The Yahoo session expired or Yahoo asked for a check. Run `uv run lineups login <account>`, log in, then quit Chrome with Cmd+Q. |
 | **browser busy** | A login window (or another session) still holds that account's browser. Quit it; the next pass retries. |
 | **ad-block / broken page** | Yahoo served a page the agent could not read, often because of an ad blocker or a changed layout. Open the account's Chrome profile, allow yahoo.com, and check the page loads. |
-| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). If an out player can take his IL slot, the agent swaps them; otherwise only an add or drop fixes it, and that is yours to make. |
+| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). If an out player can take his IL slot, the agent swaps them; otherwise only an add or drop fixes it: make it yourself on Yahoo. |
 | **on battery** | The Mac is unplugged on a game night, so the overnight checks may not run. Plug it in. |
 | The plugin's tools do not show up | Run `/mcp` in Claude Code to see the server's error. |
 
@@ -274,7 +274,7 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 > - write anything while in shadow mode.
 >
 > For add and drop advice, see [h2h-advisor](https://github.com/jakubigla/h2h-advisor). It only
-> recommends; the moves stay yours.
+> recommends; outside the opt-in roto adds above, you make the moves.
 
 ## Development
 

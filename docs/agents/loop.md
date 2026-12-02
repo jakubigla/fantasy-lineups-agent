@@ -135,8 +135,8 @@ Code sessions over stdio. There are no other users and no network listener. Judg
 what the overnight passes hit on real Yahoo pages, and by its cost: a lineup left unset or a
 wrong save costs points the owner finds only the next morning. Hostile input counts at one
 boundary: Yahoo's pages and Claude's answers are untrusted, and nothing in them may lead to a
-request beyond an own-team lineup save. A changed Yahoo layout is a core path: it must become
-an alert, never a crash or a write.
+request beyond an own-team lineup save or the registered roto add/drop. A changed Yahoo layout
+is a core path: it must become an alert, never a crash or a write.
 
 ## Worktree
 

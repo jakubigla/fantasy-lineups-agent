@@ -1,6 +1,6 @@
 ---
 name: lineups
-description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live. It never adds, drops or trades players (that is h2h-advisor).
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live. This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
 ---
 
 # Lineups agent chat
@@ -10,7 +10,9 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 
 ## Boundaries
 
-- This agent never adds, drops or trades players. Send those requests to h2h-advisor.
+- You can't add, drop or trade players from this chat. The agent itself may add a free agent
+  and drop a player from the droppable list overnight, only in the roto account with adds mode
+  `live` (the owner sets it in `config.toml`). Send add, drop and trade requests to h2h-advisor.
 - League ids are optional. Leave `league` out and the note applies to all leagues; pass an id
   only when the user names one league.
 
@@ -35,7 +37,7 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 ## Droppable list
 
 The players the agent may drop to add a free agent overnight, kept per league. The droppable
-tools write a local file only: they never add, drop or touch anything on Yahoo. Overnight adds
+tools write a local file only: they never touch Yahoo themselves. Overnight adds
 have their own mode (`adds_mode` in `status()`), off unless the owner sets it in `config.toml`.
 
 - "X is droppable", "you can drop X" -> `set_droppable(player=..., league=...)`. The league id is
