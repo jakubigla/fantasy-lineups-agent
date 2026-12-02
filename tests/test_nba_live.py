@@ -83,6 +83,8 @@ def test_boxscore_reads_starters_minutes_and_who_sat():
     assert herro.not_playing_reason == "INACTIVE_INJURY"
     assert herro.not_playing_description == "Right Foot Inflammation / Soreness"
     assert by_name["Shai Gilgeous-Alexander"].team == "OKC"
+    # NBA.com sends "Right Knee/ Injury Recovery " with a trailing space.
+    assert by_name["Chet Holmgren"].not_playing_description == "Right Knee/ Injury Recovery"
     dieng = by_name["Ousmane Dieng"]
     line = (dieng.points, dieng.rebounds, dieng.assists, dieng.steals, dieng.blocks)
     assert line + (dieng.threes, dieng.turnovers) == (13, 9, 9, 1, 2, 3, 1)
@@ -214,6 +216,15 @@ def test_the_real_transport_reads_the_body(monkeypatch):
     monkeypatch.setattr(http._OPENER, "open", fake_open)
     assert get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=7) == {"a": 1}
     assert seen["timeout"] == 7
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError("read timed out"), urllib.error.URLError(TimeoutError("x"))]
+)
+def test_a_timeout_is_described_as_one(error):
+    t = Transport(error)
+    with pytest.raises(SourceError, match="^timed out$"):
+        get_json(SCOREBOARD_URL, host="cdn.nba.com", timeout_s=1, transport=t)
 
 
 def test_an_oserror_is_described_without_a_trace():

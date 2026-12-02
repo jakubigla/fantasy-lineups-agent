@@ -63,9 +63,7 @@ def get_json(
     Retries only a timeout, a network error or a 5xx, at most ``retries`` times.
     """
     _check_url(url, host)
-    req = urllib.request.Request(
-        url, headers={"User-Agent": USER_AGENT, **(headers or {})}, method="GET"
-    )
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     send = transport or _urlopen
     for attempt in range(retries + 1):
         last = attempt == retries

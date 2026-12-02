@@ -128,13 +128,17 @@ class _History:
             for pid, lines in played.items()
         }
 
-    def position(self, person_id: int) -> str | None:
-        for boxes in self._games.values():
-            for box in reversed(boxes):
-                for p in box.players:
-                    if p.person_id == person_id and p.position:
-                        return p.position
-        return None
+    def position(self, person_id: int, game: NbaGame) -> str | None:
+        """His position in the latest earlier game he started."""
+        started = [
+            (box.game.tip, p.position)
+            for boxes in self._games.values()
+            for box in boxes
+            if box.game.tip < game.tip
+            for p in box.players
+            if p.person_id == person_id and p.position
+        ]
+        return max(started)[1] if started else None
 
 
 def detect(
@@ -149,15 +153,16 @@ def detect(
     past = _History(history)
     known = {normalize_name(name): _expand(pos) for name, pos in (positions or {}).items()}
 
-    def position_of(p: NbaPlayerLine) -> set[str]:
-        given = known.get(normalize_name(p.name))
-        if given:
-            return given
-        return _expand([p.position or past.position(p.person_id) or ""])
-
     events: list[Event] = []
     for box in games:
         g = box.game
+
+        def position_of(p: NbaPlayerLine, g: NbaGame = g) -> set[str]:
+            given = known.get(normalize_name(p.name))
+            if given:
+                return given
+            return _expand([p.position or past.position(p.person_id, g) or ""])
+
         for team in (g.away, g.home):
             players = [p for p in box.players if p.team == team]
             prev = past.previous(team, g)
@@ -253,7 +258,7 @@ def _backups(
     his = position_of(p)
     ranked = []
     for q in players:
-        if q.person_id == p.person_id or q.status != "ACTIVE" or _out(q):
+        if q.person_id == p.person_id or _out(q):
             continue
         before = prev.get(q.person_id) if prev is not None else None
         if q.starter and (prev is None or (before is not None and before.starter)):

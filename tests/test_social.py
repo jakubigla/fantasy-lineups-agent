@@ -118,10 +118,11 @@ def test_x_search_reads_each_posts_author_from_its_url():
 
 def test_a_mention_by_another_account_is_dropped_by_handle(store, key_file):
     t = Transport(SHAMS)
+    since = datetime(2026, 10, 1, tzinfo=UTC)
     posts = social(store, key_file, t, x_accounts=("shamscharania",), subreddits=()).latest(
-        SINCE, TODAY
+        since, TODAY
     )
-    assert [p.author for p in posts] == ["ShamsCharania"]  # 30 Nov; SleeperHQ's 29 Nov is gone
+    assert len(posts) == 9 and {p.author for p in posts} == {"ShamsCharania"}
     assert "Cam Thomas" in posts[0].text
 
 
@@ -136,7 +137,9 @@ def test_reddit_post_text_is_title_then_body():
 
 
 def test_a_malformed_post_is_skipped_and_a_missing_list_is_a_layout_change():
-    data = {"posts": [{"url": "https://x.com/a/status/1"}, {"url": "nope"}]}
+    whole = json.loads(UNDERDOG)["posts"][0]
+    elsewhere = whole | {"url": "https://evil.example/UnderdogNBA/status/1"}
+    data = {"posts": [{"url": "https://x.com/a/status/1"}, elsewhere]}
     assert parse_x_search(data) == []
     assert parse_reddit({"posts": [{"id": "x"}]}) == []
     with pytest.raises(SourceError, match="no 'posts'"):
@@ -178,7 +181,7 @@ def test_no_key_file_configured_reads_nothing(store):
         TimeoutError("timed out"),
         urllib.error.URLError(TimeoutError("timed out")),
         b"not json",
-        b'{"success": false, "message": "bad key"}',
+        b'{"success": false, "posts": []}',
         b'{"success": true}',
     ],
 )
@@ -233,13 +236,15 @@ def test_a_bad_handle_or_subreddit_never_reaches_the_network(store, key_file, ac
     assert t.requests == []
 
 
-def test_nothing_configured_reads_no_key_and_calls_nothing(store, tmp_path):
+def test_nothing_configured_reads_no_key_and_calls_nothing(store, tmp_path, caplog):
     t = Transport()
+    caplog.set_level(logging.WARNING)
     assert (
         social(store, tmp_path / "absent", t, x_accounts=(), subreddits=()).latest(SINCE, TODAY)
         == ()
     )
     assert t.requests == []
+    assert caplog.records == []  # no key was looked for
 
 
 def test_the_default_subreddit_is_fantasybball():

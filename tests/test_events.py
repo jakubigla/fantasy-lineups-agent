@@ -113,6 +113,15 @@ def test_the_night_after():
     assert not of(events, "breakout")  # Ware's 20 in 29 minutes is near his line now
 
 
+def test_a_game_listed_twice_in_the_history_counts_once():
+    # Ware's usual points: 10 over two games, 9 if 27 Nov counted twice.
+    assert detect([NOV28], [NOV25, NOV27, NOV27]) == detect([NOV28], [NOV25, NOV27])
+
+
+def test_games_after_tonight_are_not_history():
+    assert detect([NOV28], [NOV25, NOV27, NOV30]) == detect([NOV28], [NOV25, NOV27])
+
+
 def test_history_order_and_duplicates_do_not_matter():
     assert detect([NOV30], [NOV28, NOV25, NOV27, NOV28]) == detect([NOV30], [NOV25, NOV27, NOV28])
 
@@ -257,3 +266,56 @@ def test_a_post_naming_two_players_lists_both_once():
         ["Kyle Kuzma", "Tyler Herro", "kyle kuzma", ""],
     )
     assert lp.players == ("Kyle Kuzma", "Tyler Herro")
+
+
+def test_an_active_starter_held_out_with_a_reason_is_starter_out():
+    held = with_player(NOV28, "Tyler Herro", status="ACTIVE", not_playing_reason="DND_INJURY")
+    assert of(detect([held], [NOV25, NOV27]), "starter_out", "Tyler Herro")
+
+
+def test_a_bench_player_who_sits_is_not_a_starter_out():
+    sat = with_player(NOV30, "Pete Nance", status="INACTIVE", played=False, minutes=0.0)
+    assert not of(detect([sat], [NOV25, NOV27, NOV28]), "starter_out", "Pete Nance")
+
+
+def test_an_injury_reason_without_a_description_still_counts_as_returning():
+    plain = with_player(NOV28, "Kyle Kuzma", not_playing_description=None)
+    assert of(detect([NOV30], [NOV25, NOV27, plain]), "returning", "Kyle Kuzma")
+
+
+def test_left_early_is_measured_against_his_usual_minutes():
+    # Rollins usually plays 24.5: 15.5 minutes is short of 16 but not of 60% of his usual.
+    short = with_player(NOV28, "Ryan Rollins", minutes=15.5)
+    assert not of(detect([short], [NOV25, NOV27]), "starter_out", "Ryan Rollins")
+    assert of(detect([short]), "starter_out", "Ryan Rollins")
+
+
+def test_points_must_also_be_far_above_his_usual_points():
+    # Herro usually scores 24: 30 is over 25 but not 12 above his line.
+    herro = with_player(NOV30, "Tyler Herro", points=30)
+    assert not of(detect([herro], [NOV25, NOV27, NOV28]), "breakout", "Tyler Herro")
+
+
+def test_a_player_never_names_himself_as_his_backup():
+    # Burries started on 28 Nov for the first time; say he left after 10 minutes.
+    hurt = with_player(NOV28, "Brayden Burries", minutes=10.0)
+    [burries] = of(detect([hurt], [NOV25, NOV27]), "starter_out", "Brayden Burries")
+    assert "Brayden Burries" not in burries.beneficiaries
+
+
+def test_a_regular_starter_is_never_a_backup():
+    # Rollins started both games; even listed at center he takes nobody's minutes.
+    t = EventThresholds(max_beneficiaries=20)
+    events = detect([NOV28], [NOV25, NOV27], positions={"Ryan Rollins": ["C"]}, thresholds=t)
+    [turner] = of(events, "starter_out", "Myles Turner")
+    assert "Ryan Rollins" not in turner.beneficiaries
+
+
+def test_a_newcomer_who_starts_is_a_backup():
+    newcomer = with_player(NOV28, "Gary Trent Jr.", person_id=999)
+    [herro] = of(detect([newcomer], [NOV25, NOV27]), "starter_out", "Tyler Herro")
+    assert herro.beneficiaries[0] == "Gary Trent Jr."
+
+
+def test_a_post_with_no_words_links_nobody():
+    assert link_posts([post("🔥🔥"), post("")], ["", "Tyler Herro"]) == ()
