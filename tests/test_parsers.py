@@ -536,6 +536,11 @@ def test_free_agents_rostered_without_a_change():
     assert (fa.percent_rostered, fa.percent_rostered_change) == (41, None)
 
 
+def test_free_agent_team_is_upper_case():
+    html = (ADDS / "players_2902.html").read_text().replace("OKC - SF,PF", "okc - SF,PF", 1)
+    assert parse_free_agents(html, DEC_2)[2].nba_team == "OKC"
+
+
 def test_waiver_date_is_placed_in_the_nearest_year():
     html = (ADDS / "players_2902.html").read_text().replace("W (Dec 5)", "W (Jan 2)", 1)
     assert parse_free_agents(html, DEC_2)[0].waiver_date == date(2027, 1, 2)
