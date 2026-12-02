@@ -1,0 +1,150 @@
+# 2. Overnight free-agent adds in the roto account
+
+- Status: accepted
+- Spec: issue #15
+
+## Context
+
+The agent promised one kind of change on Yahoo: moving players between active slots and the
+bench on the owner's own teams, plus one-for-one IL swaps. Every other roster change was the
+owner's.
+
+In roto leagues the players who gain value overnight (a starter hurt mid-game, a new starter
+named, a player back from injury, a bench player's breakout) are gone by morning. The owner is
+asleep in Europe while it happens, and the agent already runs all night.
+
+## Decision
+
+The promise widens to one more change: **own-team free-agent adds in the roto account**, each
+with at most one drop, and the drop only from the owner's droppable list.
+
+- **Roto only.** No adds or drops in the H2H account.
+- **Free agents only, added instantly.** No waiver claims and no FAB bids. A player on waivers
+  who looks worth a claim goes in the summary for the owner.
+- **One transaction, at most one player in and one out**, on the owner's own team.
+- **A drop comes only from the droppable list**: per league, the players the owner marked
+  droppable (local, from the CLI or the plugin, with an optional `until` fantasy date), plus
+  the players the agent itself added, which join that league's list so a short stream can be
+  replaced. The owner can take any of them off the list. Never a player off the list, a player
+  whose game is locked, or a player Yahoo won't let go.
+- **Which drop:** the weakest player on that league's list, by the same Yahoo season and
+  last-14-days ranks the roto planner uses. With an open roster spot the agent may add without a
+  drop.
+- **Caps:** at most `adds_per_league_day` (default 2) adds per league per fantasy day, and an
+  optional `adds_per_night` across leagues, unset by default.
+- **Its own mode,** `[adds] mode = "off" | "shadow" | "live"`, `off` by default and separate
+  from the lineup mode. It changes only on the owner's word: `lineups adds-mode`, or `set_mode`
+  with an explicit adds target. Nothing the agent reads or decides changes it. Shadow writes
+  nothing, and the summary says "would add X, drop Y".
+- **Claude decides, rules validate.** Claude gets the events, the candidates, the league's
+  droppable players and the team's category picture, and answers with one add and one drop (or
+  none). Rules then check every answer: the add is a current `FA` candidate in that league, the
+  drop is on that league's list and not locked, the caps hold, and the account is roto. A
+  failing check means no write, and the summary says why. When Claude fails, times out or is
+  capped, nothing is added. Doing nothing is the fallback, and no lineup is left unset because
+  of this feature.
+- **A guard shape tied to the validated pair.** The guard gets a new `[add_drop_post]` shape:
+  roto account, own team, and the add and drop ids exactly the pair validate registered with
+  the session for that one request. The add/drop confirmation page GET is allowed in its exact
+  shape only. Every other add, drop, claim or trade request stays denied.
+- Each save is re-read (the roster must show the add and the drop) and a rejected save is
+  retried at most once. A live add/drop raises a `roster:` notification and appears in `status`
+  and the night summary.
+
+### Signals, all read-only
+
+What the agent reads to find an add widens too, within these limits. None of them can write.
+
+- **Yahoo:** each roto league's free-agent list (availability `FA` or `W`, status, news flag,
+  change in % rostered) through the guarded session, on the hosts the guard already allows. No
+  new Yahoo host.
+- **NBA.com live data:** the scoreboard and box scores from `cdn.nba.com` only, GET only, no
+  cookies.
+- **X and Reddit through ScrapeCreators:** recent posts from a configured list of accounts
+  (`x_accounts`) and subreddits (`subreddits`). The owner's key is read from a local file
+  (`scrapecreators_key_file`) and never committed or logged. Calls are capped per day
+  (`social_daily_calls`).
+- **Claude web search:** allowed for the add decision's call only, to confirm a role change. The
+  lineup call gets no web search.
+- With `[adds] mode = "off"`, none of these is fetched.
+
+## What this supersedes
+
+Each text below states the old promise ("only lineup moves", "one POST shape", "never adds or
+drops") and is false once the feature ships. #20, which exposes the feature, changes every one of
+them in the same PR. This list is its checklist: grep for the old wording again then, since a
+text added later is not here.
+
+Agent instructions under `.claude/rules/`, `.claude/agents/`, `.codex/agents/` and `AGENTS.md`
+are generated: change the `.apm/` source, run `mise run agent:sync`, and commit its output
+(`check:agents` refuses a hand edit to a generated file).
+
+**What the owner reads**
+
+- `README.md`: the `lineup moves only` badge (line 12); the "Lineup moves only" tile ("exactly
+  one write … Adds, drops, trades and claims are blocked", line 141); the *roster illegal*
+  troubleshooting row ("only an add or drop fixes it, and that is yours to make", line 246);
+  *What it will never do*: its opening line ("only moves players between active slots and the
+  bench", line 255), the "add, drop, trade or claim players" bullet (line 260), and the
+  h2h-advisor paragraph ("the moves stay yours", lines 267-268). Its *Configuration* block and
+  the plugin tool table gain `[adds]` and the droppable tools and CLI.
+- `.claude-plugin/plugin.json` `description`: "the agent never adds, drops or trades players".
+- `skills/lineups/SKILL.md`: the `description` ("It never adds, drops or trades players") and the
+  Boundaries line ("This agent never adds, drops or trades players").
+- `apm.yml` `description` and `.copier-answers.yml` `description`: "On Yahoo it only moves
+  players …" (the project's one-line description, which seeds `CLAUDE.md` and `project.md`).
+
+**What agents read**
+
+- `CLAUDE.md` line 3 (hand-written), and `.apm/instructions/project.instructions.md` line 8 (to
+  `.claude/rules/project.md` and `AGENTS.md`): "On Yahoo it only moves players …".
+- `.apm/instructions/safety.instructions.md` (to `.claude/rules/safety.md` and `AGENTS.md`): the
+  product promise, and *Guard first* ("a read or an own-team lineup save"). It gains a rule for
+  the add/drop shape: roto only, the validated pair only, drops only from the list.
+- `.apm/instructions/overview.instructions.md` (to `.claude/rules/overview.md` and `AGENTS.md`):
+  the guard row's "one POST shape allowed", and the opening "plans each lineup … saves lineups".
+- `.apm/instructions/design.instructions.md` (to `.claude/rules/design.md` and `AGENTS.md`):
+  *Quiet by default* lists the alerts that notify (`login:`, `guard:`, `crash`, `battery`) and
+  gains `roster:`.
+- `.apm/instructions/claude-code.instructions.md` (to `.claude/rules/claude-code.md` and
+  `AGENTS.md`): the guard-reviewer is for "a request change more than a lineup".
+- `.apm/agents/guard-reviewer.agent.md` (to `.claude/agents/guard-reviewer.md` and
+  `.codex/agents/guard-reviewer.toml`): its one property ("the only change it makes on Yahoo is a
+  lineup save on the user's own team. It must never add, drop …") and the check that flags "a
+  POST path other than `/nba/{league}/{team}/editroster`".
+- `docs/agents/loop.md`: invariant 5 in § Acceptance references ("the guard lets out only the one
+  own-team `editroster` POST"), § Risk criteria ("the only change made on Yahoo is an own-team
+  lineup move"), and § In use ("nothing in them may lead to a request beyond an own-team lineup
+  save").
+
+**Code comments**
+
+- `src/lineups_agent/browser/guard_rules.toml`: `[lineup_post]`'s "The only POST ever allowed",
+  and the `action_patterns` that deny `addplayer` and `dropplayer`. Those stay, and the new shape
+  is a narrow exception to them.
+- `src/lineups_agent/browser/guard.py` module docstring: "The only state-changing request ever
+  allowed is the lineup save POST".
+- `src/lineups_agent/adviser/claude.py` lineup prompt ("you never add, drop or trade players")
+  stays true: the lineup call still never adds. The add decision is its own call (#19).
+
+**History, left as written**
+
+The dated design records under `docs/superpowers/` (for example
+`specs/2026-11-26-fantasy-lineups-agent-design.md`: "Adds, drops, waiver claims, trades, FAB
+bids: never") describe decisions made at the time. This ADR supersedes them on this point, and
+they are not rewritten.
+
+Everything else in the old promise stands: lineup moves never bench a starter who plays, IL
+changes only by a balanced swap, shadow writes nothing, and nothing works around bot detection.
+
+## Consequences
+
+- The write surface grows by one request shape. Each allowance and each denial of it is pinned
+  in `tests/test_guard.py`, and a change to it is high risk.
+- The owner controls the downside per league: an empty droppable list and a full roster mean no
+  add can happen there.
+- The agent reads more: each roto league's free-agent list on Yahoo, and read-only signals off
+  Yahoo (NBA.com live data, X and Reddit through ScrapeCreators with a daily credit cap). None of
+  them can lead to a write by itself.
+- With `[adds] mode = "off"`, the default, none of this runs and the lineup passes behave as
+  before.

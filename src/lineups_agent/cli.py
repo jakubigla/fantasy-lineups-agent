@@ -1,5 +1,5 @@
 """Command line entry point (``lineups``): login, discover, run-once, daemon,
-status, mode, notes, install/uninstall and chat-serve."""
+status, mode, notes, droppable, install/uninstall and chat-serve."""
 
 from __future__ import annotations
 
@@ -78,6 +78,16 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_parser("list", help="list active notes")
     rm = notes.add_parser("remove", help="remove a note")
     rm.add_argument("id", type=int)
+    drop = sub.add_parser(
+        "droppable", help="manage the players the agent may drop (local only)"
+    ).add_subparsers(dest="droppable_command", required=True)
+    dadd = drop.add_parser("add", help="mark a player droppable in one league")
+    dadd.add_argument("player")
+    dadd.add_argument("--league", required=True)
+    dadd.add_argument("--until", default=None, help="ISO date or 'tonight'; omit for no expiry")
+    drop.add_parser("list", help="list droppable players")
+    drm = drop.add_parser("remove", help="take a player off the list")
+    drm.add_argument("id", type=int)
     inst = sub.add_parser("install", help="install the LaunchAgent")
     inst.add_argument("--dry-run", action="store_true")
     sub.add_parser("uninstall", help="remove the LaunchAgent")
@@ -256,6 +266,40 @@ def _notes(args: argparse.Namespace) -> int:
     return 0 if r["removed"] else 1
 
 
+def _droppable(args: argparse.Namespace) -> int:
+    from lineups_agent import chat_server as cs
+
+    if args.droppable_command == "add":
+        r = cs.set_droppable(args.player, args.league, args.until)
+        if "error" in r:
+            print(f"error: {r['error']}")
+            return 1
+        e = r["droppable"]
+        print(
+            f"droppable {e['id']}: {e['player']} in league {e['league']} until {e['until'] or 'removed'}"
+        )
+        return 0
+    if args.droppable_command == "list":
+        r = cs.list_droppable()
+        if "error" in r:
+            print(f"error: {r['error']}")
+            return 1
+        if not r["droppable"]:
+            print("no droppable players")
+        for e in r["droppable"]:
+            print(
+                f"{e['id']}  {e['player']}  league={e['league']}  by {e['added_by']}  "
+                f"until {e['until'] or 'removed'}"
+            )
+        return 0
+    r = cs.remove_droppable(args.id)
+    if r.get("error"):
+        print(f"error: {r['error']}")
+        return 1
+    print(f"droppable {args.id} removed" if r["removed"] else f"no droppable {args.id}")
+    return 0 if r["removed"] else 1
+
+
 def _status() -> int:
     from lineups_agent import chat_server as cs
 
@@ -264,6 +308,7 @@ def _status() -> int:
         print(f"error: {r['error']}")
         return 1
     print(f"mode:    {r['mode']}")
+    print(f"adds:    {r['adds_mode']}")
     d = r["daemon"]
     print(
         "daemon:  "
@@ -441,6 +486,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _mode(args.mode)
     if args.command == "notes":
         return _notes(args)
+    if args.command == "droppable":
+        return _droppable(args)
     if args.command == "install":
         return install(dry_run=args.dry_run)
     if args.command == "uninstall":
