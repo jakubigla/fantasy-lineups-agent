@@ -38,3 +38,6 @@ build/
 .coverage
 coverage.xml
 htmlcov/
+
+# Tokens kept beside a checkout by mistake
+*token*.txt

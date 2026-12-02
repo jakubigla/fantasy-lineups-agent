@@ -105,3 +105,31 @@ def test_latest_fills_on_or_before_the_date(store):
     assert store.latest_fills("51006", D2) == a
     assert store.latest_fills("51006", D1 + timedelta(days=5)) == b
     assert store.latest_fills("other", D2) is None
+
+
+def test_bump_adds_a_count_at_once(store):
+    d = date(2026, 12, 1)
+    assert store.bump("x_posts", d, by=25) == 25
+    assert store.bump("x_posts", d, by=0) == 25
+    assert store.bump("x_posts", d) == 26
+    assert store.count("x_posts", d) == 26
+
+
+def test_named_values_round_trip_and_persist(tmp_path):
+    s = StateStore(tmp_path / "s.db")
+    assert s.value("x:user:someone") is None
+    s.set_value("x:user:someone", "12")
+    s.set_value("x:user:someone", "13")
+    s.close()
+    s = StateStore(tmp_path / "s.db")
+    assert s.value("x:user:someone") == "13"
+    s.close()
+
+
+def test_a_cleared_value_is_gone_and_clearing_twice_is_fine(store):
+    store.set_value("x:since:search:q", "12")
+    store.set_value("x:since:search:other", "13")
+    store.clear_value("x:since:search:q")
+    store.clear_value("x:since:search:q")
+    assert store.value("x:since:search:q") is None
+    assert store.value("x:since:search:other") == "13"

@@ -214,11 +214,13 @@ class NbaBoxScore:
 
 @dataclass(frozen=True)
 class SocialPost:
-    """A Reddit post read through ScrapeCreators."""
+    """A post from any post source (``signals/posts.py``)."""
 
-    subreddit: str
+    source: str  # "x", "bluesky" or "reddit"
+    # The X or Bluesky handle; "r/<subreddit>" for Reddit, whose posters are not kept.
+    author: str
     post_id: str
-    text: str  # title, blank line, body
+    text: str  # Reddit: title, blank line, body
     url: str
     posted_at: datetime  # UTC
 
