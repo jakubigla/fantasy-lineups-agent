@@ -795,6 +795,29 @@ def test_summary_lines_list_adds_and_rejections_and_fold_repeated_skips():
     ]
 
 
+def test_summary_lines_say_once_why_whole_passes_decided_nothing():
+    refused = "adds mode 'live' refused: live arrives with #20"
+    events = [
+        ev("adds_pass", "00:00", result="refused", reason=refused),
+        ev("adds_pass", "00:15", result="refused", reason=refused),
+        ev("adds_pass", "00:30", result="browser_busy"),
+        ev("adds_pass", "00:45", result="needs_login"),
+        ev("adds_pass", "01:00", result="page_budget"),
+        ev("adds_pass", "01:15", result="yielded"),
+        ev("adds_pass", "01:30", result="yahoo: roto fetch failed: 500"),
+        ev("adds_pass", "01:45", result="ok"),
+    ]
+    assert summary_lines(events, FDATE, WARSAW) == [
+        f"watch pass: {refused} (00:00, then 1 more passes)",
+        "watch pass: the roto browser was busy (00:30)",
+        "watch pass: the roto account needs a Yahoo login (00:45)",
+        "watch pass: the day's Yahoo page budget was spent (01:00)",
+        "watch pass: stopped for a lineup check (01:15)",
+        "watch pass: yahoo: roto fetch failed: 500 (01:30)",
+        "8 watch passes",
+    ]
+
+
 def test_watch_passes_never_raise_a_notification(home):
     w = World(home)
     w.run()

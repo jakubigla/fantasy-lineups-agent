@@ -519,10 +519,20 @@ def decision_line(at: str, d: Mapping[str, Any]) -> str:
     return f"{at} {where}: {d['reason']}"
 
 
+# Why a pass whose result was not "ok" decided nothing, as the summary says it.
+_PASS_WHY = {
+    "browser_busy": "the roto browser was busy",
+    "needs_login": "the roto account needs a Yahoo login",
+    "page_budget": "the day's Yahoo page budget was spent",
+    YIELDED_RESULT: "stopped for a lineup check",
+}
+
+
 def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
     """The night's adds for the summary, from the state DB's events: every add and every
     rejected choice of Claude's, each with its time; a skip once per league and reason, with
-    how many passes gave it; passes that crashed, the same way; and how many passes ran."""
+    how many passes gave it; passes that crashed or decided nothing as a whole (refused, Yahoo
+    not read, stopped for a lineup check), the same way; and how many passes ran."""
     lines: list[str] = []
     skips: dict[tuple[str, str], list[str]] = {}
     passes = 0
@@ -533,6 +543,10 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
         at = e["at"].astimezone(tz).strftime("%H:%M")
         if e["kind"] == PASS:
             passes += 1
+            result = p.get("result", "ok")
+            if result != "ok":
+                why = p.get("reason") or _PASS_WHY.get(result, result)
+                skips.setdefault(("watch pass", why), []).append(at)
             continue
         if e["kind"] == CRASH:
             skips.setdefault(("watch pass", f"crashed: {p['error']}"), []).append(at)
