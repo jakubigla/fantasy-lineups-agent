@@ -996,6 +996,15 @@ def test_a_check_due_during_the_signals_stops_the_pass_there(home):
     assert status["result"] == "yielded"
 
 
+def test_a_pass_that_yielded_reads_nothing_more_even_if_asked_again(home):
+    w = World(home)
+    asks: list[int] = []
+    # Due at the ask before the box score only; a later ask would say no.
+    result = w.run(must_yield=lambda: asks.append(1) or len(asks) == 2)
+    assert result.result == "yielded" and len(asks) == 2
+    assert [u for _, u in w.signal_log()] == [SCOREBOARD]  # no box score, no post source
+
+
 def test_a_check_due_before_a_post_source_stops_the_pass_before_it(home):
     w = World(home)
     w.transport = hung = Hung(0)
