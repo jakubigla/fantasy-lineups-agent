@@ -299,3 +299,13 @@ def test_set_adds_mode_writes_nothing_it_cannot_check(tmp_path):
     with pytest.raises(ValueError):
         set_adds_mode("shadow", p)
     assert p.read_text() == text
+
+
+def test_set_adds_mode_writes_nothing_whose_mode_reads_back_wrong(tmp_path):
+    p = tmp_path / "c.toml"
+    # A "mode =" line inside a multi-line string: rewriting it loads, but sets no mode.
+    text = '[adds]\nx_source = """\nmode = "x"\n"""\n'
+    p.write_text(text)
+    with pytest.raises(ValueError, match=r"could not set \[adds\] mode"):
+        set_adds_mode("shadow", p)
+    assert p.read_text() == text
