@@ -158,16 +158,33 @@ def live(b: NbaBoxScore, period: int) -> NbaBoxScore:
     return replace(b, game=replace(b.game, status=2, status_text=f"Q{period}", period=period))
 
 
-def test_a_starter_off_court_in_the_4th_with_few_minutes_left_early():
-    events = detect([live(NOV28, 4)])
-    [turner] = of(events, "starter_out")
-    assert turner.reason == "left early: 15 min, Q4"
-
-
-def test_a_starter_on_court_or_before_the_4th_has_not_left():
-    on_court = with_player(live(NOV28, 4), "Myles Turner", on_court=True)
-    assert not of(detect([on_court]), "starter_out")
+def test_a_starter_on_the_bench_in_a_game_still_on_has_not_left_early():
+    # He may be resting at the start of the 4th: only a final game says he left.
+    assert not of(detect([live(NOV28, 4)]), "starter_out")
     assert not of(detect([live(NOV28, 3)]), "starter_out")
+    rest = with_player(live(NOV28, 4), "Nate Ament", minutes=12.0)
+    assert not of(detect([rest]), "starter_out")
+
+
+def test_a_starter_who_fouled_out_or_was_ejected_has_not_left_injured():
+    fouled_out = with_player(NOV28, "Myles Turner", fouls=6)
+    assert not of(detect([fouled_out]), "starter_out")
+    assert not of(
+        detect([fouled_out], [NOV25, NOV27], thresholds=TWO), "starter_out", "Myles Turner"
+    )
+    assert not of(detect([with_player(NOV28, "Myles Turner", technicals=2)]), "starter_out")
+    # Five fouls or one technical leave him in the game: still left early.
+    assert of(detect([with_player(NOV28, "Myles Turner", fouls=5, technicals=1)]), "starter_out")
+
+
+def test_the_no_history_line_is_15_minutes():
+    assert of(
+        detect([with_player(NOV28, "Gary Trent Jr.", minutes=14.9)]),
+        "starter_out",
+        "Gary Trent Jr.",
+    )
+    at_line = with_player(NOV28, "Gary Trent Jr.", minutes=15.0)
+    assert not of(detect([at_line]), "starter_out", "Gary Trent Jr.")
 
 
 def test_before_tip_backups_are_ranked_by_usual_minutes_and_nobody_breaks_out():
@@ -297,10 +314,13 @@ def test_an_injury_reason_without_a_description_still_counts_as_returning():
 
 
 def test_left_early_is_measured_against_his_usual_minutes():
-    # Rollins usually plays 24.5: 15.5 minutes is short of 16 but not of 60% of his usual.
-    short = with_player(NOV28, "Ryan Rollins", minutes=15.5)
-    assert not of(detect([short], [NOV25, NOV27], thresholds=TWO), "starter_out", "Ryan Rollins")
-    assert of(detect([short]), "starter_out", "Ryan Rollins")
+    # Turner usually plays 27.4: 15.5 minutes is under 60% of that, but not under 15.
+    short = with_player(NOV28, "Myles Turner", minutes=15.5)
+    assert of(detect([short], [NOV25, NOV27], thresholds=TWO), "starter_out", "Myles Turner")
+    assert not of(detect([short]), "starter_out", "Myles Turner")
+    # Rollins usually plays 24.5: 14.8 minutes is under 15, not under 60% of his usual.
+    rollins = with_player(NOV28, "Ryan Rollins", minutes=14.8)
+    assert not of(detect([rollins], [NOV25, NOV27], thresholds=TWO), "starter_out", "Ryan Rollins")
 
 
 def test_points_must_also_be_far_above_his_usual_points():

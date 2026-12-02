@@ -93,6 +93,9 @@ def test_boxscore_reads_starters_minutes_and_who_sat():
     dieng = by_name["Ousmane Dieng"]
     line = (dieng.points, dieng.rebounds, dieng.assists, dieng.steals, dieng.blocks)
     assert line + (dieng.threes, dieng.turnovers) == (13, 9, 9, 1, 2, 3, 1)
+    rollins = by_name["Ryan Rollins"]
+    assert (rollins.fouls, rollins.technicals) == (2, 1)
+    assert by_name["Kenrich Williams"].fouls == 5
 
 
 def test_parse_minutes():

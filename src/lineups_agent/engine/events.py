@@ -5,9 +5,10 @@ teams, which give his team's previous game and, once he has played ``min_history
 them, his usual minutes and points (with fewer, he has no usual line):
 
 - ``starter_out``: a player who started his team's previous game is out tonight, or a
-  starter left early (his game is final, or in the 4th quarter with him on the bench, and
-  he played under ``left_early_share`` of his usual minutes, or under
-  ``left_early_minutes`` when there is no history). His backups stand to gain: teammates
+  starter left early: his game is final, he neither fouled out nor was ejected, and he
+  played under ``left_early_share`` of his usual minutes, or under ``left_early_minutes``
+  with no usual line. A game still on never counts, since a starter on the bench in the
+  4th may be resting. His backups stand to gain: teammates
   who came off the bench tonight, whose position overlaps his or is unknown, most minutes
   first.
 - ``returning``: out injured in his team's previous game, active tonight.
@@ -39,12 +40,16 @@ __all__ = ["EventThresholds", "detect", "link_posts"]
 
 FINAL = 3
 SCHEDULED = 1
+FOUL_OUT = 6
+EJECTED = 2  # technical fouls
 
 
 @dataclass(frozen=True)
 class EventThresholds:
     left_early_share: float = 0.6  # of his usual minutes
-    left_early_minutes: float = 16.0  # when there is no history
+    # With no usual line. Recorded starters under 15 minutes who didn't foul out were mostly
+    # out the next game; the healthy short nights ran 15.1 to 16.3.
+    left_early_minutes: float = 15.0
     breakout_minutes: float = 30.0
     breakout_points: int = 25
     breakout_minutes_gain: float = 10.0  # over his usual minutes
@@ -205,7 +210,13 @@ def _player_events(
         out_reason = (
             f"out tonight: {p.not_playing_description or p.not_playing_reason or 'inactive'}"
         )
-    elif p.starter and p.played and (g.status == FINAL or (g.period >= 4 and not p.on_court)):
+    elif (
+        p.starter
+        and p.played
+        and g.status == FINAL
+        and p.fouls < FOUL_OUT
+        and p.technicals < EJECTED
+    ):
         limit = mine.minutes * t.left_early_share if mine else t.left_early_minutes
         if p.minutes < limit:
             usual_note = f" (usually {mine.minutes:.0f})" if mine else ""

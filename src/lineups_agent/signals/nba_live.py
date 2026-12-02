@@ -139,6 +139,8 @@ def _player(raw: dict, team: str) -> NbaPlayerLine:
         blocks=int(stats.get("blocks", 0)),
         threes=int(stats.get("threePointersMade", 0)),
         turnovers=int(stats.get("turnovers", 0)),
+        fouls=int(stats.get("foulsPersonal", 0)),
+        technicals=int(stats.get("foulsTechnical", 0)),
     )
 
 

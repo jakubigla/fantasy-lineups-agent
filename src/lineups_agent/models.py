@@ -189,6 +189,8 @@ class NbaPlayerLine:
     blocks: int
     threes: int
     turnovers: int
+    fouls: int  # personal; 6 fouls him out
+    technicals: int  # 2 eject him
 
 
 @dataclass(frozen=True)
