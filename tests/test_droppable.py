@@ -1,5 +1,6 @@
 import json
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -107,3 +108,20 @@ def test_names_are_stored_trimmed_and_the_file_is_plain_json(tmp_path):
 def test_missing_file_is_an_empty_list(tmp_path):
     store = DroppableStore(tmp_path / "none" / "d.json")
     assert store.all(NOV_30) == [] and store.remove(1) is False
+
+
+def test_a_save_that_fails_midway_leaves_the_previous_list_intact(tmp_path, monkeypatch):
+    path = tmp_path / "d.json"
+    store = DroppableStore(path)
+    kept = store.add("1001", "Danny Wolf", NOV_30)
+    real_write = Path.write_text
+
+    def torn_write(self, data, *args, **kwargs):
+        real_write(self, data[: len(data) // 2], *args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", torn_write)
+    with pytest.raises(OSError, match="disk full"):
+        store.add("1001", "Some Player", NOV_30)
+    monkeypatch.undo()
+    assert DroppableStore(path).droppable("1001", NOV_30) == [kept]
