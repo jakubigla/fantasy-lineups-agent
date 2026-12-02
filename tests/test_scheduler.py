@@ -1623,3 +1623,12 @@ def test_a_watch_pass_waits_for_a_check_due_within_the_add_calls_timeout_and_sla
     retry = _Retry(check, 1, now + timedelta(minutes=4))  # a BrowserBusy retry counts too
     h.daemon._retries = [retry]
     assert h.daemon._must_yield() is True
+
+
+def test_a_one_game_nights_watch_ends_with_nba_coms_slate_not_yahoos_tips(make):
+    h = make(dt(2026, 11, 26, 5, 0), cfg=SHADOW_CFG)
+    h.daemon._tips = {("roto", "83009"): [(FD, TIP_ROTO)]}
+    # NBA.com's slate is tonight's one game, its last tip the same as Yahoo's earliest; it
+    # went final at 03:30, so the watch ended at 04:30.
+    h.daemon._slate = Slate(frozenset({"g1"}), TIP_ROTO, TIP_ROTO, dt(2026, 11, 26, 3, 30))
+    assert h.daemon._next_watch() is None
