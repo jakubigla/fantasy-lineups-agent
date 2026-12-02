@@ -1,0 +1,325 @@
+"""Pure event detection: NBA.com box scores in, ``Event``s out; posts linked to players.
+
+``detect`` reads tonight's box scores against ``history``, earlier box scores of the same
+teams, which give his team's previous game and, once he has played ``min_history_games`` of
+them, his usual minutes and points (with fewer, he has no usual line):
+
+- ``starter_out``: a player who started his team's previous game is out tonight, or a
+  starter left early: his game is final, he neither fouled out nor was ejected, and he
+  played under ``left_early_share`` of his usual minutes, or under ``left_early_minutes``
+  with no usual line. A game still on never counts, since a starter on the bench in the
+  4th may be resting. His backups stand to gain: teammates
+  who came off the bench tonight, whose position overlaps his, then those whose position is
+  unknown, most minutes first.
+- ``returning``: active tonight after missing his team's previous game injured, or, for a
+  starter tonight, for any reason (personal leave, a suspension).
+- ``lineup_change``: a starter tonight who did not start his team's previous game.
+- ``breakout``: minutes or points far above his usual line. With no usual line only a bench
+  player counts, and he needs both ``breakout_minutes`` and ``breakout_points``.
+
+Without history only the in-game kinds are seen: a starter leaving early, and a bench
+breakout.
+"""
+
+import re
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+
+from lineups_agent.models import (
+    Event,
+    EventKind,
+    LinkedPost,
+    NbaBoxScore,
+    NbaGame,
+    NbaPlayerLine,
+    SocialPost,
+)
+from lineups_agent.names import normalize_name
+
+__all__ = ["EventThresholds", "detect", "link_posts"]
+
+FINAL = 3
+SCHEDULED = 1
+FOUL_OUT = 6
+EJECTED = 2  # technical fouls
+
+
+@dataclass(frozen=True)
+class EventThresholds:
+    left_early_share: float = 0.6  # of his usual minutes
+    # With no usual line. Recorded starters under 15 minutes who didn't foul out were mostly
+    # out the next game; the healthy short nights ran 15.1 to 16.3.
+    left_early_minutes: float = 15.0
+    breakout_minutes: float = 30.0
+    breakout_points: int = 25
+    breakout_minutes_gain: float = 10.0  # over his usual minutes
+    breakout_points_gain: float = 12.0  # over his usual points
+    max_beneficiaries: int = 3
+    min_history_games: int = 3  # games played before his usual line counts
+
+
+@dataclass(frozen=True)
+class _Usual:
+    minutes: float
+    points: float
+
+
+_PositionOf = Callable[[NbaPlayerLine], set[str]]
+
+# Yahoo-style eligibility and NBA.com's starter positions, compared by these groups.
+_GROUPS = {"G": {"PG", "SG"}, "F": {"SF", "PF"}}
+
+
+def _expand(positions: Iterable[str]) -> set[str]:
+    out: set[str] = set()
+    for p in positions:
+        for part in p.upper().replace("-", ",").split(","):
+            part = part.strip()
+            out |= _GROUPS.get(part, {part} if part in {"PG", "SG", "SF", "PF", "C"} else set())
+    return out
+
+
+def _out(line: NbaPlayerLine) -> bool:
+    return not line.played and (line.status == "INACTIVE" or line.not_playing_reason is not None)
+
+
+def _out_injured(line: NbaPlayerLine) -> bool:
+    return _out(line) and (
+        "INJURY" in (line.not_playing_reason or "") or line.not_playing_description is not None
+    )
+
+
+def _line(p: NbaPlayerLine) -> str:
+    return (
+        f"{p.points} pts, {p.rebounds} reb, {p.assists} ast, {p.threes} 3pm, "
+        f"{p.steals} stl, {p.blocks} blk in {p.minutes:.0f} min"
+    )
+
+
+class _History:
+    def __init__(self, history: Sequence[NbaBoxScore]) -> None:
+        self._games: dict[str, list[NbaBoxScore]] = defaultdict(list)
+        seen: set[str] = set()
+        for box in sorted(history, key=lambda b: b.game.tip):
+            if box.game.game_id in seen:
+                continue
+            seen.add(box.game.game_id)
+            for team in (box.game.home, box.game.away):
+                self._games[team].append(box)
+
+    def before(self, team: str, game: NbaGame) -> list[NbaBoxScore]:
+        return [
+            b
+            for b in self._games.get(team, [])
+            if b.game.tip < game.tip and b.game.game_id != game.game_id
+        ]
+
+    def previous(self, team: str, game: NbaGame) -> dict[int, NbaPlayerLine] | None:
+        """His team's previous game, by player; None if it isn't in the history."""
+        earlier = self.before(team, game)
+        if not earlier:
+            return None
+        return {p.person_id: p for p in earlier[-1].players if p.team == team}
+
+    def usual(self, team: str, game: NbaGame, min_games: int) -> dict[int, _Usual]:
+        played: dict[int, list[NbaPlayerLine]] = defaultdict(list)
+        for box in self.before(team, game):
+            for p in box.players:
+                if p.team == team and p.played:
+                    played[p.person_id].append(p)
+        return {
+            pid: _Usual(
+                minutes=sum(p.minutes for p in lines) / len(lines),
+                points=sum(p.points for p in lines) / len(lines),
+            )
+            for pid, lines in played.items()
+            if len(lines) >= min_games
+        }
+
+    def position(self, person_id: int, game: NbaGame) -> str | None:
+        """His position in the latest earlier game he started."""
+        started = [
+            (box.game.tip, p.position)
+            for boxes in self._games.values()
+            for box in boxes
+            if box.game.tip < game.tip
+            for p in box.players
+            if p.person_id == person_id and p.position
+        ]
+        return max(started)[1] if started else None
+
+
+def detect(
+    games: Sequence[NbaBoxScore],
+    history: Sequence[NbaBoxScore] = (),
+    *,
+    positions: Mapping[str, Iterable[str]],
+    thresholds: EventThresholds | None = None,
+) -> tuple[Event, ...]:
+    """Events in tonight's ``games``.
+
+    ``positions`` maps a player's name to his eligible positions: Yahoo's, at least for the
+    league's free agents, who are the backups that matter. It is required because NBA.com
+    gives positions for starters only. A backup with no known position ranks after every
+    one whose position matches.
+    """
+    t = thresholds or EventThresholds()
+    past = _History(history)
+    known = {normalize_name(name): _expand(pos) for name, pos in (positions or {}).items()}
+
+    events: list[Event] = []
+    for box in games:
+        g = box.game
+
+        def position_of(p: NbaPlayerLine, g: NbaGame = g) -> set[str]:
+            given = known.get(normalize_name(p.name))
+            if given:
+                return given
+            return _expand([p.position or past.position(p.person_id, g) or ""])
+
+        for team in (g.away, g.home):
+            players = [p for p in box.players if p.team == team]
+            prev = past.previous(team, g)
+            usual = past.usual(team, g, t.min_history_games)
+            for p in players:
+                events += _player_events(p, g, players, prev, usual, t, position_of)
+    return tuple(events)
+
+
+def _player_events(
+    p: NbaPlayerLine,
+    g: NbaGame,
+    players: list[NbaPlayerLine],
+    prev: dict[int, NbaPlayerLine] | None,
+    usual: dict[int, _Usual],
+    t: EventThresholds,
+    position_of: _PositionOf,
+) -> list[Event]:
+    events: list[Event] = []
+
+    def event(kind: EventKind, reason: str, beneficiaries: Sequence[str] = (p.name,)) -> Event:
+        return Event(
+            kind=kind,
+            player=p.name,
+            person_id=p.person_id,
+            team=p.team,
+            game_id=g.game_id,
+            reason=reason,
+            beneficiaries=tuple(beneficiaries),
+        )
+
+    before = prev.get(p.person_id) if prev is not None else None
+    mine = usual.get(p.person_id)
+
+    out_reason = None
+    if _out(p) and before is not None and before.starter and before.played:
+        out_reason = (
+            f"out tonight: {p.not_playing_description or p.not_playing_reason or 'inactive'}"
+        )
+    elif (
+        p.starter
+        and p.played
+        and g.status == FINAL
+        and p.fouls < FOUL_OUT
+        and p.technicals < EJECTED
+    ):
+        limit = mine.minutes * t.left_early_share if mine else t.left_early_minutes
+        if p.minutes < limit:
+            usual_note = f" (usually {mine.minutes:.0f})" if mine else ""
+            out_reason = f"left early: {p.minutes:.0f} min{usual_note}, {g.status_text}"
+    if out_reason is not None:
+        events.append(
+            event("starter_out", out_reason, _backups(p, g, players, prev, usual, t, position_of))
+        )
+
+    returning = (
+        before is not None
+        and (_out_injured(before) or (p.starter and _out(before)))
+        and p.status == "ACTIVE"
+        and (p.played or g.status == SCHEDULED)
+    )
+    if returning:
+        was = before.not_playing_description or before.not_playing_reason
+        events.append(event("returning", f"back after missing the last game ({was})"))
+    elif p.starter and p.status == "ACTIVE" and prev is not None:
+        if before is None:
+            events.append(event("lineup_change", "starts; not on the roster last game"))
+        elif not before.starter:
+            events.append(event("lineup_change", "starts; came off the bench last game"))
+
+    if p.played and g.status != SCHEDULED and _breakout(p, mine, t):
+        usual_note = f" (usually {mine.minutes:.0f} min, {mine.points:.0f} pts)" if mine else ""
+        events.append(event("breakout", _line(p) + usual_note))
+    return events
+
+
+def _breakout(p: NbaPlayerLine, mine: _Usual | None, t: EventThresholds) -> bool:
+    if mine is None:
+        return not p.starter and p.minutes >= t.breakout_minutes and p.points >= t.breakout_points
+    more_minutes = (
+        p.minutes >= t.breakout_minutes and p.minutes - mine.minutes >= t.breakout_minutes_gain
+    )
+    more_points = p.points >= t.breakout_points and p.points - mine.points >= t.breakout_points_gain
+    return more_minutes or more_points
+
+
+def _backups(
+    p: NbaPlayerLine,
+    g: NbaGame,
+    players: list[NbaPlayerLine],
+    prev: dict[int, NbaPlayerLine] | None,
+    usual: dict[int, _Usual],
+    t: EventThresholds,
+    position_of: _PositionOf,
+) -> list[str]:
+    """Teammates who can take his minutes: those off the bench tonight and those starting
+    tonight who didn't start last game. Same position first, then most minutes (tonight's
+    once the game is on, else their usual)."""
+    his = position_of(p)
+    ranked = []
+    for q in players:
+        if q.person_id == p.person_id or _out(q):
+            continue
+        before = prev.get(q.person_id) if prev is not None else None
+        if q.starter and (prev is None or (before is not None and before.starter)):
+            continue
+        theirs = position_of(q)
+        if his and theirs and not his & theirs:
+            continue
+        if g.status == SCHEDULED:
+            minutes = usual[q.person_id].minutes if q.person_id in usual else 0.0
+        else:
+            minutes = q.minutes
+        ranked.append((not (his and theirs), -minutes, q.name))
+    return [name for *_, name in sorted(ranked)[: t.max_beneficiaries]]
+
+
+_POSSESSIVE = re.compile(r"['’]s\b")
+# A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
+_NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
+# A name never spans one of these; apostrophes and hyphens stay inside names.
+_SEPARATORS = re.compile(r"[.,;:!?()\[\]{}|/\\\"“”•–—\n]+")
+
+
+def _segments(text: str) -> list[str]:
+    text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", text))
+    return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
+
+
+def link_posts(posts: Iterable[SocialPost], players: Iterable[str]) -> tuple[LinkedPost, ...]:
+    """Posts that name at least one of ``players`` in full, each with the names it holds.
+    A name matches within one phrase: never across a comma, full stop or other separator."""
+    names: dict[str, str] = {}
+    for name in players:
+        names.setdefault(normalize_name(name), name)
+    names.pop("", None)
+    linked = []
+    for post in posts:
+        parts = _segments(post.text)
+        found = tuple(
+            name for key, name in names.items() if any(f" {key} " in part for part in parts)
+        )
+        if found:
+            linked.append(LinkedPost(post=post, players=found))
+    return tuple(linked)
