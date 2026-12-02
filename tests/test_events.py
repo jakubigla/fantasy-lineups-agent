@@ -317,3 +317,11 @@ def test_a_newcomer_who_starts_is_a_backup():
 
 def test_a_post_with_no_words_links_nobody():
     assert link_posts([post("🔥🔥"), post("")], ["", "Tyler Herro"]) == ()
+
+
+def test_a_teammate_held_out_with_a_reason_is_never_a_backup():
+    held = with_player(
+        NOV28, "Pete Nance", played=False, minutes=0.0, not_playing_reason="DND_INJURY"
+    )
+    [turner] = of(detect([held]), "starter_out", "Myles Turner")
+    assert "Pete Nance" not in turner.beneficiaries

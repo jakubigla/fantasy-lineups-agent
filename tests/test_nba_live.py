@@ -104,6 +104,45 @@ def test_parse_minutes():
         parse_minutes("14:54")
 
 
+def scoreboard_with(**changes) -> dict:
+    data = json.loads(recorded("scoreboard_2026-12-01.json"))
+    data["scoreboard"]["games"][0] |= changes
+    return data
+
+
+def boxscore_with(**changes) -> dict:
+    data = json.loads(recorded("boxscore_0022600300.json"))
+    data["game"] |= changes
+    return data
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        scoreboard_with(gameStatus="Final"),
+        scoreboard_with(gameTimeUTC="tonight"),
+        scoreboard_with(gameTimeUTC=1796227052),
+        scoreboard_with(homeTeam=[]),
+    ],
+)
+def test_a_changed_scoreboard_field_is_a_source_error(data):
+    with pytest.raises(SourceError, match="scoreboard layout"):
+        parse_scoreboard(data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        boxscore_with(awayTeam=[]),
+        boxscore_with(period="fourth"),
+        boxscore_with(homeTeam={"teamTricode": "MIL", "players": [{"personId": "x"}]}),
+    ],
+)
+def test_a_changed_box_score_field_is_a_source_error(data):
+    with pytest.raises(SourceError, match="box score layout"):
+        parse_boxscore(data)
+
+
 def test_a_changed_layout_is_a_source_error_not_a_crash():
     with pytest.raises(SourceError, match="scoreboard layout"):
         parse_scoreboard({"games": []})
@@ -323,6 +362,7 @@ def test_the_cdn_pin_refuses_the_origin_and_the_origin_pin_refuses_the_rest(url)
         http.client.BadStatusLine("NOT-HTTP"),
         http.client.LineTooLong("header line"),
         http.client.InvalidURL("bad"),
+        ValueError("unknown url type"),
     ],
 )
 def test_a_broken_response_is_a_source_failure_not_a_crash(error, caplog):

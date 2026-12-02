@@ -114,7 +114,7 @@ def _game(raw: dict) -> NbaGame:
 def parse_scoreboard(data: Any) -> tuple[NbaGame, ...]:
     try:
         return tuple(_game(g) for g in data["scoreboard"]["games"])
-    except (KeyError, TypeError, ValueError, AttributeError) as e:
+    except (KeyError, TypeError, ValueError) as e:
         raise SourceError(f"scoreboard layout changed ({type(e).__name__}: {e})") from None
 
 
