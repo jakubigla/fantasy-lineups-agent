@@ -895,3 +895,35 @@ def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):
 
     w.run(backfill=True, must_yield=due)
     assert seen["stop"] is due
+
+
+# --- a replay decides with the night's own history -------------------------------------------
+
+
+def earlier(game_id: str, days: int):
+    box = parse_boxscore(BOX)
+    return replace(box, game=replace(box.game, game_id=game_id, tip=box.game.tip - timedelta(days)))
+
+
+def test_a_replay_uses_only_the_earlier_games_the_pass_had(home, monkeypatch, caplog):
+    w = World(home)
+    w.history.add(earlier("0022600100", 7))
+    w.run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.history_ids == ("0022600100",)
+    assert [g.game_id for g in recorded.inputs.scoreboard] == ["0022600300"]
+
+    w.history.add(earlier("0022600101", 6))  # a later backfill
+    seen = []
+    decide = adds_runner.decide_pass
+
+    def spy(inputs, history, adviser, **kw):
+        seen.append([b.game.game_id for b in history])
+        return decide(inputs, history, adviser, **kw)
+
+    monkeypatch.setattr(adds_runner, "decide_pass", spy)
+    replay(home / "nights", FDATE, w.history.season())
+    assert seen == [["0022600100"]]
+    with caplog.at_level("WARNING", logger="lineups_agent.adds_runner"):
+        replay(home / "nights", FDATE, ())
+    assert "1 of the pass's 1 earlier games are gone from the history" in caplog.text

@@ -147,6 +147,9 @@ class PassInputs:
     adds_per_night: int | None
     # Leagues decided before the pass yielded to a lineup check; None: all of them.
     decide_first: int | None = None
+    # The season's box scores the pass decided with (game ids): a replay uses just these.
+    history_ids: tuple[str, ...] = ()
+    scoreboard: tuple[NbaGame, ...] = ()  # the night's games as NBA.com listed them
 
 
 @dataclass(frozen=True)
@@ -300,10 +303,13 @@ def _league_from(raw: dict) -> LeagueInfo:
     )
 
 
+def _game_from(raw: dict) -> NbaGame:
+    return NbaGame(**{**raw, "tip": datetime.fromisoformat(raw["tip"])})
+
+
 def _box_from(raw: dict) -> NbaBoxScore:
-    game = raw["game"]
     return NbaBoxScore(
-        game=NbaGame(**{**game, "tip": datetime.fromisoformat(game["tip"])}),
+        game=_game_from(raw["game"]),
         players=tuple(NbaPlayerLine(**p) for p in raw["players"]),
     )
 
@@ -376,6 +382,8 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         adds_per_league_day=raw["adds_per_league_day"],
         adds_per_night=raw["adds_per_night"],
         decide_first=raw.get("decide_first"),
+        history_ids=tuple(raw.get("history_ids", ())),
+        scoreboard=tuple(_game_from(g) for g in raw.get("scoreboard", ())),
     )
 
 
@@ -489,11 +497,21 @@ def replay(
     timeout_s: int = 180,
 ) -> list[tuple[RecordedPass, tuple[LeagueDecision, ...]]]:
     """Each recorded pass of ``fdate`` decided again: with ``adviser`` (the real add call),
-    else with the answers Claude gave that night, which gives the night's decisions back."""
+    else with the answers Claude gave that night, which gives the night's decisions back.
+    ``history`` is the season's box scores now; each pass uses only the games it had."""
     out = []
     for recorded in load_night(nights, fdate):
         asked = adviser or _Recorded(recorded.answers)
-        _, decided = decide_pass(recorded.inputs, history, asked, timeout_s=timeout_s)
+        had = set(recorded.inputs.history_ids)
+        then = [b for b in history if b.game.game_id in had]
+        if len(then) < len(had):
+            log.warning(
+                "replay %s: %d of the pass's %d earlier games are gone from the history",
+                recorded.path.name,
+                len(had) - len(then),
+                len(had),
+            )
+        _, decided = decide_pass(recorded.inputs, then, asked, timeout_s=timeout_s)
         out.append((recorded, decided))
     return out
 
@@ -722,6 +740,8 @@ class AddsWatcher:
             adds_tonight=0,
             adds_per_league_day=cfg.adds.adds_per_league_day,
             adds_per_night=cfg.adds.adds_per_night,
+            history_ids=tuple(b.game.game_id for b in history),
+            scoreboard=tuple(board),
         )
         self._adviser = None
         outcome = _Outcome(empty, requests)
