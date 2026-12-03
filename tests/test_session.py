@@ -14,6 +14,7 @@ import base64
 import dataclasses
 import json
 import os
+import shlex
 import socket
 import ssl
 import subprocess
@@ -1340,6 +1341,196 @@ def test_speculative_preloading_never_reaches_the_origin(home, proxy, markup, ta
         session._wait(3000)  # it went out within a second when preloading was on
     assert f"TLS GET {target}" not in LocalProxy.seen
     assert f"GET {target}" not in stub.seen
+
+
+# A fresh realm: a blank frame's window, read before any of its scripts could run.
+BLANK_FRAMES_WINDOW = (
+    "(() => { const f = document.createElement('iframe'); document.body.appendChild(f);"
+    " return f.contentWindow; })()"
+)
+REALMS = {"page": "globalThis", "yimg-frame": "globalThis", "blank-iframe": BLANK_FRAMES_WINDOW}
+
+
+def run_in_realm(where: str, script: str, pages: dict) -> Stub:
+    """A team page whose ``where`` realm runs ``script`` (which reads ``g``); real servers."""
+    script = f"const g = {REALMS[where]}; {script}"
+    if where == "yimg-frame":
+        return page_with_yimg_frame(script, pages)
+    page = TEAM_HTML.replace("</body>", f"<script>{script}</script></body>")
+    return Stub({TEAM_URL: html(page), **pages}, real=True)
+
+
+WORKLETS_RAN = f"{BASE}/nba/51006/9/worklets-ran"
+WORKLET_URL = f"{BASE}/nba/51006/9/worklet.js"
+# Reads every worklet entry point (gone where absent too: nothing may add one later),
+# tries to start an AudioWorklet and a paint worklet, then says what it found and
+# what each start did through an allowed read.
+START_WORKLETS = (
+    "const ctx = new g.AudioContext();"
+    " const fixed = (o, n) => Object.getOwnPropertyDescriptor(o, n)?.configurable === false;"
+    " const got = [typeof g.AudioWorklet, typeof g.Worklet.prototype.addModule,"
+    " typeof ctx.audioWorklet, typeof g.CSS.paintWorklet, fixed(g.CSS, 'animationWorklet'),"
+    " fixed(g.CSS, 'layoutWorklet')];"
+    f" try {{ ctx.audioWorklet.addModule('{WORKLET_URL}?audio'); got.push('started'); }}"
+    " catch (e) { got.push(e.name); }"
+    f" try {{ g.CSS.paintWorklet.addModule('{WORKLET_URL}?paint'); got.push('started'); }}"
+    " catch (e) { got.push(e.name); }"
+    f" fetch('{WORKLETS_RAN}?' + got.join('-'));"
+)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("where", list(REALMS))
+def test_no_frame_starts_a_worklet_so_none_raises_an_alert(home, proxy, where):
+    # Chrome won't let the hop guard hold a worklet's target: it ran anyway and was
+    # reported as an alarming block, a guard: notification. No frame can start one.
+    stub = run_in_realm(where, START_WORKLETS, {WORKLET_URL: js("0;")})
+    blocks: list = []
+    alarms: list = []
+    with open_session(stub, proxy, blocks, alarms=alarms) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(WORKLETS_RAN in seen for seen in stub.seen))
+        session._wait(1500)  # a worklet's target would have attached by now
+    reports = [seen for seen in stub.seen if WORKLETS_RAN in seen]
+    expected = "undefined-undefined-undefined-undefined-true-true-TypeError-TypeError"
+    assert reports == [f"GET {WORKLETS_RAN}?{expected}"]
+    assert [seen for seen in LocalProxy.seen if WORKLET_URL in seen] == []
+    assert [block for block in blocks if block[0] == "TARGET"] == []
+    assert True not in alarms
+
+
+@pytest.fixture
+def stun():
+    """A UDP server on loopback: every datagram that reaches it (a STUN request)."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(0.1)
+    received: list[bytes] = []
+    done = threading.Event()
+
+    def listen() -> None:
+        while not done.is_set():
+            with suppress(OSError):
+                received.append(server.recvfrom(2048)[0])
+
+    thread = threading.Thread(target=listen, daemon=True)
+    thread.start()
+    yield server.getsockname()[1], received
+    done.set()
+    thread.join()
+    server.close()
+
+
+RTC_RAN = f"{BASE}/nba/51006/9/rtc-ran"
+
+
+def open_peer_connections(port: int) -> str:
+    """Reads WebRTC's constructors, tries a peer connection through each that gathers
+    candidates from a STUN server on ``port``, then says through an allowed read what
+    it found and what each try did."""
+    config = f"{{iceServers: [{{urls: 'stun:127.0.0.1:{port}'}}]}}"
+    attempt = (
+        f"try {{ const pc = new g.{{}}({config}); pc.createDataChannel('x');"
+        " pc.createOffer().then((o) => pc.setLocalDescription(o)); got.push('made'); }"
+        " catch (e) { got.push(e.name); }"
+    )
+    return (
+        "const got = [typeof g.RTCPeerConnection, typeof g.webkitRTCPeerConnection,"
+        " typeof g.RTCDataChannel, typeof g.RTCRtpSender];"
+        + attempt.replace("{}", "RTCPeerConnection", 1)
+        + attempt.replace("{}", "webkitRTCPeerConnection", 1)
+        + f" fetch('{RTC_RAN}?' + got.join('-'));"
+    )
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("where", list(REALMS))
+def test_no_frame_builds_a_webrtc_connection(home, proxy, stun, where):
+    # WebRTC goes out over UDP, past every guard: a peer connection sent its STUN
+    # requests to a real UDP server within a second. No frame can build one.
+    port, received = stun
+    stub = run_in_realm(where, open_peer_connections(port), {})
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(RTC_RAN in seen for seen in stub.seen))
+        session._wait(1500)  # a STUN request would have come by now
+    reports = [seen for seen in stub.seen if RTC_RAN in seen]
+    assert reports == [f"GET {RTC_RAN}?undefined-undefined-undefined-undefined-TypeError-TypeError"]
+    assert received == []
+
+
+HINTS_RAN = f"{BASE}/nba/51006/9/hints-ran"
+# Connection hints to hosts off Yahoo: in markup (one CORS-mode), added by a script,
+# and in the page's Link header.
+LINK_HINTS = (
+    "<link rel='preconnect' href='https://preconnect.evil.example'>"
+    "<link rel='preconnect' href='https://cors.evil.example' crossorigin>"
+    "<link rel='dns-prefetch' href='https://dns.evil.example'>"
+    "<script>for (const [rel, host] of [['preconnect', 'script'], ['dns-prefetch', 'dns-script']])"
+    " { const l = document.createElement('link'); l.rel = rel;"
+    " l.href = 'https://' + host + '.evil.example'; document.head.appendChild(l); }"
+    f" fetch('{HINTS_RAN}');</script>"
+)
+LINK_HEADER = {"Link": "<https://header.evil.example>; rel=preconnect"}
+
+
+@pytest.mark.browser
+def test_a_preconnect_off_yahoo_opens_no_connection(home, proxy):
+    # Chrome opens a preconnect from the browser process, unseen by every guard: with
+    # preloading on, each of these hosts got a CONNECT within a second.
+    page = TEAM_HTML.replace("</body>", f"{LINK_HINTS}</body>")
+    stub = Stub({TEAM_URL: (200, LINK_HEADER, page)}, real=True)
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(HINTS_RAN in seen for seen in stub.seen))
+        session._wait(3000)
+    assert f"GET {HINTS_RAN}" in stub.seen
+    assert no_trace_of("evil.example")
+
+
+def speculative_lookups(netlog: Path) -> list[str]:
+    """The hosts Chrome's net log shows it resolved ahead of any request."""
+    data = json.loads(netlog.read_text())
+    request = data["constants"]["logEventTypes"]["HOST_RESOLVER_MANAGER_REQUEST"]
+    return [
+        event["params"]["host"]
+        for event in data["events"]
+        if event["type"] == request and event.get("params", {}).get("is_speculative")
+    ]
+
+
+@pytest.mark.browser
+def test_a_dns_prefetch_off_yahoo_resolves_nothing(home, tmp_path, monkeypatch):
+    # With no proxy, as in use, Chrome resolves a dns-prefetch or a preconnect's host
+    # ahead of any request: a lookup that could carry data out, unseen by every guard.
+    # Chrome's own net log shows it; with preloading on it showed one per hint. Every
+    # host resolves to NOTFOUND, so no lookup leaves the machine.
+    netlog, wrapper = tmp_path / "netlog.json", tmp_path / "chrome"
+    wrapper.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(str(session_mod.chrome_binary()))}"
+        f" --log-net-log={shlex.quote(str(netlog))} '--host-resolver-rules=MAP * ~NOTFOUND'"
+        ' "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv(session_mod.CHROME_ENV, str(wrapper))
+    # A page may turn dns-prefetch on for itself (it is off by default over https).
+    hints = f"<meta http-equiv='x-dns-prefetch-control' content='on'>{LINK_HINTS}"
+    page = TEAM_HTML.replace("</body>", f"{hints}</body>")
+    stub = Stub({TEAM_URL: html(page), HINTS_RAN: html("ran")})
+    session = BrowserSession(
+        "h2h",
+        OWN,
+        on_block=lambda *_: None,
+        sleep=lambda s: None,
+        limits=FAST,
+        before_guard=stub.install,
+    )
+    with session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(HINTS_RAN in seen for seen in stub.seen))
+        session._wait(3000)
+    assert f"GET {HINTS_RAN}" in stub.seen
+    assert speculative_lookups(netlog) == []
 
 
 @pytest.mark.browser
