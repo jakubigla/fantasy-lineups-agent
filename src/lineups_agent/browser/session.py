@@ -39,7 +39,7 @@ which judges it again and logs it whenever Playwright routes it. A hop is a paus
 with ``redirectedRequestId``, or one whose ``networkId`` paused before: a CORS-mode
 request (fetch, XHR, fonts, module scripts) that a redirect takes to another
 origin is restarted without ``redirectedRequestId``. A hop that would send a body
-again (a 307 / 308 after the lineup POST), or any request with no ``networkId``
+again (a 307 / 308 after the lineup or add/drop POST), or any request with no ``networkId``
 but a read, is always denied; a read must pass the guard. Every navigation's
 chain is still walked once it
 finishes, as a second line of defence. A page ``request`` listener sees every hop
@@ -72,8 +72,9 @@ Its limits:
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
   first request (the page's session still judges it as a hop), and it grants the
-  armed add page for as long as that load runs, as a top-frame document only; the
-  route hook still lets that page out once.
+  armed add page and the armed add/drop POST (in ``live`` only) for as long as
+  their load runs, as the top frame's own request only; the page's session and the
+  route hook still let each out once.
 - An allowed read from a frame already gone is sent but never logged: the route
   hook never sees it, and the hop guard leaves logging first requests to it; nor
   is one the browser-wide session lets out. Every block is still logged, and one
@@ -102,6 +103,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol, Self
 from urllib.parse import urlsplit
@@ -137,6 +139,12 @@ RETRY_DELAY_S = 30.0
 RETRY_STATUSES = frozenset({403, 429})
 # A redirect hop after a load that the guard never saw, found only afterwards.
 UNSAFE_REDIRECT = "unsafe redirect"
+# A load the guard stopped: one of its requests (the first, or a redirect hop) was denied.
+BLOCKED_BY_GUARD = "navigation blocked by guard"
+# Chrome's own error page, committed after a load the guard failed, and how long to
+# wait for it before the next load.
+CHROME_ERROR_PAGE = "chrome-error://"
+SETTLE_TIMEOUT_MS = 5000
 CAPTCHA_MARKERS = ("captcha", "verify you are human")
 LOGIN_REASON = "redirected to login"
 CAPTCHA_REASON = "captcha"
@@ -513,6 +521,15 @@ def _require_no_preloading(cdp: Any, account: Account) -> None:
         raise PreloadingOn(account)
 
 
+def _same_get(before: Any, hop: Any, url: str | None) -> bool:
+    """``hop`` sends ``before`` again: both a GET of ``url``."""
+    return (
+        url is not None
+        and before.url == hop.url == url
+        and before.method.upper() == hop.method.upper() == "GET"
+    )
+
+
 def _strip_fragment(url: str) -> str:
     return url.split("#", 1)[0]
 
@@ -657,6 +674,14 @@ class BrowserSession:
         # The same URL for as long as that load runs: the browser-wide session's
         # grant, which it never clears (only the route hook disarms).
         self._loading_add_page: str | None = None
+        # The armed add/drop for as long as its POST's load runs: the browser-wide
+        # session's grant, which it never clears (only the route hook disarms).
+        self._loading_add_drop: AddDrop | None = None
+        # The networkId of the armed add page's first request, once the page's session
+        # let it on: Chrome may restart that load once (Critical-CH) under the same id.
+        self._add_page_network: Any = None
+        # The page's session let that restart on: the load's chain shows it as a hop.
+        self._add_page_restarted = False
         # networkIds the hop guard has paused, oldest first (at most HOP_MEMORY).
         self._paused_ids: OrderedDict[Any, None] = OrderedDict()
         # Targets attached under the page, by their session id.
@@ -896,10 +921,18 @@ class BrowserSession:
           sending the POST again, or an unrouted POST); a read must pass the guard,
           as ``_check_redirects`` asks, and is logged here.
 
+        A first request gets the route hook's grants: the armed add page, and the
+        session's adds mode with the armed add/drop, so the registered add/drop POST
+        (a top-frame navigation, ``[add_drop_post]``) goes on to the route hook, which
+        alone disarms either once it lets one out.
+
         ``browser_wide``: the browser-wide session's pause. Judged the same way, but
         on ``_kind_without_memory`` (the hop memory is the target sessions'), with the
-        add page granted for the whole load (``_loading_add_page``) and nothing
-        logged as sent.
+        add page and the add/drop granted for their whole load (``_loading_add_page``,
+        ``_loading_add_drop``) and nothing logged as sent. Its grant is never wider
+        than the route hook's: the same top-frame request of the same pair, only in
+        ``live``, and every request of the page pauses in the page's own session too,
+        where the armed pair is gone once the route hook let one POST out.
 
         Any failure while judging denies the request.
         """
@@ -909,6 +942,7 @@ class BrowserSession:
         except Exception:  # noqa: BLE001 - fail closed: judge it as a hop
             kind_of = "redirect"
         armed = self._loading_add_page if browser_wide else self._armed_add_page
+        pair = self._loading_add_drop if browser_wide else self._armed_add_drop
         method, url = "?", "?"
         alarming = False
         try:
@@ -936,12 +970,31 @@ class BrowserSession:
                     self._il_players,
                     account=self._account,
                     top_frame=top_frame,
-                    armed_add_page=armed,  # only the route hook disarms it
+                    armed_add_page=armed,  # only the route hook disarms either
+                    adds_mode=self._adds_mode,
+                    armed_add_drop=pair,
                 )
                 allowed, reason = verdict.allowed, verdict.reason
+                if allowed and not browser_wide and armed is not None and url == armed:
+                    self._add_page_network = event.get("networkId")
+            elif self._is_add_page_restart(event, method, url, top_frame, browser_wide):
+                # Chrome sending the armed add page's own load again, with the client
+                # hints Yahoo's answer asked for (Critical-CH): once per load.
+                self._add_page_network = None
+                self._add_page_restarted = True
+                verdict = decide(
+                    info,
+                    self._rules,
+                    self._own_teams,
+                    account=self._account,
+                    top_frame=top_frame,
+                    armed_add_page=self._loading_add_page,
+                )
+                allowed, reason = verdict.allowed, f"restart: {verdict.reason}"
             elif method.upper() in READ_METHODS:
                 # No armed page: neither a hop nor an unrouted request is the add/drop
-                # page's own load, and only a POST would need the IL slots.
+                # page's own load, and only a POST would need the IL slots. No adds
+                # mode or armed add/drop either: neither is ever the add/drop POST.
                 verdict = decide(info, self._rules, self._own_teams)
                 allowed, reason = verdict.allowed, f"{kind_of}: {verdict.reason}"
             elif kind_of == "redirect":
@@ -960,6 +1013,23 @@ class BrowserSession:
             self._report_block(method, url, reason, alarming)
         elif self._resolve(cdp, request_id, allow=True) and kind_of != "first" and not browser_wide:
             self._report_sent(method, url)  # a first request is the route hook's to log
+
+    def _is_add_page_restart(
+        self, event: dict[str, Any], method: str, url: str, top_frame: bool, browser_wide: bool
+    ) -> bool:
+        """The page's session pausing the armed add page's GET a second time under the
+        networkId its first request had, with no ``redirectedRequestId``: Chrome's
+        restart of that navigation (a Critical-CH answer), not a redirect hop. The
+        browser-wide session needs no such case: it grants the page for its whole load."""
+        return (
+            not browser_wide
+            and "redirectedRequestId" not in event
+            and self._add_page_network is not None
+            and event.get("networkId") == self._add_page_network
+            and method.upper() == "GET"
+            and top_frame
+            and url == self._loading_add_page
+        )
 
     def _pause_kind(self, event: dict[str, Any]) -> str:
         """``redirect``: a hop, as ``redirectedRequestId`` says or as its ``networkId``
@@ -1073,8 +1143,18 @@ class BrowserSession:
             if self._saw_login_navigation:
                 raise NeedsLogin(self._account, LOGIN_REASON) from exc
             if "ERR_BLOCKED_BY_CLIENT" in str(exc):
-                raise FetchFailed(self._account, "navigation blocked by guard") from exc
+                self._settle()
+                raise FetchFailed(self._account, BLOCKED_BY_GUARD) from exc
             raise FetchFailed(self._account, f"navigation error: {_first_line(exc)}") from exc
+
+    def _settle(self) -> None:
+        """Wait for the error page Chrome commits for a load the guard failed: it comes
+        after Playwright reports the failure and would interrupt the next load (the
+        re-read after a stopped add/drop redirect). A few seconds at most."""
+        with suppress(PlaywrightError):
+            self._page.wait_for_url(
+                lambda url: url.startswith(CHROME_ERROR_PAGE), timeout=SETTLE_TIMEOUT_MS
+            )
 
     def _check_redirects(self, response: Any) -> None:
         hops = []
@@ -1086,8 +1166,14 @@ class BrowserSession:
         if any(is_login_url(hop.url, self._rules) for hop in hops):
             raise NeedsLogin(self._account, LOGIN_REASON)
         # The original request went through the route hook, later hops through the
-        # hop guard; checked again here in case either let one through.
-        for hop in hops[1:]:
+        # hop guard; checked again here in case either let one through. The one
+        # restart of the armed add page the hop guard let on reads as a hop of the
+        # same GET: it passes once.
+        restart = self._add_page_restarted
+        for before, hop in pairwise(hops):
+            if restart and _same_get(before, hop, self._loading_add_page):
+                restart = False
+                continue
             if hop.method.upper() not in READ_METHODS:
                 raise FetchFailed(self._account, UNSAFE_REDIRECT)
             as_get = RequestInfo("GET", hop.url, "document", True)
@@ -1137,8 +1223,11 @@ class BrowserSession:
         Arms exactly ``urls.add_player(league, yahoo_id)`` just before the
         navigation (after pacing, so the page still shown can't use it) and clears it
         afterwards, whatever happens: the guard allows that URL once, as this page's
-        top-frame navigation, and nothing else under ``addplayer``. No retry. Which player may be loaded (a free agent, never a claim) is the
-        caller's check.
+        top-frame navigation, and nothing else under ``addplayer``. Chrome may send
+        that same GET once more, under its first request's networkId, when Yahoo's
+        answer asks for client hints (Critical-CH): the hop guard lets that one
+        restart on, and the redirect check lets it pass. No retry. Which player may be
+        loaded (a free agent, never a claim) is the caller's check.
         """
         url = urls.add_player(league, yahoo_id)
 
@@ -1150,6 +1239,7 @@ class BrowserSession:
             status, result = self._load(url, navigate)
         finally:
             self._armed_add_page = self._loading_add_page = None
+            self._add_page_network, self._add_page_restarted = None, False
         if status >= 400:
             raise FetchFailed(self._account, status)
         return result
@@ -1248,8 +1338,10 @@ class BrowserSession:
         armed for that one POST. Then the team page for ``verify_date`` (the day the
         add takes effect) is read again: the save holds only if it shows the add and
         not the drop. A save Yahoo did not keep is sent once more at most, unless
-        its POST was redirected past the guard (``UNSAFE_REDIRECT``): that one raises
-        a ``guard:`` alert, keeps the redirect as the problem, and is never resent.
+        Yahoo's answer to its POST led somewhere the guard stopped (a 307 / 308 that
+        would send it again, a hop to a page it denies: ``BLOCKED_BY_GUARD``) or a hop
+        found only afterwards (``UNSAFE_REDIRECT``): that one raises a ``guard:``
+        alert, keeps the reason as the problem, and is never resent.
 
         ``alert(key, title, body)`` gets a ``roster:`` alert for every outcome after a
         POST: saved, not kept twice, or unconfirmed: any error once a POST has left
@@ -1301,14 +1393,16 @@ class BrowserSession:
                     break
                 except FetchFailed as exc:  # it left: only the re-read can tell
                     response, problem = None, f"the add/drop POST failed: {exc}"
-                    if exc.status_or_reason == UNSAFE_REDIRECT:
-                        # A hop the guard never saw: say so now, and never send again.
+                    if exc.status_or_reason in (UNSAFE_REDIRECT, BLOCKED_BY_GUARD):
+                        # Yahoo's answer led where the guard stopped it, or past it: say
+                        # so now, and never send again.
                         redirected = True
                         tell(
                             f"guard:{self._account}",
                             "Add/drop POST redirected",
                             f"League {league}: Yahoo answered the add/drop POST ({what}) "
-                            "with a redirect the guard could not check; not sent again.",
+                            f"with a redirect the guard refused ({exc.status_or_reason}); "
+                            "not sent again.",
                         )
                 posts += 1
                 if response is not None:
@@ -1358,7 +1452,8 @@ class BrowserSession:
 
         def navigate() -> Any:
             with self._page.expect_navigation(wait_until="domcontentloaded") as nav:
-                self._armed_add_drop = pair  # after pacing: armed for this submit only
+                # After pacing: armed for this submit only.
+                self._armed_add_drop = self._loading_add_drop = pair
                 self._page.evaluate(SUBMIT_JS, ADD_FORM)
             return nav.value
 
@@ -1370,5 +1465,5 @@ class BrowserSession:
                 raise _NotSent(f"the guard refused the add/drop POST ({exc})") from exc
             raise
         finally:
-            self._armed_add_drop = None
+            self._armed_add_drop = self._loading_add_drop = None
         return result
