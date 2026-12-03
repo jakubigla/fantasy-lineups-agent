@@ -27,8 +27,10 @@ second guard holds them: a CDP ``Fetch`` session on the page pauses every reques
 lets each first request on to the route hook, and judges each hop of a redirect
 chain, as Chrome resolved it, before Chrome sends it (``_on_paused``). A hop
 that would send a body again (a 307 / 308 after the lineup POST) is always
-denied; any other hop must pass the guard as a read. Every chain is still walked
-once the navigation finishes, as a second line of defence. A page ``request``
+denied; any other hop must pass the guard as a read. It holds the page's own
+target only: hops of a cross-process iframe, a dedicated worker or a popup (closed
+at once) are not paused. Every chain is still walked once the navigation
+finishes, as a second line of defence. A page ``request``
 listener sees every hop too (it can only observe), so a redirect to a login page
 raises NeedsLogin even when that hop itself fails.
 """
