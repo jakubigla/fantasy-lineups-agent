@@ -1703,6 +1703,11 @@ class FakeYahoo:
 
 FORM_HEADERS = {"content-type": "application/x-www-form-urlencoded"}
 
+# The roster: alert keys of a save of ADD for DROP on DEC_3: one per save and outcome.
+SAVE_KEY = f"roster:2902:{DEC_3}:{ADD}:{DROP}"
+SAVED_KEY, NOT_SAVED_KEY = f"{SAVE_KEY}:saved", f"{SAVE_KEY}:not-saved"
+UNCONFIRMED_KEY = f"{SAVE_KEY}:unconfirmed"
+
 
 def add_session(mode="live", account="roto", blocks=None):
     def on_block(method, url, reason, alarming):
@@ -1739,7 +1744,7 @@ def test_add_drop_saved_when_the_team_page_shows_the_add_and_not_the_drop():
     ]
     assert [label for label, _ in result.pages] == ["add_page", "response", "team"]
     [(key, title, body)] = alerts
-    assert key == f"roster:2902:{ADD}" and title == "Roster changed"
+    assert key == SAVED_KEY and title == "Roster changed"
     assert "Jalen Williams" in body and "Damian Lillard" in body
     assert session._armed_add_drop is None and session._registered is None
 
@@ -1754,7 +1759,7 @@ def test_add_drop_rejected_twice_is_sent_twice_then_a_roster_alert():
     assert [r.split()[0] for r in yahoo.reads] == ["add", "team", "add", "team"]
     assert "did not keep" in result.problem
     [(key, title, _)] = alerts
-    assert (key, title) == ("roster:2902", "Add/drop not saved")
+    assert (key, title) == (NOT_SAVED_KEY, "Add/drop not saved")
 
 
 def test_add_drop_kept_on_the_retry_is_saved():
@@ -1763,7 +1768,7 @@ def test_add_drop_kept_on_the_retry_is_saved():
     alerts: list = []
     result = submit(session, alerts=alerts)
     assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
-    assert [k for k, _, _ in alerts] == [f"roster:2902:{ADD}"]
+    assert [k for k, _, _ in alerts] == [SAVED_KEY]
 
 
 CLAIM_HTML = ADD_HTML.replace(">Add Free Agent<", ">Add Player via Waivers<")
@@ -1901,7 +1906,7 @@ def test_add_drop_unconfirmed_on_any_error_once_a_post_left(kwargs):
     # every page read on the way goes with it, for the owner's record
     assert [label for label, _ in info.value.pages][:1] == ["add_page"]
     [(key, title, body)] = alerts
-    assert (key, title) == ("roster:2902", "Add/drop not confirmed")
+    assert (key, title) == (UNCONFIRMED_KEY, "Add/drop not confirmed")
     assert "Check the roster" in body and "Damian Lillard" in body
 
 
@@ -1927,7 +1932,7 @@ def test_an_unsafe_redirect_on_the_add_drop_post_stops_and_is_named(unsafe_on, r
     assert (result.saved, result.posts, len(yahoo.posts)) == (False, unsafe_on, unsafe_on)
     assert reason in result.problem
     keys = [k for k, _, _ in alerts]
-    assert keys == ["guard:roto", "roster:2902"]
+    assert keys == ["guard:roto", NOT_SAVED_KEY]
     guard_body = alerts[0][2]
     assert "redirect" in guard_body and "not sent again" in guard_body
     assert reason in alerts[1][2] and reason in guard_body
@@ -1949,8 +1954,125 @@ def test_a_post_the_guard_refused_while_the_add_drop_loaded_stops_any_resend():
     alerts: list = []
     result = submit(session, alerts=alerts)
     assert (result.saved, result.posts, len(yahoo.posts)) == (False, 1, 1)
-    assert [k for k, _, _ in alerts] == ["guard:roto", "roster:2902"]
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
     assert "ERR_FAILED" in alerts[0][2] and "not sent again" in alerts[0][2]
+
+
+BEACON_URL = f"{BASE}/beacon"
+RESET = FetchFailed("roto", "navigation error: net::ERR_CONNECTION_RESET")
+
+
+def with_refused_beacon(session, yahoo, on_post=1):
+    """Yahoo's answer to POST number ``on_post`` sends a beacon POST the guard refuses."""
+    submit_form = yahoo.evaluate
+
+    def evaluate(script, arg=None):
+        out = submit_form(script, arg)
+        if script == SUBMIT_JS and len(yahoo.posts) == on_post:
+            session._report_block("POST", BEACON_URL, "action pattern")
+        return out
+
+    yahoo.evaluate = evaluate
+
+
+def test_a_post_refused_in_one_save_never_stops_the_next_saves_retry():
+    """Verifier V11 (PR #36 pass 3): a POST refused during one save's load marks that save
+    only. The next save on the same session (a live pass saving in a second league) keeps
+    its one retry after an ordinary load error, with no guard: alert."""
+    session = add_session()
+    with_refused_beacon(session, FakeYahoo(session, team_pages=[KEPT_HTML]))
+    first: list = []
+    assert submit(session, alerts=first).saved
+    assert [k for k, _, _ in first] == [SAVED_KEY]
+
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, KEPT_HTML], load_error=RESET)
+    second: list = []
+    result = submit(session, alerts=second)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
+    assert [k for k, _, _ in second] == [SAVED_KEY]
+
+
+def test_a_post_refused_in_one_attempt_never_marks_the_retry():
+    # Within one save: the first POST's load saw a refused beacon and loaded; Yahoo did
+    # not keep it; the retry's ordinary load error is no redirect.
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
+    with_refused_beacon(session, yahoo)
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        if len(yahoo.posts) == 2:
+            raise RESET
+        return status, page
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.posts, len(yahoo.posts)) == (2, 2)
+    assert [k for k, _, _ in alerts] == [NOT_SAVED_KEY]
+    assert result.problem.endswith("after 2 tries")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"team_pages": [KEPT_HTML]},  # saved
+        {"team_pages": [ROSTER_HTML]},  # not kept twice
+        {"read_error": FetchFailed("roto", 503)},  # unconfirmed
+        {"load_error": FetchFailed("roto", "unsafe redirect")},  # the redirect stop
+        {"add_errors": {1: FetchFailed("roto", 503)}},  # failed before any POST
+    ],
+    ids=["saved", "not-kept", "unconfirmed", "redirected", "not-sent"],
+)
+def test_every_grant_of_a_save_ends_with_it(kwargs):
+    """The registration, the POST's arming and its load-long grant live for one save:
+    however it ends, the session holds none of them, and a POST of the same pair is then
+    refused by the route hook and the page's hop guard alike."""
+    session = add_session()
+    FakeYahoo(session, **kwargs)
+    with suppress(AddDropUnconfirmed, FetchFailed):
+        submit(session)
+    assert session._registered is None
+    assert (session._armed_add_drop, session._loading_add_drop) == (None, None)
+    route = _FakeRoute()
+    body = ADD_DROP_BODY
+    session._on_route(
+        route, _FakeRequest(ADD_POST_URL, "POST", post_data=body, headers=FORM_HEADERS)
+    )
+    assert route.calls != ["fallback"]
+    methods, _, _ = pause(add_drop_post(network_id="later"), session=session)
+    assert methods == [FAIL]
+
+
+def test_each_save_alerts_on_its_own_key_so_no_outcome_is_held_back(tmp_path):
+    """Verifier V10 (PR #36 pass 3): the alert throttle (one per key in six hours) must
+    never hold back another save's outcome. Through the real Alerts: two outcomes of
+    one league in one night both notify; only the very same alert repeated is held."""
+    from lineups_agent.notify import Alerts
+    from lineups_agent.state import StateStore
+
+    store = StateStore(tmp_path / "state.sqlite3")
+    shown: list[str] = []
+    alerts = Alerts(store, notifier=lambda title, body: shown.append(title))
+    at = datetime(2026, 12, 3, 2, 0, tzinfo=UTC)
+
+    def save(**kwargs):
+        session = add_session()
+        FakeYahoo(session, **kwargs)
+        session.expect_add_drop("2902", ADD, DROP)
+        with suppress(AddDropUnconfirmed):
+            session.submit_add_drop(
+                "2902", "5", DEC_3, alert=lambda k, t, b: alerts.alert(k, t, b, at)
+            )
+
+    save(team_pages=[ROSTER_HTML])  # not kept twice
+    save(read_error=FetchFailed("roto", "timeout"))  # unconfirmed, an hour later
+    save(team_pages=[KEPT_HTML])  # kept
+    assert shown == ["Add/drop not saved", "Add/drop not confirmed", "Roster changed"]
+    alerts.alert(NOT_SAVED_KEY, "Add/drop not saved", "again", at)  # the same alert again
+    assert len(shown) == 3
+    store.close()
 
 
 def test_a_blocked_read_while_the_add_drop_loaded_still_allows_the_one_retry():
@@ -1968,7 +2090,7 @@ def test_a_blocked_read_while_the_add_drop_loaded_still_allows_the_one_retry():
     alerts: list = []
     result = submit(session, alerts=alerts)
     assert (result.posts, len(yahoo.posts)) == (2, 2)
-    assert [k for k, _, _ in alerts] == ["roster:2902"]
+    assert [k for k, _, _ in alerts] == [NOT_SAVED_KEY]
 
 
 def test_a_post_the_hop_guard_let_on_counts_as_gone_even_unseen_by_the_route():
@@ -2035,7 +2157,7 @@ def test_an_unsafe_redirect_on_a_kept_add_drop_is_saved_and_still_named():
     alerts: list = []
     result = submit(session, alerts=alerts)
     assert (result.saved, result.posts) == (True, 1)
-    assert [k for k, _, _ in alerts] == ["guard:roto", f"roster:2902:{ADD}"]
+    assert [k for k, _, _ in alerts] == ["guard:roto", SAVED_KEY]
 
 
 def test_a_failing_alert_sink_never_hides_the_outcome():
@@ -2181,7 +2303,7 @@ def test_browser_add_drop_posts_the_registered_pair_once_and_checks_the_roster(h
         f"GET {VERIFY_URL}",
     ]
     assert not any(b[0] == "POST" for b in blocks)
-    assert [k for k, _, _ in alerts] == [f"roster:2902:{ADD}"]
+    assert [k for k, _, _ in alerts] == [SAVED_KEY]
     assert (session._armed_add_drop, session._loading_add_drop) == (None, None)
 
 
@@ -2200,7 +2322,7 @@ def test_browser_add_drop_rejected_twice_sends_two_posts(home, proxy):
         result = submit(session, alerts=alerts)
     assert (result.saved, result.posts, len(stub.posts)) == (False, 2, 2)
     assert tls_posts() == ONE_POST * 2  # one per registration's attempt
-    assert [k for k, _, _ in alerts] == ["roster:2902"]
+    assert [k for k, _, _ in alerts] == [NOT_SAVED_KEY]
 
 
 @pytest.mark.browser
@@ -2380,7 +2502,7 @@ def test_a_redirect_that_would_send_the_add_drop_post_again_is_denied_before_it_
     assert ("POST", target, "redirect would send the POST again") in blocks
     assert alarms[blocks.index(("POST", target, "redirect would send the POST again"))]
     assert (result.saved, result.posts) == (False, 1)
-    assert [k for k, _, _ in alerts] == ["guard:roto", "roster:2902"]
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
     assert "not sent again" in alerts[0][2]
 
 
@@ -2408,7 +2530,7 @@ def test_a_302_after_the_add_drop_post_to_a_page_the_guard_denies_never_leaves(h
     assert ("GET", target, "redirect: action pattern '/dropplayer'") in blocks
     assert alarms[blocks.index(("GET", target, "redirect: action pattern '/dropplayer'"))]
     assert (result.saved, result.posts) == (False, 1)
-    assert [k for k, _, _ in alerts] == ["guard:roto", "roster:2902"]
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
 
 
 HINT = "Sec-CH-UA-Full-Version-List"

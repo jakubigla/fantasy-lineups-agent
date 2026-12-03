@@ -1375,6 +1375,12 @@ class BrowserSession:
         def done(saved: bool, why: str | None) -> AddDropResult:
             return AddDropResult(saved, posts, why, tuple(pages))
 
+        def key(outcome: str) -> str:
+            """One alert key per save and outcome: the alert throttle (one per key in six
+            hours) holds back only the same alert repeated, never another save's."""
+            drop = pair.drop_id or "none"
+            return f"roster:{league}:{verify_date}:{pair.add_id}:{drop}:{outcome}"
+
         def tell(key: str, title: str, body: str) -> None:
             """A failing alert sink must not hide the outcome from the caller."""
             try:
@@ -1425,7 +1431,7 @@ class BrowserSession:
                 ids = roster_ids(after.html)
                 if pair.add_id in ids and (pair.drop_id is None or pair.drop_id not in ids):
                     tell(
-                        f"roster:{league}:{pair.add_id}",
+                        key("saved"),
                         "Roster changed",
                         f"League {league}: {what}.",
                     )
@@ -1438,14 +1444,14 @@ class BrowserSession:
             if not sent:
                 raise  # nothing left the machine: an ordinary failure
             tell(
-                f"roster:{league}",
+                key("unconfirmed"),
                 "Add/drop not confirmed",
                 f"League {league}: {what} was sent, but the save could not be checked "
                 f"({exc}). Check the roster on Yahoo.",
             )
             raise AddDropUnconfirmed(league, pair, sent, str(exc), tuple(pages)) from exc
         if posts:
-            tell(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
+            tell(key("not-saved"), "Add/drop not saved", f"League {league}: {problem}.")
         return done(False, problem)
 
     def _posts_left(self) -> int:
