@@ -19,6 +19,7 @@ import subprocess
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import ClassVar
 from urllib.parse import parse_qs, urlencode
 
@@ -26,6 +27,7 @@ import pytest
 
 from lineups_agent import cli, paths
 from lineups_agent.browser import login as login_mod
+from lineups_agent.browser import session as session_mod
 from lineups_agent.browser.guard import GuardRules
 from lineups_agent.browser.session import (
     BrowserBusy,
@@ -1177,9 +1179,31 @@ def test_a_post_whose_page_is_gone_never_raises_from_the_route():
     assert sent == failed == redirected == [("POST", SAVE_URL)]
 
 
-def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(monkeypatch):
+class _Launched(Exception):
+    """Stops BrowserSession.__enter__ once Chrome's launch options are known."""
+
+
+def launch_options(session: BrowserSession, monkeypatch) -> dict:
+    seen: dict = {}
+
+    def launch(profile, **options):
+        seen.update(options)
+        raise _Launched
+
+    fake = SimpleNamespace(
+        start=lambda: SimpleNamespace(
+            chromium=SimpleNamespace(launch_persistent_context=launch), stop=lambda: None
+        )
+    )
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: fake)
+    with pytest.raises(_Launched):
+        session.__enter__()
+    return seen
+
+
+def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home, monkeypatch):
     monkeypatch.setenv("LINEUPS_AGENT_CHROME", "/chrome")
-    options = BrowserSession("h2h", OWN, FAST)._launch_options()
+    options = launch_options(BrowserSession("h2h", OWN, FAST), monkeypatch)
     assert options == {
         "executable_path": "/chrome",
         "headless": True,
@@ -1188,4 +1212,8 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(monk
     }
     proxy = {"server": "http://127.0.0.1:1"}
     seams = BrowserSession("h2h", OWN, FAST, proxy=proxy, ignore_https_errors=True)
-    assert seams._launch_options() == {**options, "proxy": proxy, "ignore_https_errors": True}
+    assert launch_options(seams, monkeypatch) == {
+        **options,
+        "proxy": proxy,
+        "ignore_https_errors": True,
+    }
