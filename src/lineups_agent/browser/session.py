@@ -23,20 +23,22 @@ Logging in happens outside Playwright, in a plain Chrome on the same profile
 (``lineups login <account>``); this session only reuses the saved cookies.
 
 Redirect hops skip the route hook (Playwright lets them through unrouted), and so
-does a request with no ``networkId`` (a keepalive fetch or a beacon sent as its
-page goes away), so a second guard holds them: a CDP ``Fetch`` session on the page
-pauses every request, lets each first request on to the route hook, and judges
-every other one, as Chrome built it, before Chrome sends it (``_on_paused``). A
-hop is a pause with ``redirectedRequestId``, or one whose ``networkId`` paused
-before: a CORS-mode request (fetch, XHR, fonts, module scripts) that a redirect
-takes to another origin is restarted without ``redirectedRequestId``. A hop that
-would send a body again (a 307 / 308 after the lineup POST), or any unrouted
-request but a read, is always denied; a read must pass the guard. A dedicated
-worker's requests pause here too. Its limits: it holds the page's own target, so
-the subresource hops inside a cross-process iframe (an s.yimg.com frame) and a
-popup's hops before it is closed are not paused (that iframe's own navigation
-hops are; the first request of each goes through the route hook); and a restart
-is recognised only by a ``networkId`` among the last HOP_MEMORY paused, which a
+does any request Playwright can't tie to a frame: one with no ``networkId`` (a
+keepalive fetch or a beacon sent as its page goes away), or one from a frame
+already gone. So a second guard holds them: a CDP ``Fetch`` session on the page
+pauses every request and judges it, as Chrome built it, before Chrome sends it
+(``_on_paused``). A first request must pass the same guard as the route hook,
+which then judges it again and logs it. A hop is a pause with
+``redirectedRequestId``, or one whose ``networkId`` paused before: a CORS-mode
+request (fetch, XHR, fonts, module scripts) that a redirect takes to another
+origin is restarted without ``redirectedRequestId``. A hop that would send a body
+again (a 307 / 308 after the lineup POST), or any request with no ``networkId``
+but a read, is always denied; a read must pass the guard. A dedicated worker's
+requests pause here too. Its limits: it holds the page's own target, so the
+subresource hops inside a cross-process iframe (an s.yimg.com frame) and a popup's
+hops before it is closed are not paused (that iframe's own navigation hops are;
+the first request of each goes through the route hook); and a restart is
+recognised only by a ``networkId`` among the last HOP_MEMORY paused, which a
 restart, coming right after its own request, always is in practice. Every
 navigation's chain is still walked once it finishes, as a second line of defence.
 A page ``request`` listener sees every hop too (it can only observe), so a
@@ -45,6 +47,7 @@ redirect to a login page raises NeedsLogin even when that hop itself fails.
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import json
 import logging
@@ -136,8 +139,9 @@ DISABLE_FIELDS_JS = """([selector, names]) => {
 }"""
 SUBMIT_JS = "(selector) => document.querySelector(selector).submit()"
 DIGITS = re.compile(r"[0-9]+", re.ASCII)
-# Every request of the page pauses here first: hops are judged, the rest go on to
-# the route hook. Request stage only, so nothing is ever held at the response.
+# Every request of the page pauses here first and is judged; a first request the
+# guard allows goes on to the route hook. Request stage only, so nothing is ever
+# held at the response.
 HOP_GUARD_PATTERNS = [{"urlPattern": "*", "requestStage": "Request"}]
 # How many recent requests the hop guard remembers by networkId. A restarted hop
 # comes right after its request, so the oldest can go.
@@ -327,6 +331,15 @@ def _retryable(status: int) -> bool:
     return status in RETRY_STATUSES or status >= 500
 
 
+def _post_data(request: dict[str, Any]) -> str | None:
+    """The body of a paused request as Playwright reads it: its entries, decoded."""
+    entries = request.get("postDataEntries")
+    if entries:
+        body = b"".join(base64.b64decode(entry.get("bytes", "")) for entry in entries)
+        return body.decode("utf-8", errors="replace")
+    return request.get("postData")
+
+
 class BrowserSession:
     """Headless Chrome on ``paths.profile_dir(account)``, every request guarded.
 
@@ -506,30 +519,54 @@ class BrowserSession:
     def _on_paused(self, cdp: Any, main_frame: str, event: dict[str, Any]) -> None:
         """A request paused in the hop guard. Never raises and never leaves it paused.
 
-        A first request goes straight on: the route hook judges it. Any other pause
-        (``_pause_kind``) is judged here, on the method and URL Chrome built: a
-        redirect hop, or an unrouted request (no ``networkId``: a keepalive fetch or
-        a beacon sent as its page goes away, which Playwright never routes). A
-        method other than GET / HEAD is always denied (a 307 / 308 sending the POST
-        again, or an unrouted POST); a read must pass the guard, as
-        ``_check_redirects`` asks. Any failure while judging denies the request.
+        Every pause is judged here, on what Chrome built (``_pause_kind``):
+
+        - a first request, by the same guard as the route hook, which judges it
+          again and logs it: Playwright continues one it can't tie to a frame (a
+          frame going away) without routing it. A CORS preflight goes on, since
+          Playwright answers it itself and it never leaves;
+        - a redirect hop, or an unrouted request (no ``networkId``: a keepalive
+          fetch or a beacon sent as its page goes away, which Playwright continues
+          unrouted): a method other than GET / HEAD is always denied (a 307 / 308
+          sending the POST again, or an unrouted POST); a read must pass the guard,
+          as ``_check_redirects`` asks, and is logged here.
+
+        Any failure while judging denies the request.
         """
         request_id = event.get("requestId")
         try:
             kind_of = self._pause_kind(event)
         except Exception:  # noqa: BLE001 - fail closed: judge it as a hop
             kind_of = "redirect"
-        if kind_of == "first":
-            self._resolve(cdp, request_id, allow=True)
-            return
         method, url = "?", "?"
         alarming = False
         try:
-            method, url = event["request"]["method"], event["request"]["url"]
+            request = event["request"]
+            method, url = request["method"], request["url"]
             kind = event.get("resourceType", "")
             top_frame = kind == "Document" and event.get("frameId") == main_frame
-            info = RequestInfo(method, url, kind.lower(), kind == "Document")
-            if method.upper() in READ_METHODS:
+            info = RequestInfo(
+                method,
+                url,
+                kind.lower(),
+                kind == "Document",
+                post_data=_post_data(request),
+                headers=request.get("headers") or {},
+            )
+            if kind_of == "first" and kind == "Preflight" and method.upper() == "OPTIONS":
+                allowed, reason = True, "CORS preflight"
+            elif kind_of == "first":
+                verdict = decide(
+                    info,
+                    self._rules,
+                    self._own_teams,
+                    self._il_players,
+                    account=self._account,
+                    top_frame=top_frame,
+                    armed_add_page=self._armed_add_page,  # the route hook disarms it
+                )
+                allowed, reason = verdict.allowed, verdict.reason
+            elif method.upper() in READ_METHODS:
                 # No armed page: neither a hop nor an unrouted request is the add/drop
                 # page's own load, and only a POST would need the IL slots.
                 verdict = decide(info, self._rules, self._own_teams)
@@ -548,14 +585,14 @@ class BrowserSession:
         if not allowed:
             self._resolve(cdp, request_id, allow=False)
             self._report_block(method, url, reason, alarming)
-        elif self._resolve(cdp, request_id, allow=True):
-            self._report_sent(method, url)
+        elif self._resolve(cdp, request_id, allow=True) and kind_of != "first":
+            self._report_sent(method, url)  # a first request is the route hook's to log
 
     def _pause_kind(self, event: dict[str, Any]) -> str:
         """``redirect``: a hop, as ``redirectedRequestId`` says or as its ``networkId``
         (the same for every hop of one request) paused before; ``unrouted``: no
         ``networkId``, which Playwright continues without its routes; ``first``:
-        the route hook's. Remembers the networkId."""
+        any other, which the route hook judges too. Remembers the networkId."""
         network_id = event.get("networkId")
         if network_id is None:
             return "redirect" if "redirectedRequestId" in event else "unrouted"

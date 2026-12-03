@@ -10,6 +10,7 @@ and the stub do not handle reaches the internet. A ``Stub(real=True)`` sends
 everything to that server, so its redirects are a real server's, not fulfilled ones.
 """
 
+import base64
 import dataclasses
 import json
 import os
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import ClassVar
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import pytest
 
@@ -916,6 +917,40 @@ def test_a_post_sent_as_the_page_goes_away_never_leaves(home, proxy, script):
     assert alarms == [True]
 
 
+FRAMES = 5
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    "send",
+    [
+        f"fetch('{DROP_URL}', {{method: 'POST', body: 'pid=1', keepalive: true, credentials: 'include'}});",
+        f"navigator.sendBeacon('{DROP_URL}', 'pid=1');",
+    ],
+    ids=["keepalive-fetch", "beacon"],
+)
+def test_a_post_from_a_frame_that_is_gone_never_leaves(home, proxy, send):
+    # Its pause has a networkId, but Playwright finds no frame for it and continues
+    # it without routing it: only the hop guard's judgement of a first request
+    # stops it.
+    frame = f"{send} parent.document.body.removeChild(frameElement);"
+    page = TEAM_HTML.replace(
+        "</body>",
+        f"<script>for (let i = 0; i < {FRAMES}; i++) {{"
+        " const f = document.createElement('iframe');"
+        f' f.srcdoc = "<script>{frame}</scr" + "ipt>"; document.body.appendChild(f); }}'
+        "</script></body>",
+    )
+    stub = Stub({TEAM_URL: html(page), ("POST", DROP_URL): html("dropped")}, real=True)
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: len(blocks) == FRAMES)
+        session._wait(300)
+    assert stub.posts == []
+    assert blocks == [("POST", DROP_URL, "POST is not a navigation")] * FRAMES
+
+
 @pytest.mark.browser
 def test_a_keepalive_read_sent_as_the_page_goes_away_is_judged_and_so_is_its_hop(home, proxy):
     script = f"fetch('{SRC_URL}', {{keepalive: true, credentials: 'include'}});"
@@ -1362,12 +1397,94 @@ CONTINUE = "Fetch.continueRequest"
 FAIL = "Fetch.failRequest"
 
 
-def test_a_first_request_goes_on_to_the_route_hook_unjudged():
-    # Even one the guard would deny: the route hook is what judges it.
+LINEUP_BODY = urlencode([*HIDDEN_FIELDS, ("6057", "Util"), ("5294", "C")])
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+
+
+def first_request(
+    url: str, method: str = "GET", *, body=None, entries=None, headers=None, **kw
+) -> dict:
+    """A first request, as Chrome pauses it: a networkId of its own."""
+    event = paused(url, method, hop=False, network_id=kw.pop("network_id", "n1"), **kw)
+    request = event["request"]
+    if body is not None:
+        request["postData"] = body
+    if entries is not None:
+        request["postDataEntries"] = [
+            {"bytes": base64.b64encode(part.encode()).decode()} for part in entries
+        ]
+    if headers is not None:
+        request["headers"] = headers
+    return event
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        first_request(TEAM_URL),
+        first_request(SAVE_URL, "POST", entries=[LINEUP_BODY[:20], LINEUP_BODY[20:]], headers=FORM),
+        first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM),
+        first_request(f"{EVIL}/x", "OPTIONS", kind="Preflight"),  # Playwright answers it itself
+    ],
+    ids=["read", "lineup-save", "lineup-save-postData", "cors-preflight"],
+)
+def test_a_first_request_the_guard_allows_goes_on_for_the_route_hook_to_judge_and_log(event):
     cdp = _FakeCdp()
-    event = paused(f"{EVIL}/x", "POST", hop=False, network_id="n1")
     assert pause(event, cdp) == ([CONTINUE], [], [])
     assert cdp.sent == [(CONTINUE, {"requestId": "r2"})]
+
+
+@pytest.mark.parametrize(
+    ("event", "reason", "alarming"),
+    [
+        (first_request(f"{EVIL}/x", "POST", kind="Fetch"), "foreign host evil.example", False),
+        (first_request(f"{EVIL}/x"), "foreign host evil.example", True),
+        (first_request(f"{EVIL}/x", "OPTIONS", kind="Fetch"), "foreign host evil.example", False),
+        (
+            first_request(f"{BASE}/nba/51006/9/x", "OPTIONS", kind="Fetch"),
+            "method OPTIONS not allowed",
+            True,
+        ),
+        (
+            first_request(SAVE_URL, "POST", body="crumb=X", headers=FORM),
+            "lineup POST date missing or not YYYY-MM-DD",
+            True,
+        ),
+        (
+            first_request(SAVE_URL, "POST", body=LINEUP_BODY, kind="Fetch", headers=FORM),
+            "POST is not a navigation",
+            True,
+        ),
+    ],
+    ids=["post-off-yahoo", "page-off-yahoo", "options", "options-fantasy", "bad-body", "by-script"],
+)
+def test_a_first_request_the_guard_denies_is_failed_here_too(event, reason, alarming):
+    # Playwright continues a request it can't tie to a frame without routing it, so
+    # the route hook may never see it.
+    cdp = _FakeCdp()
+    methods, sent, blocked = pause(event, cdp)
+    assert methods == [FAIL] and sent == []
+    request = event["request"]
+    [(method, url, why, alarmed)] = blocked
+    assert (method, url, alarmed) == (request["method"], request["url"], alarming)
+    assert why == reason
+
+
+def test_a_first_request_gets_the_route_hooks_grants_but_leaves_disarming_to_it():
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    assert pause(first_request(ADD_PAGE_URL), session=session) == ([CONTINUE], [], [])
+    assert session._armed_add_page == ADD_PAGE_URL
+    other = BrowserSession("h2h", OWN, FAST)
+    other._armed_add_page = ADD_PAGE_URL
+    assert pause(first_request(ADD_PAGE_URL), session=other)[0] == [FAIL]
+
+
+def test_a_first_request_to_a_login_page_reads_as_needs_login():
+    session = BrowserSession("h2h", OWN, FAST)
+    url = "https://login.yahoo.com/?done=x"
+    assert pause(first_request(url), session=session)[2] == [("GET", url, "login page", False)]
+    assert session._saw_login_navigation
 
 
 @pytest.mark.parametrize(
@@ -1378,6 +1495,7 @@ def test_a_first_request_goes_on_to_the_route_hook_unjudged():
         ("GET", DROP_URL, "unrouted: action pattern '/dropplayer'", True),
         ("GET", f"{EVIL}/x", "unrouted: foreign host evil.example", False),
         ("GET", "https://login.yahoo.com/?done=x", "unrouted: login page", False),
+        ("OPTIONS", f"{EVIL}/x", "unrouted OPTIONS (a keepalive fetch or beacon)", False),
     ],
 )
 def test_a_request_without_network_id_is_judged_here_since_no_route_sees_it(
@@ -1386,7 +1504,8 @@ def test_a_request_without_network_id_is_judged_here_since_no_route_sees_it(
     # A keepalive fetch or beacon sent as its page goes away: Playwright continues
     # a pause without networkId itself, unrouted.
     session = BrowserSession("h2h", OWN, FAST)
-    methods, sent, blocked = pause(paused(url, method, hop=False, kind="Ping"), session=session)
+    kind = "Preflight" if method == "OPTIONS" else "Ping"
+    methods, sent, blocked = pause(paused(url, method, hop=False, kind=kind), session=session)
     assert methods == [FAIL] and sent == []
     assert blocked == [(method, url, reason, alarming)]
     assert not session._saw_login_navigation
@@ -1408,7 +1527,7 @@ def test_an_unrouted_read_the_guard_allows_goes_on_and_is_reported_once():
 
 def test_a_first_request_that_cannot_go_on_is_failed_not_left_paused():
     cdp = _FakeCdp(broken=frozenset({CONTINUE}))
-    assert pause(paused(TEAM_URL, hop=False), cdp) == ([CONTINUE, FAIL], [], [])
+    assert pause(first_request(TEAM_URL), cdp) == ([CONTINUE, FAIL], [], [])
 
 
 def test_a_hop_the_guard_allows_goes_on_and_is_reported_as_sent():
@@ -1459,14 +1578,14 @@ def test_a_request_paused_again_without_redirected_request_id_is_judged_as_a_hop
     session = BrowserSession("h2h", OWN, FAST)
     first = pause(paused(API_URL, hop=False, kind="Fetch", network_id="n1"), session=session)
     again = pause(paused(f"{EVIL}/api", hop=False, kind="Fetch", network_id="n1"), session=session)
-    other = pause(paused(f"{EVIL}/x", hop=False, kind="Fetch", network_id="n2"), session=session)
+    other = pause(paused(API_URL, hop=False, kind="Fetch", network_id="n2"), session=session)
     assert first == ([CONTINUE], [], [])
     assert again == (
         [FAIL],
         [],
         [("GET", f"{EVIL}/api", "redirect: foreign host evil.example", False)],
     )
-    assert other == ([CONTINUE], [], [])  # a new request: the route hook judges it
+    assert other == ([CONTINUE], [], [])  # a new request: the route hook logs it
 
 
 def test_a_pause_with_redirected_request_id_is_a_hop_even_under_a_networkid_not_seen_before():
@@ -1482,7 +1601,12 @@ def test_the_hop_guard_remembers_only_the_most_recent_requests(monkeypatch):
     for network_id in ("n1", "n2", "n1", "n3"):  # n1 paused again: the newest but one
         pause(paused(TEAM_URL, hop=False, network_id=network_id), session=session)
     assert list(session._paused_ids) == ["n1", "n3"]
-    assert pause(paused(f"{EVIL}/x", hop=False, network_id="n2"), session=session)[0] == [CONTINUE]
+    # n2 is forgotten, so it reads as a first request: not logged here, as a hop would be.
+    assert pause(paused(TEAM_URL, hop=False, network_id="n2"), session=session) == (
+        [CONTINUE],
+        [],
+        [],
+    )
 
 
 def test_a_pause_whose_network_id_cannot_be_remembered_is_judged_as_a_hop():
