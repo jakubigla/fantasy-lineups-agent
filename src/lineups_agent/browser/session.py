@@ -671,6 +671,12 @@ class BrowserSession:
         self._armed_add_drop: AddDrop | None = None
         # POSTs the route hook has let out, so a failed submit knows whether one left.
         self._posts_out = 0
+        # POSTs the page's hop guard let on (it judges each first, the route hook
+        # next): a POST counts as gone when either let it on (``_posts_left``).
+        self._posts_let_on = 0
+        # A POST the guard refused while the add/drop POST's load ran: a redirect
+        # re-POST, whatever error the load then ends with. That save is never resent.
+        self._refused_post_in_load = False
         # The same URL for as long as that load runs: the browser-wide session's
         # grant, which it never clears (only the route hook disarms).
         self._loading_add_page: str | None = None
@@ -977,6 +983,8 @@ class BrowserSession:
                 allowed, reason = verdict.allowed, verdict.reason
                 if allowed and not browser_wide and armed is not None and url == armed:
                     self._add_page_network = event.get("networkId")
+                if allowed and not browser_wide and method.upper() == "POST":
+                    self._posts_let_on += 1  # counted as gone; the route hook disarms
             elif self._is_add_page_restart(event, method, url, top_frame, browser_wide):
                 # Chrome sending the armed add page's own load again, with the client
                 # hints Yahoo's answer asked for (Critical-CH): once per load.
@@ -1111,6 +1119,8 @@ class BrowserSession:
 
     def _report_block(self, method: str, url: str, reason: str, alarming: bool = False) -> None:
         """Runs inside Playwright callbacks: no I/O beyond the log line here."""
+        if self._loading_add_drop is not None and method.upper() not in READ_METHODS:
+            self._refused_post_in_load = True
         level = logging.WARNING if alarming else logging.DEBUG
         log.log(level, "blocked %s %s (%s): %s", method, url, self._account, reason)
         if self._on_block is None:
@@ -1359,7 +1369,7 @@ class BrowserSession:
         posts = 0
         what = f"add {pair.add_id}"
         problem = "not sent"
-        left = self._posts_out  # POSTs the route hook let out before this save
+        left = self._posts_left()  # POSTs let out before this save
         redirected = False
 
         def done(saved: bool, why: str | None) -> AddDropResult:
@@ -1393,7 +1403,10 @@ class BrowserSession:
                     break
                 except FetchFailed as exc:  # it left: only the re-read can tell
                     response, problem = None, f"the add/drop POST failed: {exc}"
-                    if exc.status_or_reason in (UNSAFE_REDIRECT, BLOCKED_BY_GUARD):
+                    if self._refused_post_in_load or exc.status_or_reason in (
+                        UNSAFE_REDIRECT,
+                        BLOCKED_BY_GUARD,
+                    ):
                         # Yahoo's answer led where the guard stopped it, or past it: say
                         # so now, and never send again.
                         redirected = True
@@ -1421,7 +1434,7 @@ class BrowserSession:
                     break  # the redirect is the reason: no retry
                 problem = f"Yahoo did not keep the add/drop ({what}) after {posts} tries"
         except Exception as exc:
-            sent = self._posts_out - left
+            sent = self._posts_left() - left
             if not sent:
                 raise  # nothing left the machine: an ordinary failure
             tell(
@@ -1434,6 +1447,11 @@ class BrowserSession:
         if posts:
             tell(f"roster:{league}", "Add/drop not saved", f"League {league}: {problem}.")
         return done(False, problem)
+
+    def _posts_left(self) -> int:
+        """POSTs that may have left: each is judged by the page's hop guard, then by the
+        route hook, so one POST either let on is one gone."""
+        return max(self._posts_out, self._posts_let_on)
 
     def _post_add_drop(self, form: AddForm, pair: AddDrop) -> PageResult:
         """Tick the drop and POST the add form, armed for exactly ``pair``.
@@ -1453,15 +1471,16 @@ class BrowserSession:
         def navigate() -> Any:
             with self._page.expect_navigation(wait_until="domcontentloaded") as nav:
                 # After pacing: armed for this submit only.
+                self._refused_post_in_load = False
                 self._armed_add_drop = self._loading_add_drop = pair
                 self._page.evaluate(SUBMIT_JS, ADD_FORM)
             return nav.value
 
-        before = self._posts_out
+        before = self._posts_left()
         try:
             _, result = self._load(urls.BASE + form.action, navigate)
         except FetchFailed as exc:
-            if self._posts_out == before:
+            if self._posts_left() == before:
                 raise _NotSent(f"the guard refused the add/drop POST ({exc})") from exc
             raise
         finally:

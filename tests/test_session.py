@@ -1933,6 +1933,82 @@ def test_an_unsafe_redirect_on_the_add_drop_post_stops_and_is_named(unsafe_on, r
     assert reason in alerts[1][2] and reason in guard_body
 
 
+def test_a_post_the_guard_refused_while_the_add_drop_loaded_stops_any_resend():
+    """Guard review (PR #36): a 307/308 re-POST the guard refused stops the save whatever
+    error the load then ends with, not only the two reasons it names."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML])
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        session._report_block("POST", ADD_POST_URL, "redirect would send the POST again")
+        raise FetchFailed("roto", "navigation error: net::ERR_FAILED")
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, 1, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", "roster:2902"]
+    assert "ERR_FAILED" in alerts[0][2] and "not sent again" in alerts[0][2]
+
+
+def test_a_blocked_read_while_the_add_drop_loaded_still_allows_the_one_retry():
+    # An ad or a read the guard refused is no re-POST: the rejected save goes once more.
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        session._report_block("GET", "https://ads.example.com/x", "foreign host")
+        raise FetchFailed("roto", "navigation error: net::ERR_FAILED")
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.posts, len(yahoo.posts)) == (2, 2)
+    assert [k for k, _, _ in alerts] == ["roster:2902"]
+
+
+def test_a_post_the_hop_guard_let_on_counts_as_gone_even_unseen_by_the_route():
+    """Guard review (PR #36): a POST only the hop guard saw is a POST that left: the save
+    is unconfirmed (it counts), never "not sent"; one POST seen by both counts once."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
+    real_load = yahoo._load
+    on_route = session._on_route
+
+    def load(url, navigate):
+        if url != ADD_POST_URL:
+            return real_load(url, navigate)
+        session._posts_let_on += 1  # the hop guard let it on; the route hook never saw it
+        session._on_route = lambda route, request: None
+        try:
+            navigate()
+        finally:
+            session._on_route = on_route
+        raise FetchFailed("roto", "navigation error: net::ERR_FAILED")
+
+    session._load = load
+    result = submit(session)
+    assert (result.saved, result.posts, session._posts_out) == (False, 2, 0)
+    assert "Yahoo did not keep" in result.problem  # sent (twice), never "not sent"
+    session._posts_out = 2  # the same POSTs, also seen by the route hook: still two
+    assert session._posts_left() == 2
+
+
+def test_the_hop_guard_counts_the_add_drop_post_it_lets_on_and_nothing_else():
+    session = armed_roto()
+    pause(add_drop_post(), session=session)
+    assert session._posts_let_on == 1
+    pause(add_drop_post(network_id="n3"), session=armed_roto(armed=None))
+    browser_wide = armed_roto(armed=None, loading=PAIR)
+    browser_pause(add_drop_post(), session=browser_wide)
+    assert browser_wide._posts_let_on == 0  # the page's session counts it
+    assert session._posts_let_on == 1
+
+
 @pytest.mark.parametrize(
     ("method", "url"),
     [
