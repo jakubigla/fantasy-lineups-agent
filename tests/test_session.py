@@ -1392,6 +1392,16 @@ def test_a_request_without_network_id_is_judged_here_since_no_route_sees_it(
     assert not session._saw_login_navigation
 
 
+@pytest.mark.parametrize("hop", [True, False], ids=["redirect", "unrouted"])
+def test_the_armed_add_page_is_never_granted_outside_the_route_hook(hop):
+    # Only its own top-frame load, through the route hook, is armed.
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    methods, sent, blocked = pause(paused(ADD_PAGE_URL, hop=hop), session=session)
+    assert methods == [FAIL] and sent == []
+    assert [b[0:2] for b in blocked] == [("GET", ADD_PAGE_URL)]
+
+
 def test_an_unrouted_read_the_guard_allows_goes_on_and_is_reported_once():
     assert pause(paused(TEAM_URL, hop=False, kind="Fetch")) == ([CONTINUE], [("GET", TEAM_URL)], [])
 
