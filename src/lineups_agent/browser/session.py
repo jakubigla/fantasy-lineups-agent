@@ -30,11 +30,14 @@ pause with ``redirectedRequestId``, or one whose ``networkId`` paused before: a
 CORS-mode request (fetch, XHR, fonts, module scripts) that a redirect takes to
 another origin is restarted without ``redirectedRequestId``. A hop that would send
 a body again (a 307 / 308 after the lineup POST) is always denied; any other hop
-must pass the guard as a read. It holds the page's own target only: a dedicated
-worker's hops, and the subresource hops inside a cross-process iframe (an
-s.yimg.com frame), are not paused; that iframe's own navigation hops are. A popup
-is closed at once. Every navigation's chain is still walked once it finishes, as
-a second line of defence. A page ``request`` listener sees every hop too (it can
+must pass the guard as a read. Its limits: it holds the page's own target only,
+so a dedicated worker's hops, the subresource hops inside a cross-process iframe
+(an s.yimg.com frame) and a popup's hops before it is closed are not paused (that
+iframe's own navigation hops are); and a restart (no ``redirectedRequestId``) is
+recognised only by a ``networkId`` among the last HOP_MEMORY paused. The first
+request of each of those still goes through the route hook, so what can slip is
+a read's hop. Every navigation's chain is still walked once it finishes, as a
+second line of defence. A page ``request`` listener sees every hop too (it can
 only observe), so a redirect to a login page raises NeedsLogin even when that hop
 itself fails.
 """
