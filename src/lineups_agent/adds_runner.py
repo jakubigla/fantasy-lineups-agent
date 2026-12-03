@@ -14,9 +14,9 @@ NBA event when one of them has a trend still to decide on, and he is a candidate
 a free agent (``FA``). Every pass that reads the leagues offers the last read's trends, and the
 free-agent lists' daily rise counts only on such a pass (``engine.trends``). A league that
 decided on a trending candidate (Claude answered, or the rules decided) is not offered him
-again that night until his adds have grown (``TrendRule.pending``). Decisions whose candidates
-are all trending may ask Claude ``trend_calls`` times a fantasy day, so the NBA events keep the
-add calls. The last read, the one before it and what each league decided on are kept in the
+again that night until his adds have grown (``TrendRule.pending``). Decisions on trends
+alone (no candidate gains from an NBA event) may ask Claude ``trend_calls`` times a fantasy
+day, so the NBA events keep the add calls; any NBA event makes it a normal call. The last read, the one before it and what each league decided on are kept in the
 state DB (``TREND_STATE``), so a restart neither re-reads early nor re-asks. A read becomes the
 last one only once a pass decided on it (result ``ok``). A watcher built with ``trends=None``
 reads no trends.
@@ -361,7 +361,9 @@ def decide_pass(
         here = events + trend_events(pending)
         found = candidates(here, free, inputs.games)
         on_trends = [c for c in found if any(e.kind == "trending" for e in c.events)]
-        alone = bool(found) and len(on_trends) == len(found)  # no NBA event behind any
+        # On trends alone: no candidate gains from an NBA event (a trending backup of an out
+        # starter is the event's candidate, and his decision is a normal call).
+        alone = bool(found) and all(e.kind == "trending" for c in found for e in c.events)
         offered |= {e.key: e for c in on_trends for e in c.events if e.kind == "trending"}
         if alone and calls_left <= 0:
             decided.append(LeagueDecision(read.league, _none(lid, TREND_CALLS_SPENT)))

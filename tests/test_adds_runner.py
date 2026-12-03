@@ -1947,6 +1947,63 @@ def test_an_nba_event_still_gets_its_add_call_after_the_trend_calls_are_spent(ho
     assert MALUACH in {c["id"] for c in w.adviser.packets[0]["candidates"]}  # offered too
 
 
+def kuzma_trending() -> "Yahoo":
+    """Tonight's NBA events (Turner out, Kuzma's breakout) with Kuzma trending on Yahoo too
+    (2,995 adds): his candidate carries a breakout and a trending event."""
+    return edited(Yahoo(), urls.trends(), "Kyle Kuzma", "<div>995</div>", "<div>2995</div>")
+
+
+KUZMA_TRENDS = TrendRule(min_adds=2500, max_rostered=100)  # Kuzma alone
+
+
+def test_an_nba_events_trending_candidate_is_asked_after_the_trend_calls_are_spent(home):
+    """r5: the breakout's beneficiary, also trending, is the event's candidate: the spent
+    trend calls never refuse his decision."""
+    w = trending(home, KUZMA_TRENDS, ANSWER)
+    w.store.bump(adds_runner.TREND_CALLS, FDATE, 2)
+    result = w.run(yahoo=kuzma_trending())
+    assert {"breakout", "starter_out", "trending"} <= {e.kind for e in result.events}
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA and len(w.adviser.packets) == 1
+    assert not d.trend_call
+
+
+def test_an_nba_events_call_is_not_counted_as_a_trend_call(home):
+    """r6: with the trend calls unspent, the same decision leaves them unspent."""
+    w = trending(home, KUZMA_TRENDS, ANSWER)
+    (d,) = w.run(yahoo=kuzma_trending()).decisions
+    assert d.decision.add.yahoo_id == KUZMA and not d.trend_call
+    assert w.store.count(adds_runner.TREND_CALLS, FDATE) == 0
+    assert (KUZMA, 2995) in d.trends_asked  # Claude saw his trend: settled all the same
+
+
+def test_one_trend_call_left_is_spent_once_across_two_leagues(home, no_event):
+    """r7: two roto leagues with Maluach a trending free agent in both and one trend call
+    left: the first league asks Claude, the second waits."""
+    w = trending(home)
+    w.run(now=EARLY)
+    (recorded,) = load_night(home / "nights", FDATE)
+    (read,) = recorded.inputs.leagues
+    other = replace(read, league=replace(read.league, league_id="9999"))
+    inputs = replace(recorded.inputs, leagues=(read, other), trends_asked=(), trend_calls_left=1)
+    adviser = Adviser(NO_ADD)
+    _, (first, second) = decide_pass(inputs, (), adviser, timeout_s=1)
+    assert len(adviser.packets) == 1 and first.trend_call
+    assert second.decision.reason == adds_runner.TREND_CALLS_SPENT and not second.trend_call
+
+
+def test_a_failed_trends_read_reads_no_league_for_a_trend_still_pending(home, no_event):
+    """r8: Claude failed on Maluach, so he is still pending; an hour later the trends page
+    can't be read and there is no NBA event: the pass reads no league for him."""
+    w = trending(home, LOW, NoAnswer("timeout", "120 s"), NO_ADD)
+    w.run(now=EARLY)
+    broken = Yahoo()
+    del broken.pages[urls.trends()]
+    result = w.run(yahoo=broken, now=EARLY + HOUR)
+    assert broken.log == [("GET", urls.trends())] and result.decisions == ()
+    assert len(w.adviser.packets) == 1
+
+
 class Counting(Yahoo):
     """The session's page counter, as ``state.page_counter`` keeps it: one per load."""
 
