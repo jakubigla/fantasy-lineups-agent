@@ -741,7 +741,7 @@ def test_a_starter_out_in_game_then_at_the_final_is_one_event_and_one_add(home):
     ]
     assert [len(a) for a in ament] == [1, 1]
     assert ament[0][0].reason == (
-        "hurt in-game: off the court with 5 min (usually 12 by now), Q3 5:00"
+        "may be hurt: off the court with 5 min, 7 min behind his usual by now, Q3 5:00"
     )
     assert ament[1][0].reason == "left early: 5 min (usually 18), Final"
     assert ament[0][0].key == ament[1][0].key

@@ -7,14 +7,15 @@ them, his usual minutes and points (with fewer, he has no usual line):
 - ``starter_out``: a player who started his team's previous game is out tonight, or a
   starter left early: his game is final, he neither fouled out nor was ejected, and he
   played under ``left_early_share`` of his usual minutes, or under ``left_early_minutes``
-  with no usual line. Before the final, a starter with a usual line left hurt when, up to
-  ``hurt_last_period`` (the 3rd), he is off the court, neither in foul trouble
+  with no usual line. Before the final, a starter with a usual line may be hurt when, in
+  ``hurt_window`` (game clock played), he is off the court, neither in foul trouble
   (``hurt_foul_trouble``), fouled out nor ejected, and behind his usual minutes scaled by
   the game clock played: under ``hurt_share`` of them and ``hurt_behind_minutes`` or more
-  short, more rest than any healthy starter took on the recorded night. Later in a game
-  still on he never counts, since a starter on the bench in the 4th may be resting. Either
-  way the event has the same key, so a pass that saw it in-game sees it again at the
-  final, not a second one. His backups stand to gain: those who gained minutes in the
+  short. Its reason says only that he may be hurt: a box score can't tell an injury from a
+  long rest. Outside the window a game still on never counts: before it a resting starter
+  is often as far behind at the half, and after it a starter on the bench in the 4th may
+  be resting. Either way the event has the same key, so a pass that saw it in-game sees it
+  again at the final, not a second one. His backups stand to gain: those who gained minutes in the
   games he (with any other regular out tonight) missed this season, by ``impact.beneficiaries`` over
   ``history``, if they are available tonight. Without such games, teammates who came off the
   bench tonight, whose position overlaps his, then those whose position is unknown, most
@@ -56,6 +57,7 @@ SCHEDULED = 1
 FOUL_OUT = 6
 EJECTED = 2  # technical fouls
 PERIOD_MINUTES = 12
+REGULATION_MINUTES = 48
 _CLOCK = re.compile(r"PT(\d+)M(\d+(?:\.\d+)?)S")
 
 
@@ -65,16 +67,18 @@ class EventThresholds:
     # With no usual line. Recorded starters under 15 minutes who didn't foul out were mostly
     # out the next game; the healthy short nights ran 15.1 to 16.3.
     left_early_minutes: float = 15.0
-    # In-game, against his usual minutes scaled by the game clock played (#26). On 2 Dec
-    # 2026 (11 games, a box score every 5 minutes) the healthy starters off the court
-    # through Q3 were at most 3.9 minutes behind, and those 5 or more behind were in foul
-    # trouble; Matisse Thybulle, out with a rib injury, was 5.5 behind at 0.67 in Q3.
+    # In-game, against his usual minutes scaled by the game clock played (#26). Replayed
+    # over the season's first 43 nights of play-by-play at the watch passes' cadence, these
+    # report about 1.5 resting starters who came back, against 13 when the 1st half also
+    # counted (resting starters are often as far behind at the half), and 18 of the 22
+    # starters who left and stayed out. A missed one is still reported at the final; a
+    # resting one reaches the add packet, so a 6th minute behind (one fewer resting
+    # starter, one more who stayed out missed) is worth it. In the 4th a starter on the
+    # bench may be resting or the game decided.
     hurt_share: float = 0.7
-    hurt_behind_minutes: float = 5.0
-    hurt_last_period: int = 3
-    # Fouls that keep a starter on the bench, by period, the last for every later one: 2 in
-    # the 1st, 3 after it.
-    hurt_foul_trouble: tuple[int, ...] = (2, 3)
+    hurt_behind_minutes: float = 6.0
+    hurt_window: tuple[float, float] = (27.0, 36.0)  # minutes of game clock played
+    hurt_foul_trouble: int = 3  # fouls that keep a starter on the bench in the window
     breakout_minutes: float = 30.0
     breakout_points: int = 25
     breakout_minutes_gain: float = 10.0  # over his usual minutes
@@ -299,7 +303,7 @@ def _player_events(
     return events
 
 
-def _played(g: NbaGame) -> float | None:
+def _clock_minutes(g: NbaGame) -> float | None:
     """Minutes of game clock played, through regulation; None with no readable clock."""
     clock = _CLOCK.fullmatch(g.clock)
     if clock is None:
@@ -308,20 +312,21 @@ def _played(g: NbaGame) -> float | None:
 
 
 def _hurt_in_game(p: NbaPlayerLine, g: NbaGame, mine: _Usual, t: EventThresholds) -> str | None:
-    """Why a starter on the bench in a game still on looks hurt, or None if he may be
-    resting."""
-    played = _played(g)
-    if played is None or g.period > t.hurt_last_period or p.on_court:
+    """Why a starter on the bench in a game still on may be hurt, or None if he looks like
+    he is resting. The box score holds no injury: only that he sits far behind his usual."""
+    played = _clock_minutes(g)
+    first, last = t.hurt_window
+    if played is None or not first <= played <= last or p.on_court:
         return None
-    trouble = t.hurt_foul_trouble[min(g.period, len(t.hurt_foul_trouble)) - 1]
-    if p.fouls >= trouble or p.technicals >= EJECTED:  # foul trouble, fouled out, ejected
+    if p.fouls >= t.hurt_foul_trouble or p.technicals >= EJECTED:  # or fouled out
         return None
-    by_now = mine.minutes * played / (PERIOD_MINUTES * 4)
-    if p.minutes >= t.hurt_share * by_now or by_now - p.minutes < t.hurt_behind_minutes:
+    by_now = mine.minutes * played / REGULATION_MINUTES
+    behind = by_now - p.minutes
+    if p.minutes >= t.hurt_share * by_now or behind < t.hurt_behind_minutes:
         return None
     return (
-        f"hurt in-game: off the court with {p.minutes:.0f} min "
-        f"(usually {by_now:.0f} by now), {g.status_text}"
+        f"may be hurt: off the court with {p.minutes:.0f} min, {behind:.0f} min behind his "
+        f"usual by now, {g.status_text}"
     )
 
 
