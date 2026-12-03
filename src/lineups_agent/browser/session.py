@@ -7,17 +7,21 @@ marks the agent itself trying something forbidden, while routine blocks
 (foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Anything allowed is
 reported, once handed on, to ``on_request(method, url)``: an observer, for a request log; it
 can't change or stop a request. Traffic the route hook cannot see is shut off: service workers are
-blocked at launch, Worker, SharedWorker, WebSocketStream and WebTransport are
-removed from every frame by an init script (a SharedWorker's requests skip
-context routes; a dedicated worker's WebSockets reach neither the route hook nor
-the hop guard, and Playwright lets a worker run before the hop guard can hold it;
-the route hook's WebSocket replacement doesn't cover WebSocketStream or
-WebTransport), a frame's WebSockets are closed, popups are closed, and Chrome is
-told not to restore old tabs at
-startup (they would load before the route hook exists) and not to preload pages
-(speculation-rules prefetch and prerender go from the browser process or a target
-of their own, unseen by any guard). The session does not start unless Chrome
-reports preloading off by that setting.
+blocked at launch, Worker, SharedWorker, WebSocketStream, WebTransport, WebRTC's
+RTCPeerConnection (and webkitRTCPeerConnection, RTCDataChannel, RTCRtpSender) and
+every worklet entry point (``Worklet.prototype.addModule``, ``audioWorklet``, the
+``CSS`` worklets) are removed from every frame by an init script (a SharedWorker's
+requests skip context routes; a dedicated worker's WebSockets reach neither the
+route hook nor the hop guard, and Playwright lets a worker run before the hop guard
+can hold it; the route hook's WebSocket replacement doesn't cover WebSocketStream or
+WebTransport; WebRTC goes out over UDP; Chrome won't let the hop guard hold a
+worklet, which would run anyway and be reported as an alarming block), a frame's
+WebSockets are closed, popups are closed, and Chrome is told not to restore old tabs
+at startup (they would load before the route hook exists) and not to preload pages
+(speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
+dns-prefetch go from the browser process or a target of their own, unseen by any
+guard). The session does not start unless Chrome reports preloading off by that
+setting.
 
 The Playwright page and context stay private. Nothing may use their
 APIRequestContext (``page.request`` / ``context.request``: it sends requests with
@@ -48,8 +52,8 @@ when that hop itself fails.
 
 A cross-process frame (an s.yimg.com frame, and any frame nested in one) is a CDP
 target of its own, whose requests never pause in the page's session. Chrome
-attaches the hop guard to each such target (and to any worker, though no frame can
-start one) and holds it before it runs until the guard pauses its requests too
+attaches the hop guard to each such target (and to any worker or worklet, though no
+frame can start one) and holds it before it runs until the guard pauses its requests too
 (``_on_attached``, ``_on_held``). A target can still go before its session
 answers (a frame the page removes, its keepalive fetches and beacons), and a frame
 can leave its target (an s.yimg.com frame sent to a fantasy page moves back into
@@ -62,12 +66,22 @@ request itself.
 
 Its limits:
 
-- Holding a worker doesn't stop it: a dedicated worker runs whether or not the
-  hop guard releases it. That no frame can start one, or open a WebSocketStream or
-  WebTransport, rests on the init script running in every frame before its
-  scripts, as Playwright runs every init script. The tests show Worker gone from
-  the page, an s.yimg.com frame, a fresh blank frame and a popup, and the two
-  stream APIs from the page and an s.yimg.com frame.
+- Holding a worker or a worklet doesn't stop it: it runs whether or not the hop
+  guard releases it, and a worklet's target can't be held at all. That no frame can
+  start either, or open a WebSocketStream, WebTransport or WebRTC connection, rests
+  on the init script running in every frame before its scripts, as Playwright runs
+  every init script. The tests show Worker gone from the page, an s.yimg.com
+  frame, a fresh blank frame and a popup; the two stream APIs from the page and an
+  s.yimg.com frame; and the worklet entry points and WebRTC from the page, an
+  s.yimg.com frame and a fresh blank frame.
+- Preconnect and dns-prefetch from the page (markup, script or its ``Link``
+  header) rest on the same profile setting as preloading, which the session checks
+  at startup. The tests show none of them reaching anything; Chrome could tie them
+  to another setting in a later version.
+- A 103 Early Hints response is not judged: Chrome opens its preconnects with
+  preloading off and fetches its preloads from the browser process, unseen by the
+  route hook and the hop guard (#49). Only Yahoo's server can send one, for a
+  top-frame navigation over HTTP/2; no page script can.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -159,19 +173,53 @@ MOCK_KEYCHAIN_ARG = "--use-mock-keychain"
 IGNORE_CERTIFICATE_ERRORS_ARG = "--ignore-certificate-errors"
 # Chrome's "open the New Tab page" startup setting: never restore previous tabs.
 RESTORE_NEW_TAB_PAGE = 5
-# Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender.
-# Those requests go from the browser process or a target of their own, unseen by the
-# route hook and by the hop guard.
+# Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender,
+# and no <link rel=preconnect> (markup, script or the page's Link header) or
+# dns-prefetch; a 103 Early Hints preconnect still goes out (module docstring). Those
+# go from the browser process or a target of their own, unseen by the route hook and
+# by the hop guard.
 NO_PRELOADING = 2
 # Removed from every frame before any page script runs: what opens a connection
 # no guard sees. A SharedWorker's requests never reach context.route; a dedicated
 # worker's WebSockets reach neither Fetch nor route_web_socket, and Playwright lets
 # a worker run before the hop guard can hold it; route_web_socket only replaces
-# WebSocket, so a WebSocketStream (or WebTransport) goes out unseen.
-UNGUARDED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "WebTransport")
+# WebSocket, so a WebSocketStream (or WebTransport) goes out unseen. WebRTC's
+# STUN / TURN and data channels go out over UDP, past every guard.
+UNGUARDED_APIS = (
+    "Worker",
+    "SharedWorker",
+    "WebSocketStream",
+    "WebTransport",
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+    "RTCDataChannel",
+    "RTCRtpSender",
+    "AudioWorklet",
+)
+# Removed too, as (holder, name): every way a frame starts a worklet. Chrome won't let
+# the hop guard hold a worklet's target, which then runs anyway and would be reported
+# as an alarming block. ``addModule`` is how every worklet this Chrome offers loads
+# code; Shared Storage's and Protected Audience's worklets, which load theirs another
+# way, are absent from it (the tests pin that).
+UNGUARDED_PROPERTIES = (
+    ("Worklet.prototype", "addModule"),
+    ("BaseAudioContext.prototype", "audioWorklet"),
+    ("CSS", "paintWorklet"),
+    ("CSS", "animationWorklet"),
+    ("CSS", "layoutWorklet"),
+)
+# Each removal on its own: one that throws (its holder missing, say) never stops the
+# rest.
 NO_UNGUARDED_APIS_JS = (
-    f"for (const name of {list(UNGUARDED_APIS)!r}) Object.defineProperty(globalThis,"
-    " name, {value: undefined, configurable: false, writable: false});"
+    "(() => { const gone = {value: undefined, configurable: false, writable: false};"
+    " const holders = ["
+    + ", ".join(
+        f"[globalThis.{holder.replace('.', '?.')}, {name!r}]"
+        for holder, name in UNGUARDED_PROPERTIES
+    )
+    + f", ...{list(UNGUARDED_APIS)!r}.map((name) => [globalThis, name])];"
+    " for (const [holder, name] of holders) {"
+    " try { Object.defineProperty(holder, name, gone); } catch (e) {} } })();"
 )
 # Sets one <select> of the lineup form by name without dispatching any events, so
 # no change handler can start a page load or rewrite the form of its own. The
@@ -241,9 +289,9 @@ HOP_MEMORY = 4096
 # Chrome attaches the hop guard to each target under the page and holds it before
 # it runs, so the guard pauses its requests too. The hold works for cross-process
 # frames only: a worker or a worklet runs whether or not it is released (no frame
-# can start a worker: the init script removes Worker). Not flattened: Playwright's
-# CDP session drops a flattened child's messages, so they come wrapped in
-# Target.receivedMessageFromTarget instead.
+# can start either: the init script removes Worker and every worklet entry point).
+# Not flattened: Playwright's CDP session drops a flattened child's messages, so they
+# come wrapped in Target.receivedMessageFromTarget instead.
 CHILD_TARGETS = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False}
 # A dedicated worker's target has no Fetch domain: its requests pause in its frame's.
 WORKER_TARGET = "worker"
