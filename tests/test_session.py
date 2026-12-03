@@ -868,6 +868,65 @@ def test_a_page_scripts_fetch_redirected_to_an_allowed_yahoo_host_still_loads(ho
     assert sent.count(("GET", YIMG_URL)) == 1  # let out by the hop guard, once
 
 
+DROP_URL = f"{BASE}/nba/51006/9/dropplayer"
+OTHER_URL = f"{BASE}/nba/51006/9/other"
+SRC_URL = f"{BASE}/nba/51006/9/src"
+LOGIN_HOP = "https://login.yahoo.com/?done=x"
+
+
+def leave_page_sending(script: str, stub_pages: dict) -> tuple[Stub, str]:
+    """A team page that runs ``script`` on pagehide; the session then loads another."""
+    page = TEAM_HTML.replace(
+        "</body>", f"<script>addEventListener('pagehide', () => {{ {script} }});</script></body>"
+    )
+    stub = Stub({TEAM_URL: html(page), OTHER_URL: html(TEAM_HTML), **stub_pages}, real=True)
+    return stub, page
+
+
+def run_leaving(stub: Stub, proxy: dict, until) -> tuple[list, list, list]:
+    blocks: list = []
+    alarms: list = []
+    sent: list = []
+    with open_session(
+        stub, proxy, blocks, alarms=alarms, on_request=lambda *r: sent.append(r)
+    ) as session:
+        session.fetch(TEAM_URL)
+        session.fetch(OTHER_URL)  # pagehide fires on the team page
+        pump_until(session, lambda: until(blocks))
+        session._wait(300)  # nothing else may follow
+    return blocks, alarms, sent
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    "script",
+    [
+        f"fetch('{DROP_URL}', {{method: 'POST', body: 'pid=1', keepalive: true, credentials: 'include'}});",
+        f"navigator.sendBeacon('{DROP_URL}', 'pid=1');",
+    ],
+    ids=["keepalive-fetch", "beacon"],
+)
+def test_a_post_sent_as_the_page_goes_away_never_leaves(home, proxy, script):
+    # Chrome sends it from the browser process with no networkId; Playwright never
+    # routes such a pause, so only the hop guard can stop it.
+    stub, _ = leave_page_sending(script, {("POST", DROP_URL): html("dropped")})
+    blocks, alarms, _ = run_leaving(stub, proxy, lambda b: b)
+    assert stub.posts == []  # the real server never had it
+    assert blocks == [("POST", DROP_URL, "unrouted POST (a keepalive fetch or beacon)")]
+    assert alarms == [True]
+
+
+@pytest.mark.browser
+def test_a_keepalive_read_sent_as_the_page_goes_away_is_judged_and_so_is_its_hop(home, proxy):
+    script = f"fetch('{SRC_URL}', {{keepalive: true, credentials: 'include'}});"
+    stub, _ = leave_page_sending(script, {SRC_URL: redirect(LOGIN_HOP)})
+    blocks, _, sent = run_leaving(stub, proxy, lambda b: b)
+    assert f"TLS GET {SRC_URL}" in LocalProxy.seen  # an allowed read: it left
+    assert sent.count(("GET", SRC_URL)) == 1  # and is logged once
+    assert blocks == [("GET", LOGIN_HOP, "unrouted: login page")]
+    assert no_trace_of("login.yahoo.com")
+
+
 @pytest.mark.browser
 def test_the_lineup_post_keeps_the_browsers_body_headers_and_cookies(home, proxy):
     stub = Stub(
@@ -1306,8 +1365,35 @@ FAIL = "Fetch.failRequest"
 def test_a_first_request_goes_on_to_the_route_hook_unjudged():
     # Even one the guard would deny: the route hook is what judges it.
     cdp = _FakeCdp()
-    assert pause(paused(f"{EVIL}/x", "POST", hop=False), cdp) == ([CONTINUE], [], [])
+    event = paused(f"{EVIL}/x", "POST", hop=False, network_id="n1")
+    assert pause(event, cdp) == ([CONTINUE], [], [])
     assert cdp.sent == [(CONTINUE, {"requestId": "r2"})]
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "reason", "alarming"),
+    [
+        ("POST", DROP_URL, "unrouted POST (a keepalive fetch or beacon)", True),
+        ("POST", SAVE_URL, "unrouted POST (a keepalive fetch or beacon)", True),
+        ("GET", DROP_URL, "unrouted: action pattern '/dropplayer'", True),
+        ("GET", f"{EVIL}/x", "unrouted: foreign host evil.example", False),
+        ("GET", "https://login.yahoo.com/?done=x", "unrouted: login page", False),
+    ],
+)
+def test_a_request_without_network_id_is_judged_here_since_no_route_sees_it(
+    method, url, reason, alarming
+):
+    # A keepalive fetch or beacon sent as its page goes away: Playwright continues
+    # a pause without networkId itself, unrouted.
+    session = BrowserSession("h2h", OWN, FAST)
+    methods, sent, blocked = pause(paused(url, method, hop=False, kind="Ping"), session=session)
+    assert methods == [FAIL] and sent == []
+    assert blocked == [(method, url, reason, alarming)]
+    assert not session._saw_login_navigation
+
+
+def test_an_unrouted_read_the_guard_allows_goes_on_and_is_reported_once():
+    assert pause(paused(TEAM_URL, hop=False, kind="Fetch")) == ([CONTINUE], [("GET", TEAM_URL)], [])
 
 
 def test_a_first_request_that_cannot_go_on_is_failed_not_left_paused():
