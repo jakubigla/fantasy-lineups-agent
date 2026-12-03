@@ -377,17 +377,9 @@ class BrowserSession:
             disable_session_restore(profile)
             playwright = sync_playwright().start()
             stack.callback(playwright.stop)
-            options: dict[str, Any] = {
-                "executable_path": str(chrome_binary()),
-                "headless": True,
-                "service_workers": "block",  # route() cannot see SW traffic
-                "ignore_default_args": [MOCK_KEYCHAIN_ARG],
-            }
-            if self._proxy is not None:
-                options["proxy"] = self._proxy
-            if self._ignore_https_errors:
-                options["ignore_https_errors"] = True
-            context = playwright.chromium.launch_persistent_context(str(profile), **options)
+            context = playwright.chromium.launch_persistent_context(
+                str(profile), **self._launch_options()
+            )
             stack.callback(context.close)
             # Before any navigation, so it applies to every document from here on.
             context.add_init_script(NO_SHARED_WORKER_JS)
@@ -410,6 +402,19 @@ class BrowserSession:
             raise
         self._stack, self._context, self._page = stack, context, page
         return self
+
+    def _launch_options(self) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "executable_path": str(chrome_binary()),
+            "headless": True,
+            "service_workers": "block",  # route() cannot see SW traffic
+            "ignore_default_args": [MOCK_KEYCHAIN_ARG],
+        }
+        if self._proxy is not None:
+            options["proxy"] = self._proxy
+        if self._ignore_https_errors:
+            options["ignore_https_errors"] = True
+        return options
 
     def __exit__(self, *exc: object) -> None:
         stack, self._stack = self._stack, None

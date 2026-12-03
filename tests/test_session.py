@@ -1175,3 +1175,17 @@ def test_a_post_whose_page_is_gone_never_raises_from_the_route():
     _, failed, _ = sending(Gone(response=RuntimeError("closed")))
     _, redirected, _ = sending(Gone(response=_FakeResponse(307, {"location": "/x"})))
     assert sent == failed == redirected == [("POST", SAVE_URL)]
+
+
+def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_CHROME", "/chrome")
+    options = BrowserSession("h2h", OWN, FAST)._launch_options()
+    assert options == {
+        "executable_path": "/chrome",
+        "headless": True,
+        "service_workers": "block",
+        "ignore_default_args": ["--use-mock-keychain"],
+    }
+    proxy = {"server": "http://127.0.0.1:1"}
+    seams = BrowserSession("h2h", OWN, FAST, proxy=proxy, ignore_https_errors=True)
+    assert seams._launch_options() == {**options, "proxy": proxy, "ignore_https_errors": True}
