@@ -98,6 +98,24 @@ def test_boxscore_reads_starters_minutes_and_who_sat():
     assert by_name["Kenrich Williams"].fouls == 5
     burries = by_name["Brayden Burries"]
     assert (burries.fgm, burries.fga, burries.ftm, burries.fta) == (6, 15, 7, 9)
+    # MIL 119, OKC 111.
+    assert (box.home_periods, box.away_periods) == ((27, 31, 34, 27), (26, 38, 18, 29))
+
+
+def team_with(side: str, **changes) -> dict:
+    data = json.loads(recorded("boxscore_0022600300.json"))
+    data["game"][side] |= changes
+    return data
+
+
+@pytest.mark.parametrize(
+    "periods",
+    [None, "", [{"period": 1}], [{"period": 1, "score": "x"}], [None], 7],
+)
+def test_points_by_period_that_cannot_be_read_are_left_out(periods):
+    box = parse_boxscore(team_with("homeTeam", periods=periods))
+    assert box.home_periods == () and box.away_periods == (26, 38, 18, 29)
+    assert len(box.players) == len(parse_boxscore(boxscore_with()).players)
 
 
 SCHEDULE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"

@@ -345,6 +345,8 @@ def test_a_recorded_night_replays_to_the_same_decision(home):
         (d.decision.add, d.decision.drop, d.decision.reason) for d in night
     ]
     assert [p for p in recorded.inputs.posts if p.source == "x"] == [post(30)]
+    assert recorded.inputs.games == (parse_boxscore(BOX),)  # the score by period too
+    assert recorded.inputs.games[0].home_periods == (27, 31, 34, 27)
     assert replay_lines(passes) == [
         decision_line("04:30", {**adds_runner._decision_json(decided[0]), "outcome": "shadow"})
         + "  [same as the night]"
@@ -654,6 +656,19 @@ def test_a_source_that_raises_costs_only_its_posts(home):
     )
     assert w.run().decisions[0].decision.add is not None
     assert any("public.api.bsky.app" in u for _, u in w.signal_log())  # read after X raised
+
+
+def test_a_night_recorded_before_the_score_by_period_replays_without_it(home):
+    World(home).run()
+    [path] = (home / "nights" / FDATE.isoformat()).glob("*/inputs.json.gz")
+    raw = json.loads(gzip.decompress(path.read_bytes()))
+    for box in raw["games"]:
+        del box["home_periods"], box["away_periods"]
+    path.write_bytes(gzip.compress(json.dumps(raw).encode()))
+    ((recorded, _),) = replay(home / "nights", FDATE, ())
+    assert recorded.inputs.games == (
+        replace(parse_boxscore(BOX), home_periods=(), away_periods=()),
+    )
 
 
 def test_a_broken_recording_is_skipped_on_restart(home):
