@@ -315,7 +315,10 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 > - move a player whose game has started, or retry a rejected save in a loop;
 > - hide that it is automated or try to get around bot detection: on a login page or captcha it
 >   stops and asks you to log in;
-> - write anything while in shadow mode.
+> - save a lineup while the lineup mode is `shadow`, or add or drop while adds mode is `off`
+>   or `shadow`. The two modes are separate: `lineups mode shadow` stops lineup saves only,
+>   and with adds mode `live` the overnight adds go on until you set `lineups adds-mode off`
+>   or `shadow`.
 >
 > For add and drop advice, see [h2h-advisor](https://github.com/jakubigla/h2h-advisor). It only
 > recommends; outside the opt-in roto adds above, you make the moves.

@@ -117,6 +117,19 @@ def test_set_mode_validates_and_writes():
     r = cs.set_mode("live")
     assert r["mode"] == "live" and "12:00" in r["message"]
     assert cs.status()["mode"] == "live"
+    assert r["message"] == cs._PICKUP  # adds off: nothing more to say
+
+
+@pytest.mark.parametrize("adds", ["shadow", "live"])
+def test_the_lineups_mode_reply_says_the_adds_keep_their_own_mode(adds):
+    """Verifier V13 (PR #36 pass 3): "back to shadow" stops lineup saves only; with adds
+    live the agent still adds and drops, and the reply says so."""
+    assert "error" not in cs.set_mode(adds, target="adds")
+    r = cs.set_mode("shadow")
+    assert (r["target"], r["mode"]) == ("lineups", "shadow")
+    assert r["message"] == f"{cs._PICKUP} {cs.ADDS_OWN_MODE.format(adds=adds)}"
+    assert f"keep their own mode, {adds}" in r["message"]
+    assert cs.status()["adds_mode"] == adds
 
 
 def test_import_does_not_load_browser():

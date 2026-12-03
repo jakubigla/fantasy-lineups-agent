@@ -64,10 +64,14 @@ so re-acquiring him never makes him droppable again: list him again if he should
 
 ## Going live
 
-`set_mode` only when the user explicitly asks to go live or back to shadow. Before calling,
-repeat what changes: "live: the agent will save lineups on Yahoo" or "shadow: the agent plans
-and logs only, nothing is saved". Relay the reply: the daemon picks it up at its next day pass
-(12:00 or 20:00) or on restart.
+`set_mode` only when the user explicitly asks to go live or back to shadow. This is the
+lineups mode: it governs lineup saves only. Overnight adds have their own mode (`adds_mode` in
+`status()`, below), which this does not change. Before calling, repeat what changes: "live: the
+agent will save lineups on Yahoo" or "shadow: the agent plans and logs lineups only, no lineup
+is saved". If the adds mode is `live`, add: "overnight adds stay live: the agent still adds and
+drops in the roto account until you set the adds mode to shadow or off". Relay the reply (it
+names a live or shadow adds mode too): the daemon picks it up at its next day pass (12:00 or
+20:00) or on restart.
 
 ## Overnight adds mode
 

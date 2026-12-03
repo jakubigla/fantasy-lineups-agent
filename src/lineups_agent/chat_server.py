@@ -26,6 +26,10 @@ from lineups_agent.state import StateStore
 
 HEARTBEAT_MAX_AGE_S = 300
 _PICKUP = "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart."
+ADDS_OWN_MODE = (
+    "This mode governs lineup saves only: overnight roto adds keep their own mode, {adds}"
+    ' (set_mode with target="adds" changes it).'
+)
 ADDS_LIVE_NOTE = (
     "In live the agent adds free agents in the roto account and drops only players on your"
     " droppable list, at most [adds] adds_per_league_day per league a day: keep it at 1 in"
@@ -248,9 +252,14 @@ def set_mode(mode: str, target: str = "lineups") -> dict:
         return {"error": f"mode must be 'live' or 'shadow', got {mode!r}"}
     try:
         _set_mode(mode)  # type: ignore[arg-type]
+        adds = load_config().adds.mode
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc)}
-    return {"target": "lineups", "mode": mode, "message": _PICKUP}
+    message = _PICKUP
+    if adds != "off":
+        # The lineups mode governs lineup saves only: say what the adds keep doing.
+        message += f" {ADDS_OWN_MODE.format(adds=adds)}"
+    return {"target": "lineups", "mode": mode, "message": message}
 
 
 def serve() -> None:
