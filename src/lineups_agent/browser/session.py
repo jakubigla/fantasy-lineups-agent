@@ -198,10 +198,12 @@ HOP_GUARD_PATTERNS = [{"urlPattern": "*", "requestStage": "Request"}]
 # How many recent requests the hop guard remembers by networkId. A restarted hop
 # comes right after its request, so the oldest can go.
 HOP_MEMORY = 4096
-# Chrome attaches the hop guard to each target under the page (a cross-process
-# frame, a worker) and holds it before it runs, so the guard pauses its requests
-# too. Not flattened: Playwright's CDP session drops a flattened child's messages,
-# so they come wrapped in Target.receivedMessageFromTarget instead.
+# Chrome attaches the hop guard to each target under the page and holds it before
+# it runs, so the guard pauses its requests too. The hold works for cross-process
+# frames only: a worker or a worklet runs whether or not it is released (no frame
+# can start a worker: the init script removes Worker). Not flattened: Playwright's
+# CDP session drops a flattened child's messages, so they come wrapped in
+# Target.receivedMessageFromTarget instead.
 CHILD_TARGETS = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False}
 # A dedicated worker's target has no Fetch domain: its requests pause in its frame's.
 WORKER_TARGET = "worker"
@@ -697,9 +699,9 @@ class BrowserSession:
         self._on_paused(cdp, main_frame, event, browser_wide=True)
 
     def _on_attached(self, parent: Any, main_frame: str, event: dict[str, Any]) -> None:
-        """A target Chrome attached under ``parent`` (a cross-process frame, a worker),
-        held before it runs: pause its requests too and attach its own children the
-        same way. It runs once Chrome answers (``_on_held``). Never raises."""
+        """A target Chrome attached under ``parent``: pause its requests too and attach
+        its own children the same way. A cross-process frame is held until Chrome
+        answers (``_on_held``); a worker or worklet runs regardless. Never raises."""
         try:
             child = _ChildTarget(parent, event["sessionId"], event["targetInfo"]["type"])
         except Exception:  # noqa: BLE001 - nothing to talk to
@@ -716,7 +718,8 @@ class BrowserSession:
         """Chrome answered a command that holds ``child``. It runs once both are
         answered: its requests pause here (a worker has no Fetch domain: its
         requests pause in its frame's session) and its own children are held the
-        same way. One refused leaves it held, never running, and is a block."""
+        same way. One refused is a block and leaves a cross-process frame held, never
+        running; a worker or worklet runs regardless of the release."""
         command = child.awaiting.pop(answer["id"])
         worker_fetch = command == "Fetch.enable" and child.kind == WORKER_TARGET
         if "error" in answer and not worker_fetch:

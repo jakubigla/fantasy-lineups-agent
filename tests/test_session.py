@@ -1217,8 +1217,8 @@ def test_no_dedicated_worker_runs_so_none_opens_a_websocket(home, proxy, started
     if started_by == "yimg-frame":
         url = YIMG_WORKER_URL
     elif started_by == "worker":
-        # With no Worker in the page this is the page's case; on main, where the
-        # page has one, it shows a worker's worker opening sockets too.
+        # A worker that would start a worker: with no Worker in any frame, neither
+        # starts, so no worker's worker opens a socket.
         url = f"{BASE}/nba/51006/9/outer.js"
         pages[url] = js(f"new Worker('{WORKER_URL}');")
     elif started_by == "blank-iframe":
@@ -1262,8 +1262,8 @@ OPEN_STREAMS = (
 @pytest.mark.browser
 @pytest.mark.parametrize("where", ["page", "yimg-frame"])
 def test_no_frame_opens_a_websocket_stream_or_web_transport(home, proxy, where):
-    # route_web_socket replaces only WebSocket: on main a WebSocketStream handshake
-    # reached the fantasy host and Chrome tried an off-Yahoo one. Real servers.
+    # route_web_socket replaces only WebSocket, so WebSocketStream and WebTransport
+    # must be gone from every frame: no handshake reaches any server. Real servers.
     if where == "page":
         page = TEAM_HTML.replace("</body>", f"<script>{OPEN_STREAMS}</script></body>")
         stub = Stub({TEAM_URL: html(page)}, real=True)
