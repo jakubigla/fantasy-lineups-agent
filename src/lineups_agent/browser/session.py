@@ -347,6 +347,14 @@ class MissingRoster(ValueError):
     """The page has no ``table#statTable0`` or no ``form#roster-edit-form``."""
 
 
+def roster_key(pair: AddDrop, verify_date: date, outcome: str) -> str:
+    """The ``roster:`` alert key of one add/drop save's outcome: one per save and outcome,
+    so the alert throttle (one per key in six hours) holds back only the same alert
+    repeated, never another save's."""
+    drop = pair.drop_id or "none"
+    return f"roster:{pair.league}:{verify_date}:{pair.add_id}:{drop}:{outcome}"
+
+
 class AddDropUnconfirmed(Exception):
     """An add/drop POST left, and then something failed before the team page re-read
     could say whether Yahoo kept it: the owner has to look. ``pages`` are the pages read
@@ -1376,10 +1384,7 @@ class BrowserSession:
             return AddDropResult(saved, posts, why, tuple(pages))
 
         def key(outcome: str) -> str:
-            """One alert key per save and outcome: the alert throttle (one per key in six
-            hours) holds back only the same alert repeated, never another save's."""
-            drop = pair.drop_id or "none"
-            return f"roster:{league}:{verify_date}:{pair.add_id}:{drop}:{outcome}"
+            return roster_key(pair, verify_date, outcome)
 
         def tell(key: str, title: str, body: str) -> None:
             """A failing alert sink must not hide the outcome from the caller."""

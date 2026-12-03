@@ -2045,6 +2045,21 @@ def test_every_grant_of_a_save_ends_with_it(kwargs):
     assert methods == [FAIL]
 
 
+def test_the_roster_key_names_the_save_and_its_outcome():
+    base = session_mod.roster_key(PAIR, DEC_3, "saved")
+    assert base == f"roster:2902:{DEC_3}:{ADD}:{DROP}:saved"
+    others = [
+        session_mod.roster_key(AddDrop("2903", ADD, DROP), DEC_3, "saved"),  # league
+        session_mod.roster_key(PAIR, date(2026, 12, 4), "saved"),  # day
+        session_mod.roster_key(AddDrop("2902", "6703", DROP), DEC_3, "saved"),  # add
+        session_mod.roster_key(AddDrop("2902", ADD, "5013"), DEC_3, "saved"),  # drop
+        session_mod.roster_key(AddDrop("2902", ADD, None), DEC_3, "saved"),  # no drop
+        session_mod.roster_key(PAIR, DEC_3, "not-saved"),  # outcome
+    ]
+    assert len({base, *others}) == 7
+    assert others[4].endswith(":none:saved")
+
+
 def test_each_save_alerts_on_its_own_key_so_no_outcome_is_held_back(tmp_path):
     """Verifier V10 (PR #36 pass 3): the alert throttle (one per key in six hours) must
     never hold back another save's outcome. Through the real Alerts: two outcomes of
