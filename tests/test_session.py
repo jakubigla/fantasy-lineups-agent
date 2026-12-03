@@ -18,6 +18,7 @@ import socket
 import ssl
 import subprocess
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -266,6 +267,16 @@ class _ArmedLoad:
         self.armed.append(self.session._armed_add_page)  # pacing: nothing armed yet
         navigate()
         return self.status, f"page {url}"
+
+
+def test_fetch_add_page_grants_the_browser_wide_session_the_add_url_for_that_load_only():
+    session = BrowserSession("roto", OWN, FAST)
+    seen = []
+    session._load = lambda url, navigate: (navigate(), seen.append(session._loading_add_page))
+    session._page = SimpleNamespace(goto=lambda url, wait_until: None)
+    with pytest.raises(TypeError):  # the stub's result is not a (status, page) pair
+        session.fetch_add_page("51006", "6632")
+    assert seen == [ADD_PAGE_URL] and session._loading_add_page is None
 
 
 def test_fetch_add_page_arms_exactly_the_add_url_for_one_load():
@@ -1090,6 +1101,83 @@ def test_a_post_from_a_worker_of_a_cross_process_frame_never_leaves(home, proxy)
     assert blocks == [("POST", DROP_URL, "POST is not a navigation")]
 
 
+def page_removing_a_yimg_frame(frame_script: str, when: str) -> Stub:
+    """A team page that adds an s.yimg.com frame running ``frame_script`` and removes
+    it ``when`` it loads or posts a message, then stays; real servers."""
+    remove = "f.onload = () => f.remove();"
+    if when == "message":
+        remove = "addEventListener('message', () => f.remove());"
+    script = (
+        f"const f = document.createElement('iframe'); f.src = '{YIMG_FRAME}';"
+        f" {remove} document.body.appendChild(f);"
+    )
+    frame = f"<html><body>frame<script>{frame_script}</script></body></html>"
+    pages = {
+        TEAM_URL: html(TEAM_HTML.replace("</body>", f"<script>{script}</script></body>")),
+        YIMG_FRAME: html(frame),
+        ("POST", DROP_URL): html("dropped"),
+    }
+    return Stub(pages, real=True)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("send", [KEEPALIVE_POST, BEACON], ids=["keepalive-fetch", "beacon"])
+@pytest.mark.parametrize(
+    ("frame_script", "when"),
+    [
+        ("addEventListener('pagehide', () => {{ {send} }});", "load"),
+        ("{send} parent.postMessage('go', '*');", "message"),
+    ],
+    ids=["on-pagehide", "then-asks-to-go"],
+)
+def test_a_post_from_a_cross_process_frame_the_page_removes_never_leaves(
+    home, proxy, send, frame_script, when
+):
+    # The page stays; its frame's target goes, and with it that session's answer.
+    # The browser-wide session judges the POST itself.
+    stub = page_removing_a_yimg_frame(frame_script.format(send=send), when)
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: blocks)
+        session._wait(1500)  # whatever else would follow
+    assert stub.posts == []
+    assert blocks and {block[:2] for block in blocks} == {("POST", DROP_URL)}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    "send",
+    [KEEPALIVE_POST, f"new Image().src = '{DROP_URL}?pid=1';"],
+    ids=["post", "action-read"],
+)
+def test_a_cross_process_frame_sent_to_a_fantasy_page_is_still_guarded(home, proxy, send):
+    # The frame moves back into the page's process under no target session's
+    # Fetch: only the browser-wide session pauses its requests.
+    point = f"setTimeout(() => document.querySelector('iframe').src = '{INNER_URL}', 300);"
+    stub = page_with_yimg_frame(
+        "",
+        {
+            TEAM_URL: html(
+                TEAM_HTML.replace(
+                    "</body>",
+                    f"<iframe src='{YIMG_FRAME}'></iframe><script>{point}</script></body>",
+                )
+            ),
+            INNER_URL: html(f"<html><body><script>{send}</script></body></html>"),
+            f"{DROP_URL}?pid=1": html("dropped"),
+        },
+    )
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: f"TLS GET {INNER_URL}" in LocalProxy.seen and blocks)
+        session._wait(1500)
+    assert f"TLS GET {INNER_URL}" in LocalProxy.seen  # the fantasy page itself is a read
+    assert stub.posts == [] and f"GET {DROP_URL}?pid=1" not in stub.seen
+    assert blocks and {block[1].split("?")[0] for block in blocks} == {DROP_URL}
+
+
 @pytest.mark.browser
 def test_a_cross_process_frame_still_runs_and_its_reads_go_out(home, proxy):
     # Held until its requests pause in the hop guard, then let run: never left held.
@@ -1585,8 +1673,13 @@ def test_a_session_starts_only_once_chrome_says_preloading_is_off(home, monkeypa
     # Speculation-rules prefetch and prerender pass every guard: a setting Chrome
     # ignored (renamed, say) is no session, never preloading nothing judges.
     chrome = fake_chrome(monkeypatch, _FakeCdp(preload=state))
-    with pytest.raises(PreloadingOn):
+    with pytest.raises(PreloadingOn) as raised:
         BrowserSession("h2h", OWN, FAST).__enter__()
+    # The crash alert carries this: what is wrong, what it costs, what to do.
+    message = str(raised.value)
+    for words in ("'Preload pages'", "net.network_prediction_options", "h2h profile"):
+        assert words in message
+    assert "lineups are not being set" in message and "Report this" in message
     assert not any(step.startswith("goto") for step in chrome.cdp.log)
     assert chrome.cdp.log[-1] == "close"
     with ProfileLock(paths.profile_dir("h2h")):
@@ -2186,18 +2279,91 @@ def test_a_child_target_gone_before_it_runs_never_raises():
 # -- browser-wide: requests that outlive their target ---------------------------
 
 
-def browser_pause(event: dict) -> tuple[list, list, list]:
+def browser_pause(event: dict, session=None) -> tuple[list, list, list]:
     """Hand ``event`` to the browser-wide session: (CDP commands, sent, blocked)."""
-    session, sent, blocked = guarded_session()
+    fresh, sent, blocked = guarded_session()
+    session = session or fresh
+    session._on_request = lambda *r: sent.append(r)
+    session._on_block = lambda *b: blocked.append(b)
     cdp = _FakeCdp()
     session._on_browser_paused(cdp, "MAIN", event)
     return cdp.methods, sent, blocked
 
 
-def test_a_live_targets_request_goes_on_browser_wide_for_its_own_session_to_judge():
-    # It has a networkId: the page's or a child target's session pauses it too.
-    event = first_request(DROP_URL, "POST", body="pid=1", kind="XHR", frame="F")
+@pytest.mark.parametrize(
+    ("event", "blocks"),
+    [
+        (
+            first_request(DROP_URL, "POST", body="pid=1", kind="XHR", frame="F"),
+            [("POST", DROP_URL, "POST is not a navigation", True)],
+        ),
+        (
+            first_request(f"{DROP_URL}?pid=1", kind="Image", frame="F"),
+            [("GET", f"{DROP_URL}?pid=1", "action pattern '/dropplayer'", True)],
+        ),
+        (
+            paused(SAVE_URL, "POST", network_id="n1"),
+            [("POST", SAVE_URL, "redirect would send the POST again", True)],
+        ),
+    ],
+    ids=["frame-post", "frame-action-read", "redirected-post"],
+)
+def test_a_live_targets_request_is_judged_browser_wide_too(event, blocks):
+    # A target can go before its own answer counts, and a frame can leave its
+    # target: the browser-wide session judges every pause with the full guard.
+    assert browser_pause(event) == ([FAIL], [], blocks)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM),
+        first_request(TEAM_URL),
+        first_request(YIMG_URL, kind="Script", frame="F"),
+        first_request(TEAM_URL, "OPTIONS", kind="XHR", headers=PREFLIGHT),
+    ],
+    ids=["lineup-save", "page-read", "yimg-read", "preflight"],
+)
+def test_what_the_guard_allows_goes_on_browser_wide_and_is_not_logged_there(event):
+    # The route hook (or the hop guard, for a hop) logs it; never twice.
     assert browser_pause(event) == ([CONTINUE], [], [])
+
+
+def test_the_lineup_save_is_judged_browser_wide_against_the_il_slots_just_read():
+    session, _, _ = guarded_session()
+    session._il_players = {"6057": "IL"}
+    body = urlencode([*HIDDEN_FIELDS, ("6057", "Util"), ("5294", "C")])
+    methods, _, blocked = browser_pause(
+        first_request(SAVE_URL, "POST", body=body, headers=FORM), session
+    )
+    assert methods == [FAIL] and [b[:2] for b in blocked] == [("POST", SAVE_URL)]
+
+
+def test_the_browser_wide_session_keeps_no_hop_memory():
+    # Its pause of a request must not make the page's own pause of it read as a hop.
+    session, _, _ = guarded_session()
+    assert browser_pause(first_request(TEAM_URL, network_id="n7"), session)[0] == [CONTINUE]
+    assert session._paused_ids == OrderedDict()
+    # So a lineup POST paused browser-wide first is still the page's first request.
+    post = first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM, network_id="n8")
+    assert browser_pause(post, session)[0] == [CONTINUE]
+    assert pause(post, session=session)[0] == [CONTINUE]
+
+
+def test_the_browser_wide_session_grants_the_add_page_only_while_it_loads_and_never_disarms():
+    session = BrowserSession("roto", OWN, FAST)
+    # Armed for the route hook alone: not the browser-wide grant.
+    session._armed_add_page = ADD_PAGE_URL
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [FAIL]
+    # While the load runs, granted as the top-frame document, whether or not the
+    # route hook has already let it out; never cleared here.
+    session._armed_add_page = None
+    session._loading_add_page = ADD_PAGE_URL
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [CONTINUE]
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [CONTINUE]
+    assert session._loading_add_page == ADD_PAGE_URL and session._armed_add_page is None
+    for event in (first_request(ADD_PAGE_URL, frame="IFRAME"), paused(ADD_PAGE_URL)):
+        assert browser_pause(event, session)[0] == [FAIL]
 
 
 @pytest.mark.parametrize(
