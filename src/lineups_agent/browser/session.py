@@ -74,10 +74,14 @@ Its limits:
   frame, a fresh blank frame and a popup; the two stream APIs from the page and an
   s.yimg.com frame; and the worklet entry points and WebRTC from the page, an
   s.yimg.com frame and a fresh blank frame.
-- Preconnect and dns-prefetch rest on the same profile setting as preloading,
-  which the session checks at startup. The tests show neither a markup, script or
-  ``Link`` header preconnect, nor a dns-prefetch, reaching anything; Chrome could
-  tie them to another setting in a later version.
+- Preconnect and dns-prefetch from the page (markup, script or its ``Link``
+  header) rest on the same profile setting as preloading, which the session checks
+  at startup. The tests show none of them reaching anything; Chrome could tie them
+  to another setting in a later version.
+- A 103 Early Hints response is not judged: Chrome opens its preconnects with
+  preloading off and fetches its preloads from the browser process, unseen by the
+  route hook and the hop guard (#49). Only Yahoo's server can send one, for a
+  top-frame navigation over HTTP/2; no page script can.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -170,7 +174,8 @@ IGNORE_CERTIFICATE_ERRORS_ARG = "--ignore-certificate-errors"
 # Chrome's "open the New Tab page" startup setting: never restore previous tabs.
 RESTORE_NEW_TAB_PAGE = 5
 # Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender,
-# and no <link rel=preconnect> (markup, script or Link header) or dns-prefetch. Those
+# and no <link rel=preconnect> (markup, script or the page's Link header) or
+# dns-prefetch; a 103 Early Hints preconnect still goes out (module docstring). Those
 # go from the browser process or a target of their own, unseen by the route hook and
 # by the hop guard.
 NO_PRELOADING = 2
