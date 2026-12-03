@@ -1520,6 +1520,16 @@ def test_a_first_request_gets_the_route_hooks_grants_but_leaves_disarming_to_it(
     assert pause(first_request(ADD_PAGE_URL), session=other)[0] == [FAIL]
 
 
+def test_a_first_request_gets_the_add_page_grant_only_for_the_top_frame():
+    # The grant needs the page itself: the same URL loading in an iframe is denied.
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    methods, sent, blocked = pause(first_request(ADD_PAGE_URL, frame="IFRAME"), session=session)
+    assert methods == [FAIL] and sent == []
+    assert [b[0:2] for b in blocked] == [("GET", ADD_PAGE_URL)]
+    assert session._armed_add_page == ADD_PAGE_URL
+
+
 def test_a_first_request_to_a_login_page_reads_as_needs_login():
     session = BrowserSession("h2h", OWN, FAST)
     url = "https://login.yahoo.com/?done=x"

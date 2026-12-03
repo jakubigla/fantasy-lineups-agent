@@ -28,21 +28,33 @@ keepalive fetch or a beacon sent as its page goes away), or one from a frame
 already gone. So a second guard holds them: a CDP ``Fetch`` session on the page
 pauses every request and judges it, as Chrome built it, before Chrome sends it
 (``_on_paused``). A first request must pass the same guard as the route hook,
-which then judges it again and logs it. A hop is a pause with
-``redirectedRequestId``, or one whose ``networkId`` paused before: a CORS-mode
+which judges it again and logs it whenever Playwright routes it. A hop is a pause
+with ``redirectedRequestId``, or one whose ``networkId`` paused before: a CORS-mode
 request (fetch, XHR, fonts, module scripts) that a redirect takes to another
 origin is restarted without ``redirectedRequestId``. A hop that would send a body
 again (a 307 / 308 after the lineup POST), or any request with no ``networkId``
 but a read, is always denied; a read must pass the guard. A dedicated worker's
-requests pause here too. Its limits: it holds the page's own target, so the
-subresource hops inside a cross-process iframe (an s.yimg.com frame) and a popup's
-hops before it is closed are not paused (that iframe's own navigation hops are;
-the first request of each goes through the route hook); and a restart is
-recognised only by a ``networkId`` among the last HOP_MEMORY paused, which a
-restart, coming right after its own request, always is in practice. Every
-navigation's chain is still walked once it finishes, as a second line of defence.
-A page ``request`` listener sees every hop too (it can only observe), so a
-redirect to a login page raises NeedsLogin even when that hop itself fails.
+requests pause here too. Every navigation's chain is still walked once it
+finishes, as a second line of defence. A page ``request`` listener sees every hop
+too (it can only observe), so a redirect to a login page raises NeedsLogin even
+when that hop itself fails.
+
+Its limits:
+
+- It holds the page's own target only. A cross-process iframe (an s.yimg.com
+  frame) pauses only its own navigation and that navigation's hops here. Its
+  subresource hops, its keepalive fetches and beacons, and its requests from after
+  it is gone are judged by neither guard; nor are a popup's hops before it is
+  closed.
+- Speculative preloading (speculation-rules prefetch and prerender) is sent by the
+  browser or from a target of its own, and is judged by neither guard. This and
+  the cross-process frame's requests are issue #39.
+- An allowed read from a frame already gone is sent but never logged: the route
+  hook never sees it, and the hop guard leaves logging first requests to it.
+  Every block is still logged.
+- A restart is recognised only by a ``networkId`` among the last HOP_MEMORY
+  paused, which a restart, coming right after its own request, always is in
+  practice.
 """
 
 from __future__ import annotations
