@@ -133,7 +133,7 @@ def _box_line(p: NbaPlayerLine) -> str:
     )
 
 
-def _event(e: Event) -> dict:
+def _event(e: Event, added: Sequence[str]) -> dict:
     out: dict = {
         "key": e.key,
         "kind": e.kind,
@@ -143,6 +143,8 @@ def _event(e: Event) -> dict:
     }
     if e.gains is not None:  # starter_out: who gained when he was out before
         out["gains"] = {"basis": e.gains.basis, "note": e.gains.note, "lines": e.gains.lines()}
+    if added:  # an add this league already made for this event tonight
+        out["added_tonight"] = list(added)
     return out
 
 
@@ -197,6 +199,8 @@ def build_add_packet(
     posts: Sequence[LinkedPost],
     now: datetime,
     standings: Mapping[str, object] | None = None,
+    *,
+    added_tonight: Mapping[str, Sequence[str]] | None = None,
 ) -> dict:
     """The add decision's packet for one roto league. It names no league, neither its id
     nor its name: the call has web access, and the caller knows which league it is.
@@ -204,12 +208,15 @@ def build_add_packet(
     ``droppable``: the players Claude may drop, weakest first (``engine.adds.droppable_rows``,
     unlocked and not in IL). ``posts``: linked to the candidates, newest first; the first
     ``MAX_POSTS`` are passed on, each cut to ``MAX_POST_CHARS``, under ``POSTS_NOTE``.
-    ``standings``: the league's category standings, when known.
+    ``standings``: the league's category standings, when known. ``added_tonight``: event key
+    -> the players this league already added tonight for that event (players' names only,
+    never the league's), shown on the event as ``added_tonight``.
     """
     events = {e.key: e for c in candidates for e in c.events}
+    added = added_tonight or {}
     packet: dict = {
         "generated_at": now.isoformat(),
-        "events": [_event(e) for e in events.values()],
+        "events": [_event(e, added.get(e.key, ())) for e in events.values()],
         "candidates": [_add_candidate(c) for c in candidates],
         "droppable": [_droppable(r) for r in droppable],
         "open_spot": open_spot,

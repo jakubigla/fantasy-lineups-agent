@@ -242,7 +242,9 @@ every 15 minutes from an hour before the night's first tip to an hour after its 
 reads NBA.com's scoreboard and box scores and the posts of the sources above; only when a player
 is out, back, newly starting or breaking out does it read each roto league's team page and
 free-agent list, and ask Claude for at most one add (and one drop from that league's droppable
-list). In shadow, nothing is added or dropped: the night summary lists each "would add X for Y"
+list). Claude sees each add the league already got tonight next to the event it was made for,
+so a second backup for the same absence is a choice it makes knowingly; the caps stay as they
+are. In shadow, nothing is added or dropped: the night summary lists each "would add X for Y"
 with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
 shows the last watch pass. With `off`, none of these sources is read.
 
@@ -259,8 +261,8 @@ Each pass is recorded under `<data>/nights/<fantasy date>/` for 30 days (Yahoo p
 as fixtures are). Its `requests.json` lists every request of the pass as
 `[method, url, "sent" | "blocked: <reason>"]`, Yahoo's as the guarded browser handed them on or
 blocked them; in live the add/drop POST shows as `sent`, and `result.json` holds what each save
-did (`outcome`, `sent`, `saved`). `uv run lineups adds-replay 2026-12-02` decides
-that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
+did (`outcome`, `sent`, `saved`) and the events each add acted on (`event_keys`).
+`uv run lineups adds-replay 2026-12-02` decides that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
 `claude_daily_cap`).
 
 </details>

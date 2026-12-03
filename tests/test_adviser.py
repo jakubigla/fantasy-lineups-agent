@@ -751,6 +751,10 @@ def test_add_instructions_treat_posts_and_the_web_as_untrusted():
         assert phrase in text, phrase
 
 
+def test_add_instructions_explain_an_add_already_made_for_an_event_tonight():
+    assert "added_tonight names the players this league already added" in ADD_INSTRUCTIONS
+
+
 def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
     exe = fake_claude(_add_answer(add_id=None, drop_id=None, confidence="low"))
     out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)

@@ -161,7 +161,11 @@ def test_the_backup_of_a_starter_hurt_mid_game_is_added_for_the_weakest_droppabl
 
     decision = decide(fake, sources=[news])
 
-    assert decision == AddDecision("L1", WARE, roster().rows[1], answer(), answer().reason)
+    # It acted on both of tonight's events that name Ware: Turner out, and his breakout.
+    acted = ("starter_out:1626167:0022600300", "breakout:1642276:0022600300")
+    assert decision == AddDecision(
+        "L1", WARE, roster().rows[1], answer(), answer().reason, events=acted
+    )
     assert news.asked == [SINCE]
     (packet,) = fake.packets
     assert [c["id"] for c in packet["candidates"]] == ["w1"]  # Nance is on waivers
@@ -330,6 +334,27 @@ def test_the_add_packet_leaves_out_what_is_unknown():
     assert packet["candidates"][0]["tonight"] is None
     assert "gains" not in packet["events"][0]
     assert packet["droppable"][0]["game"] == {"tip": at("20:00").isoformat(), "opponent": "SAC"}
+
+
+def test_an_add_made_tonight_is_named_next_to_the_event_it_acted_on():
+    found = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    turner, ware = (e.key for e in found[0].events)
+    added = {turner: ["Pete Nance", "AJ Green"], "starter_out:1:other-game": ["Someone"]}
+    packet = build_add_packet(found, (), True, (), NOW, added_tonight=added)
+    by_key = {e["key"]: e for e in packet["events"]}
+    assert by_key[turner]["added_tonight"] == ["Pete Nance", "AJ Green"]
+    assert "added_tonight" not in by_key[ware]  # nothing added for his breakout yet
+    assert len(packet["events"]) == 2  # an event no candidate gains from stays out
+    assert "added_tonight" not in json.dumps(build_add_packet(found, (), True, (), NOW))
+
+
+def test_decide_add_hands_claude_the_adds_made_tonight_for_each_event():
+    fake = FakeAdviser(answer())
+    turner = EVENTS[0].key
+    decide(fake, added_tonight={turner: ["Pete Nance"]})
+    (packet,) = fake.packets
+    (event,) = [e for e in packet["events"] if e["key"] == turner]
+    assert event["added_tonight"] == ["Pete Nance"]
 
 
 def test_a_line_from_a_game_he_did_not_play_is_left_out():
