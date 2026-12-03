@@ -131,6 +131,9 @@ DIGITS = re.compile(r"[0-9]+", re.ASCII)
 GET_REDIRECTS = frozenset({301, 302, 303})
 # and these send the same POST, body and all, to Location.
 RESEND_REDIRECTS = frozenset({307, 308})
+# A Location urljoin may read otherwise than Chrome: Chrome takes a backslash for "/"
+# and drops tabs and newlines, so "/\evil.example" is another host to Chrome only.
+AMBIGUOUS_LOCATION = re.compile(r"[^\x21-\x7e]|\\", re.ASCII)
 
 
 class BrowserBusy(Exception):
@@ -532,6 +535,8 @@ class BrowserSession:
             reason = f"{response.status} redirect would send the {sent.method} again"
         else:
             hop = RequestInfo("GET", url, "document", True)
+            if AMBIGUOUS_LOCATION.search(location):
+                return hop, f"redirect after {sent.method}: ambiguous Location {location!r}", True
             # No account: a redirect never lands on the add/drop page.
             verdict = decide(hop, self._rules, self._own_teams)
             if verdict.allowed:

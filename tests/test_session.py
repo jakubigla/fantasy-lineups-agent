@@ -1134,6 +1134,28 @@ def test_a_redirect_after_a_post_the_guard_would_not_send_is_stopped_in_the_rout
     assert blocked == [(*hop, reason, alarming)]
 
 
+@pytest.mark.parametrize(
+    "location",
+    [
+        "/\\evil.example.com/x",
+        "\\\\evil.example.com/x",
+        "\thttps://evil.example.com/",
+        "/nba /x",
+        "/nbá",
+    ],
+)
+def test_a_redirect_after_a_post_chrome_may_read_otherwise_than_the_guard_is_stopped(location):
+    route = _FakeRoute(response=_FakeResponse(302, {"location": location}))
+    calls, _, blocked = sending(route)
+    assert calls == [FETCHED, "abort:blockedbyclient"]
+    [(method, _, reason, alarming)] = blocked
+    assert (method, reason, alarming) == (
+        "GET",
+        f"redirect after POST: ambiguous Location {location!r}",
+        True,
+    )
+
+
 def test_a_redirect_after_a_post_to_a_login_page_reads_as_needs_login_not_an_alarm():
     session = BrowserSession("h2h", OWN, FAST)
     route = _FakeRoute(response=_FakeResponse(302, {"location": "https://login.yahoo.com/?x"}))
