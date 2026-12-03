@@ -234,9 +234,8 @@ def load_config(path: Path | None = None) -> Config:
 _MODE_LINE = re.compile(r"^mode\s*=.*$", re.MULTILINE)
 _TABLE = re.compile(r"^\s*\[", re.MULTILINE)
 _ADDS_TABLE = re.compile(r"^\s*\[\s*adds\s*\]\s*(?:#.*)?$", re.MULTILINE)
-# What ``lineups adds-mode`` and the plugin may set. "live" arrives with #20's write path.
-SETTABLE_ADDS_MODES = ("off", "shadow")
-LIVE_REFUSED = "adds mode live is refused: live arrives with #20"
+# What ``lineups adds-mode`` and the plugin may set: every adds mode, on the owner's word.
+SETTABLE_ADDS_MODES = get_args(AddsMode)
 
 
 def set_mode(mode: Mode, path: Path | None = None) -> None:
@@ -263,10 +262,8 @@ def set_adds_mode(mode: str, path: Path | None = None) -> None:
 
     Only ``SETTABLE_ADDS_MODES``. The new text must load with that mode, or nothing is
     written."""
-    if mode == "live":
-        raise ValueError(LIVE_REFUSED)
     if mode not in SETTABLE_ADDS_MODES:
-        raise ValueError(f"adds mode must be 'off' or 'shadow', got {mode!r}")
+        raise ValueError(f"adds mode must be 'off', 'shadow' or 'live', got {mode!r}")
     path = path or paths.config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     text = path.read_text() if path.exists() else ""

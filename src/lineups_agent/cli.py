@@ -79,7 +79,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="show mode, heartbeat, logins and alerts")
     mode = sub.add_parser("mode", help="switch between shadow and live")
     mode.add_argument("mode", choices=("shadow", "live"))
-    adds_mode = sub.add_parser("adds-mode", help="switch overnight roto adds off or to shadow")
+    adds_mode = sub.add_parser(
+        "adds-mode", help="switch overnight roto adds off, to shadow or live"
+    )
     adds_mode.add_argument("mode", choices=("off", "shadow", "live"))
     replay = sub.add_parser("adds-replay", help="re-run the add decisions of a recorded night")
     replay.add_argument("date", help="the fantasy date (YYYY-MM-DD) of the night")

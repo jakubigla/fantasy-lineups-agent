@@ -189,8 +189,15 @@ def test_set_mode_with_the_adds_target_sets_only_the_adds_mode():
     assert cs.status()["adds_mode"] == "off"
 
 
-def test_adds_live_is_refused_and_bad_targets_and_modes_are_errors():
-    assert "live arrives with #20" in cs.set_mode("live", target="adds")["error"]
+def test_adds_live_is_set_on_the_owners_word_with_the_first_week_note():
+    r = cs.set_mode("live", target="adds")
+    assert (r["target"], r["mode"]) == ("adds", "live")
+    assert r["message"] == f"{cs._PICKUP} {cs.ADDS_LIVE_NOTE}"
+    assert cs.status()["adds_mode"] == "live"
+    assert cs.set_mode("off", target="adds")["mode"] == "off"
+
+
+def test_bad_adds_modes_and_targets_are_errors():
     assert "'on'" in cs.set_mode("on", target="adds")["error"]
     assert "target must be" in cs.set_mode("shadow", target="h2h")["error"]
     assert cs.status()["adds_mode"] == "off"

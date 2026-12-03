@@ -1,4 +1,5 @@
-"""Watch passes for overnight roto adds (ADR 0002): read the night, decide, record. No write.
+"""Watch passes for overnight roto adds (ADR 0002): read the night, decide, record, and in
+``live`` save.
 
 A pass runs for the roto account while ``[adds] mode`` is not ``off``: NBA.com's scoreboard and
 box scores, events (who gains when a player is out is learned from the season's box scores in
@@ -9,8 +10,13 @@ free-agent list, candidates, ``decide_add`` (Claude, with the posts of every pos
 ``shadow`` records each decision and writes nothing: the Yahoo session a pass gets is wrapped
 so it can only read a page (``fetch``), and the add page is never loaded. A shadow "would
 add" counts against the caps for the rest of the fantasy day, as a real add would: the player
-leaves the free agents and the drop leaves the droppable list. ``live`` is refused until #20
-gives the watcher its ``writer``: the one place a validated decision is handed on.
+leaves the free agents and the drop leaves the droppable list. ``live`` hands each validated
+decision to the watcher's ``writer`` (``adds_writer.LiveWriter``, the one place one is handed
+on), on the session the daemon opened in adds mode ``live``, unless a lineup check fell due
+first; without a writer ``live`` is refused. A save that reached Yahoo counts against the
+caps (the ``adds:<league>`` counter, as ``lineups adds-once`` keeps it, and the pass's own
+record); one that never left does not. A kept save's league is named in the result
+(``added``), so the daemon runs its lineup pass and the new player starts if he plays.
 
 Each pass saves its inputs under ``<data>/nights/<fantasy date>/<HHMMSS>/`` (Yahoo pages
 sanitized, as fixtures are; kept ``NIGHTS_KEPT_DAYS``) with what it decided and its request
@@ -34,6 +40,8 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from lineups_agent import fixture_sanitize, paths
+from lineups_agent.adds_once import adds_counter
+from lineups_agent.adds_writer import Written
 from lineups_agent.adviser.adds import AddDecision, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.browser.session import (
@@ -89,6 +97,7 @@ POSTS_WINDOW = timedelta(hours=12)  # posts older than this are no longer passed
 BACKFILL_MAX_GAMES = 100  # per day pass, at one game a second
 LAST_PASS = "adds:last_pass"  # state DB key: the last watch pass, for status
 YIELDED = "yielded to a lineup check"  # why a league went undecided: a check was due
+NOT_SENT_YIELDED = "not sent: yielded to a lineup check"  # a live save a check came before
 YIELDED_RESULT = "yielded"  # a pass's result when it stopped for a lineup check
 DECISION = "adds_decision"  # event kind: one league's decision in one pass
 PASS = "adds_pass"  # event kind: one watch pass
@@ -110,10 +119,12 @@ YahooOpener = Callable[[], AbstractContextManager[tuple[Any, Sequence[LeagueInfo
 
 
 class Writer(Protocol):
-    """#20's add/drop save: gets the open session and one validated decision; says what it
-    did, in one line for the summary."""
+    """The live add/drop save (``adds_writer.LiveWriter``): gets the open session, one
+    validated decision, the pass's time and fantasy date; says what it did. Never raises."""
 
-    def __call__(self, session: Any, league: LeagueInfo, decision: AddDecision) -> str: ...
+    def __call__(
+        self, session: Any, league: LeagueInfo, decision: AddDecision, at: datetime, fdate: date
+    ) -> Written: ...
 
 
 class _Adviser(Protocol):
@@ -160,6 +171,8 @@ class LeagueDecision:
     decision: AddDecision
     evidence: tuple[str, ...] = ()  # the events behind the add
     outcome: str = ""  # what was done with it: "shadow", or the writer's line
+    sent: bool = False  # live: a POST may have reached Yahoo (it counts against the caps)
+    saved: bool = False  # live: Yahoo kept it (the team page re-read shows it)
 
 
 @dataclass(frozen=True)
@@ -175,6 +188,8 @@ class WatchResult:
     # A backfill stopped for a lineup check, with games of its day pass's cap left: the
     # daemon asks the next pass to go on with it.
     backfill_left: bool = False
+    # Leagues where a live save was kept: the daemon runs their lineup pass next.
+    added: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -409,6 +424,8 @@ def _decision_json(d: LeagueDecision) -> dict:
         "horizon_days": x.answer.horizon_days if x.answer else None,
         "evidence": list(d.evidence),
         "outcome": d.outcome,
+        "sent": d.sent,
+        "saved": d.saved,
     }
 
 
@@ -529,11 +546,15 @@ def replay(
 
 
 def decision_line(at: str, d: Mapping[str, Any]) -> str:
-    """One recorded decision as the summary shows it."""
+    """One recorded decision as the summary shows it: what was (or would be) added and
+    dropped, why, and in live what the save did."""
     where = d.get("league_name") or d["league"]
     if d.get("add"):
         drop = f" for {d['drop']['name']}" if d.get("drop") else " into an open spot"
-        verb = "would add" if d.get("outcome", "shadow") == "shadow" else "added"
+        if d.get("outcome", "shadow") == "shadow":
+            verb = "would add"
+        else:
+            verb = "added" if d.get("saved") else "did not add"
         parts = [d["reason"]]
         if d.get("evidence"):
             parts.append("evidence: " + "; ".join(d["evidence"]))
@@ -720,7 +741,7 @@ class AddsWatcher:
         fdate = fantasy_date(now, cfg.fantasy_day_tz)
         writer = self._writer if mode == "live" else None  # shadow never writes
         if mode != "shadow" and writer is None:
-            reason = f"adds mode {mode!r} refused: live arrives with #20"
+            reason = f"adds mode {mode!r} refused: this watcher has no writer"
             self._log(
                 PASS, {"fdate": fdate.isoformat(), "result": "refused", "reason": reason}, now
             )
@@ -762,6 +783,7 @@ class AddsWatcher:
             unread=tuple(outcome.unread),
             requests=tuple(requests),
             backfill_left=backfill_left,
+            added=tuple(d.league.league_id for d in outcome.decisions if d.saved),
         )
         self._finish(cfg, outcome.inputs, result, outcome.answers)
         return result
@@ -787,12 +809,12 @@ class AddsWatcher:
             with yahoo() as (session, leagues, sent):
                 reader = _Reading(session)
                 reads: list[LeagueRead] = []
-                taken = self._taken(base.at, base.fdate)
                 ours = [
                     lg
                     for lg in leagues
                     if lg.scoring == "roto" and lg.league_id not in cfg.skip_leagues
                 ]
+                taken = self._taken(base.at, base.fdate, [lg.league_id for lg in ours])
                 for i, lg in enumerate(ours):
                     if must_yield():
                         out.unread += [(x.league_id, YIELDED) for x in ours[i:]]
@@ -805,7 +827,7 @@ class AddsWatcher:
                     base,
                     droppable=self._droppable_now(base.fdate),
                     leagues=tuple(reads),
-                    adds_tonight=sum(len(t[0]) for t in taken.values()),
+                    adds_tonight=sum(t.count for t in taken.values()),
                 )
                 adviser = _Remembering(self._make_adviser(cfg), self._store, base.fdate)
                 self._adviser = adviser._adviser
@@ -822,7 +844,11 @@ class AddsWatcher:
                 if any(why == YIELDED for _, why in out.unread):
                     out.result = YIELDED_RESULT
                 out.answers = adviser.answers
-                out.decisions = tuple(_hand_off(writer, session, d) for d in decided)
+                out.decisions = tuple(
+                    _hand_off(writer, session, d, base.at, base.fdate, must_yield) for d in decided
+                )
+                if any(d.outcome == NOT_SENT_YIELDED for d in out.decisions):
+                    out.result = YIELDED_RESULT
         except BrowserBusy:
             out.result = "browser_busy"
         except NeedsLogin as e:
@@ -846,7 +872,7 @@ class AddsWatcher:
         reader: _Reading,
         lg: LeagueInfo,
         base: PassInputs,
-        taken: tuple[list[str], list[str]] | None,
+        taken: "_Taken | None",
     ) -> LeagueRead:
         lid = lg.league_id
         team = _as_fixture(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
@@ -855,8 +881,8 @@ class AddsWatcher:
         assert tz is not None
         page = parse_team_page(team, lid, lg.team_id, base.fdate, tz)
         self.upkeep(lg, page, base.at)
-        added, dropped = taken or ([], [])
-        return LeagueRead(lg, team, players, len(added), tuple(added), tuple(dropped))
+        t = taken or _Taken()
+        return LeagueRead(lg, team, players, t.count, tuple(t.added), tuple(t.dropped))
 
     def upkeep(self, league: LeagueInfo, page: TeamPage, now: datetime) -> None:
         """Droppable upkeep after a whole-roster read: retire who left the team. Never
@@ -882,18 +908,29 @@ class AddsWatcher:
             log.warning("droppable list unreadable: %s", e)
             return ()
 
-    def _taken(self, now: datetime, fdate: date) -> dict[str, tuple[list[str], list[str]]]:
-        """Per league, the adds of fantasy date ``fdate`` so far: (added ids, dropped
-        names)."""
-        taken: dict[str, tuple[list[str], list[str]]] = {}
+    def _taken(self, now: datetime, fdate: date, leagues: Sequence[str]) -> "dict[str, _Taken]":
+        """Per league, the adds of fantasy date ``fdate`` so far: a shadow "would add" and a
+        live save that reached Yahoo (a POST left), never one that was not sent. A sent one
+        counts once, by the ``adds:<league>`` counter (which ``lineups adds-once`` bumps too)
+        or by the pass's record, whichever says more."""
+        taken: dict[str, _Taken] = {lid: _Taken() for lid in leagues}
         for e in self._store.events(now - timedelta(days=2), [DECISION]):
             p = e["payload"]
             if p.get("fdate") != fdate.isoformat() or not p.get("add"):
                 continue
-            added, dropped = taken.setdefault(p["league"], ([], []))
-            added.append(p["add"]["id"])
+            shadow = p.get("outcome", "shadow") == "shadow"
+            if not (shadow or p.get("sent")):
+                continue
+            t = taken.setdefault(p["league"], _Taken())
+            t.added.append(p["add"]["id"])
             if p.get("drop"):
-                dropped.append(p["drop"]["name"])
+                t.dropped.append(p["drop"]["name"])
+            if shadow:
+                t.shadow += 1
+            else:
+                t.sent += 1
+        for lid, t in taken.items():
+            t.counted = self._store.count(adds_counter(lid), fdate)
         return taken
 
     # -- signals -----------------------------------------------------------------------------
@@ -1031,6 +1068,7 @@ class AddsWatcher:
             log.warning("adds: could not record the pass: %s", e)
         posts = len(inputs.posts)
         would = sum(1 for d in result.decisions if d.decision.add is not None)
+        saved = sum(1 for d in result.decisions if d.saved)
         summary = {
             "fdate": fdate.isoformat(),
             "result": result.result,
@@ -1038,6 +1076,7 @@ class AddsWatcher:
             "events": len(result.events),
             "leagues": len(inputs.leagues),
             "adds": would,
+            "saved": saved,
             "posts": posts,
             "requests": len(result.requests),
             "posts_sent": sum(1 for m, _, how in result.requests if m != "GET" and how == "sent"),
@@ -1052,14 +1091,40 @@ class AddsWatcher:
         self._store.log(kind, {"account": "roto", **payload}, now)
 
 
-def _hand_off(writer: Writer | None, session: Any, d: LeagueDecision) -> LeagueDecision:
-    """The one place a validated decision goes on: to #20's writer in live; in shadow
-    (``writer`` None) it is recorded only."""
+def _hand_off(
+    writer: Writer | None,
+    session: Any,
+    d: LeagueDecision,
+    at: datetime,
+    fdate: date,
+    must_yield: Callable[[], bool],
+) -> LeagueDecision:
+    """The one place a validated decision goes on: to the writer in live; in shadow
+    (``writer`` None) it is recorded only. A lineup check due (``must_yield``) comes first:
+    the save is not started, and the next pass decides again."""
     if d.decision.add is None:
         return d
     if writer is None:
         return replace(d, outcome="shadow")
-    return replace(d, outcome=writer(session, d.league, d.decision))
+    if must_yield():
+        return replace(d, outcome=NOT_SENT_YIELDED)
+    done = writer(session, d.league, d.decision, at, fdate)
+    return replace(d, outcome=done.line, sent=done.sent, saved=done.saved)
+
+
+@dataclass
+class _Taken:
+    """One league's adds so far tonight (``AddsWatcher._taken``)."""
+
+    added: list[str] = field(default_factory=list)  # Yahoo ids: no longer free agents
+    dropped: list[str] = field(default_factory=list)  # names: no longer to be dropped
+    shadow: int = 0  # shadow "would add"s
+    sent: int = 0  # live saves that reached Yahoo, by the pass's record
+    counted: int = 0  # the ``adds:<league>`` counter
+
+    @property
+    def count(self) -> int:
+        return self.shadow + max(self.sent, self.counted)
 
 
 @dataclass

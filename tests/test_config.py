@@ -282,13 +282,22 @@ def test_set_adds_mode_adds_the_line_under_a_table_without_one(tmp_path):
     assert (c.adds.mode, c.adds.subreddits, c.roto.top_n) == ("shadow", [], 90)
 
 
-@pytest.mark.parametrize(("mode", "message"), [("live", "live arrives with #20"), ("on", "'on'")])
-def test_set_adds_mode_refuses_live_and_unknown_modes(tmp_path, mode, message):
+@pytest.mark.parametrize("mode", ["on", "LIVE", ""])
+def test_set_adds_mode_refuses_unknown_modes(tmp_path, mode):
     p = tmp_path / "c.toml"
     p.write_text('[adds]\nmode = "off"\n')
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="adds mode must be 'off', 'shadow' or 'live'"):
         set_adds_mode(mode, p)
     assert p.read_text() == '[adds]\nmode = "off"\n'
+
+
+def test_set_adds_mode_sets_live_in_one_line(tmp_path):
+    p = tmp_path / "c.toml"
+    text = '[adds]\n# the owner\'s comment\nmode = "shadow"\nadds_per_league_day = 1\n'
+    p.write_text(text)
+    set_adds_mode("live", p)
+    assert p.read_text() == text.replace('mode = "shadow"', 'mode = "live"')
+    assert load_config(p).adds.mode == "live" and load_config(p).adds.adds_per_league_day == 1
 
 
 def test_set_adds_mode_writes_nothing_it_cannot_check(tmp_path):
