@@ -201,7 +201,8 @@ UNGUARDED_PROPERTIES = (
     ("CSS", "animationWorklet"),
     ("CSS", "layoutWorklet"),
 )
-# Each removal on its own: one that throws never stops the rest.
+# Each removal on its own: one that throws (its holder missing, say) never stops the
+# rest.
 NO_UNGUARDED_APIS_JS = (
     "(() => { const gone = {value: undefined, configurable: false, writable: false};"
     " const holders = ["
@@ -211,7 +212,7 @@ NO_UNGUARDED_APIS_JS = (
     )
     + f", ...{list(UNGUARDED_APIS)!r}.map((name) => [globalThis, name])];"
     " for (const [holder, name] of holders) {"
-    " try { if (holder) Object.defineProperty(holder, name, gone); } catch (e) {} } })();"
+    " try { Object.defineProperty(holder, name, gone); } catch (e) {} } })();"
 )
 # Sets one <select> of the lineup form by name without dispatching any events, so
 # no change handler can start a page load or rewrite the form of its own. The

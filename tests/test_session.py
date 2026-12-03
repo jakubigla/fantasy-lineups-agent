@@ -1399,6 +1399,23 @@ def test_no_frame_starts_a_worklet_so_none_raises_an_alert(home, proxy, where):
     assert True not in alarms
 
 
+@pytest.mark.browser
+def test_an_init_script_removal_that_throws_never_stops_the_rest(home, proxy):
+    # The init script run on a stand-in global with no CSS or BaseAudioContext and a
+    # frozen Worklet.prototype: each of those removals throws, and every other runs.
+    stand_in = "{Worklet: {prototype: Object.freeze({addModule: 1})}, Worker: 1, RTCRtpSender: 1}"
+    script = (
+        f"(() => {{ const g = {stand_in};"
+        f" Function('globalThis', {json.dumps(session_mod.NO_UNGUARDED_APIS_JS)})(g);"
+        " return [g.Worklet.prototype.addModule, typeof g.Worker, typeof g.RTCRtpSender,"
+        " Object.getOwnPropertyDescriptor(g, 'AudioWorklet').configurable].join('-'); })()"
+    )
+    stub = Stub({TEAM_URL: html(TEAM_HTML)})
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        assert session._run_script(script) == "1-undefined-undefined-false"
+
+
 @pytest.fixture
 def stun():
     """A UDP server on loopback: every datagram that reaches it (a STUN request)."""
