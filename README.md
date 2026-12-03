@@ -239,12 +239,15 @@ An unknown key in a table makes loading fail with an error.
 `uv run lineups adds-mode shadow` (or `off` or `live`), or ask Claude for it.
 While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
-reads NBA.com's scoreboard and box scores and the posts of the sources above; only when a player
-is out, back, newly starting or breaking out does it read each roto league's team page and
-free-agent list, and ask Claude for at most one add (and one drop from that league's droppable
-list). Claude sees each add the league already got tonight next to the event it was made for,
-so a second backup for the same absence is a choice it makes knowingly; the caps stay as they
-are. In shadow, nothing is added or dropped: the night summary lists each "would add X for Y"
+reads NBA.com's scoreboard and box scores, the posts of the sources above, and Yahoo's
+Transaction Trends (one page: today's adds and drops across all Yahoo leagues). Only when a player
+is out, back, newly starting or breaking out, or is trending across Yahoo (many adds, or a jump
+in % rostered since the last read), does it read each roto league's team page and free-agent
+list, and ask Claude for at most one add (and one drop from that league's droppable list). A
+trending player is a candidate only where he is a free agent. Claude sees each add the league
+already got tonight next to the event it was made for, so a second backup for the same absence
+is a choice it makes knowingly; the caps stay as they are. In shadow, nothing is added or
+dropped: the night summary lists each "would add X for Y"
 with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
 shows the last watch pass. With `off`, none of these sources is read.
 

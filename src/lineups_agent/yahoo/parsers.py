@@ -22,6 +22,7 @@ from lineups_agent.models import (
     RosterRow,
     ScoringKind,
     TeamPage,
+    TrendPlayer,
 )
 
 _ROSTER_ILLEGAL = re.compile(r"roster is (currently )?illegal|exceeds the maximum", re.IGNORECASE)
@@ -669,6 +670,60 @@ def _percent_rostered(
     if change is not None:
         return int(percent), int(change)
     return int(percent), 0 if unchanged else None
+
+
+# --- transaction trends -----------------------------------------------------
+
+_COUNT = re.compile(r"\d{1,3}(?:,\d{3})*|\d+")
+
+
+def parse_trends(html: str) -> list[TrendPlayer]:
+    """Rows of Yahoo's Transaction Trends (``urls.trends``), in page order: each player's
+    Yahoo-wide % rostered and today's adds and drops.
+
+    Columns are found by header text: ``Player``, ``% Ros``, ``Adds`` and ``Drops`` must be
+    there. Anything unexpected raises.
+    """
+    page = "transaction trends"
+    table = _need(LexborHTMLParser(html).css_first("table.Tst-table"), page, "table.Tst-table")
+    headers = [_norm(th.text()) for th in table.css("thead tr:last-child th")]
+    player, rostered, adds, drops = (
+        _exact_column(headers, h) for h in ("Player", "% Ros", "Adds", "Drops")
+    )
+    if player is None or rostered is None or adds is None or drops is None:
+        raise ParseError(page, f"missing Player, % Ros, Adds or Drops in {headers!r}")
+    rows = table.css("tbody tr")
+    if not rows:
+        raise ParseError(page, "no player rows")
+    out: list[TrendPlayer] = []
+    for tr in rows:
+        cells = tr.css("td")
+        if len(cells) != len(headers):
+            raise ParseError(page, f"row has {len(cells)} cells for {len(headers)} headers")
+        yahoo_id, name, team, positions, status = _player(cells[player], page)
+        percent = _norm(cells[rostered].text())
+        if not re.fullmatch(r"\d{1,3}%", percent) or int(percent[:-1]) > 100:
+            raise ParseError(page, f"{name}: bad % rostered {percent!r}")
+        out.append(
+            TrendPlayer(
+                yahoo_id=yahoo_id,
+                name=name,
+                nba_team=team,
+                positions=positions,
+                status=status,
+                percent_rostered=int(percent[:-1]),
+                adds=_count(cells[adds], page, name),
+                drops=_count(cells[drops], page, name),
+            )
+        )
+    return out
+
+
+def _count(cell: LexborNode, page: str, name: str) -> int:
+    text = _norm(cell.text())
+    if _COUNT.fullmatch(text) is None:
+        raise ParseError(page, f"{name}: bad count {text!r}")
+    return int(text.replace(",", ""))
 
 
 # --- add/drop page ----------------------------------------------------------

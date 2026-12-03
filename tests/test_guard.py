@@ -505,6 +505,37 @@ def test_the_url_builders_make_pages_the_guard_lets_out():
         assert decide(get(urls.free_agents("51006")), R, OWN, account=account).allowed
 
 
+TRENDS = (
+    "https://basketball.fantasysports.yahoo.com/nba/buzzindex"
+    "?sort=BI_A&sdir=1&pos=ALL&src=combined&bimtab=A&trendtab=O"
+)
+
+
+def test_the_trends_page_is_a_plain_read_and_no_add_or_drop_url_is():
+    """#29: Transaction Trends is read as a top-frame GET on the roto account with no rule
+    of its own, and no add or drop URL rides along with it."""
+    assert urls.trends() == TRENDS
+    verdict = decide(get(TRENDS), R, OWN, account="roto", top_frame=True)
+    assert verdict.allowed and verdict.reason == "GET read"
+    for url in (
+        urls.add_player("51006", "6632"),  # not armed: denied
+        BASE + "/nba/51006/9/addplayer?apid=6632",
+        BASE + "/nba/51006/9/dropplayer?dpid=5765",
+        BASE + "/nba/buzzindex?addplayer=1",
+        BASE + "/nba/buzzindex?dropplayer=5765",
+        BASE + "/nba/51006/addplayer?apid=6632&dpid=5765",
+    ):
+        assert not decide(get(url), R, OWN, account="roto", top_frame=True).allowed, url
+    assert not decide(
+        RequestInfo("POST", TRENDS, "document", True, "apid=6632", FORM),
+        R,
+        OWN,
+        account="roto",
+        top_frame=True,
+        adds_mode="live",
+    ).allowed
+
+
 # --- the add/drop POST: live adds mode, the registered pair, own roto team only ---
 
 ADD_DROP_PATH = "/nba/51006/9/addplayer"

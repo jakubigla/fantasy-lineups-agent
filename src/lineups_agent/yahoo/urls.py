@@ -35,3 +35,17 @@ def free_agents(league: str) -> str:
 def add_player(league: str, yahoo_id: str) -> str:
     """The add/drop confirmation page: the one shape ``[add_page_get]`` lets out."""
     return f"{BASE}/nba/{league}/addplayer?{urlencode([('apid', yahoo_id)])}"
+
+
+def trends() -> str:
+    """Transaction Trends ("Buzz Index"): today's adds and drops across all Yahoo leagues,
+    every position and player, most added first. A plain read: no league, no team."""
+    params = [
+        ("sort", "BI_A"),
+        ("sdir", "1"),
+        ("pos", "ALL"),
+        ("src", "combined"),
+        ("bimtab", "A"),
+        ("trendtab", "O"),
+    ]
+    return f"{BASE}/nba/buzzindex?{urlencode(params)}"

@@ -7,6 +7,12 @@ box scores, events (who gains when a player is out is learned from the season's 
 free-agent list, candidates, ``decide_add`` (Claude, with the posts of every post source) and
 ``validate_add``. With ``off`` nothing is fetched at all.
 
+Each pass also reads Yahoo's Transaction Trends once (``urls.trends``), first in its Yahoo
+session; a player trending across Yahoo (``engine.trends``, against the night's previous read)
+is a ``trending`` event, so the leagues are read even with no NBA event and he is a candidate
+wherever he is a free agent (``FA``). A read becomes the next pass's previous one only once a
+pass decided on it (result ``ok``). A watcher built with ``trends=None`` reads no trends.
+
 ``shadow`` records each decision and writes nothing: the Yahoo session a pass gets is wrapped
 so it can only read a page (``fetch``), and the add page is never loaded. A shadow "would
 add" counts against the caps for the rest of the fantasy day, as a real add would: the player
@@ -54,6 +60,8 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.events import detect
+from lineups_agent.engine.trends import TrendRule
+from lineups_agent.engine.trends import events as trend_events
 from lineups_agent.models import (
     AddAnswer,
     Event,
@@ -64,6 +72,7 @@ from lineups_agent.models import (
     NbaPlayerLine,
     SocialPost,
     TeamPage,
+    TrendPlayer,
 )
 from lineups_agent.names import normalize_name
 from lineups_agent.sanitize import sanitize
@@ -74,7 +83,12 @@ from lineups_agent.signals.nba_live import NbaLive
 from lineups_agent.signals.posts import X_SOURCES, XFactory, post_sources
 from lineups_agent.state import StateStore
 from lineups_agent.yahoo import urls
-from lineups_agent.yahoo.parsers import ParseError, parse_free_agents, parse_team_page
+from lineups_agent.yahoo.parsers import (
+    ParseError,
+    parse_free_agents,
+    parse_team_page,
+    parse_trends,
+)
 
 __all__ = [
     "AddedFor",
@@ -100,6 +114,7 @@ LAST_PASS = "adds:last_pass"  # state DB key: the last watch pass, for status
 YIELDED = "yielded to a lineup check"  # why a league went undecided: a check was due
 NOT_SENT_YIELDED = "not sent: yielded to a lineup check"  # a live save a check came before
 YIELDED_RESULT = "yielded"  # a pass's result when it stopped for a lineup check
+TRENDS = "trends"  # in ``unread``: the trends page, when it could not be read
 DECISION = "adds_decision"  # event kind: one league's decision in one pass
 PASS = "adds_pass"  # event kind: one watch pass
 CRASH = "adds_crash"  # event kind: a watch pass that raised
@@ -172,6 +187,9 @@ class PassInputs:
     # The season's box scores the pass decided with (game ids): a replay uses just these.
     history_ids: tuple[str, ...] = ()
     scoreboard: tuple[NbaGame, ...] = ()  # the night's games as NBA.com listed them
+    trend_rule: TrendRule | None = None  # None: trends were not read
+    trends: tuple[TrendPlayer, ...] = ()  # this pass's read of the trends page
+    trends_before: tuple[TrendPlayer, ...] = ()  # the night's previous read, if any
 
 
 @dataclass(frozen=True)
@@ -264,6 +282,10 @@ def decide_pass(
         positions |= {a.name: a.positions for a in agents}
         pages.append((read, page, agents))
     events = detect(inputs.games, history, positions=positions)
+    if inputs.trend_rule is not None:
+        agents = [a for item in pages if len(item) == 3 for a in item[2]]
+        found = inputs.trend_rule.trends(inputs.trends, inputs.trends_before, agents)
+        events += trend_events(found)
 
     caps = AddsConfig(
         mode="shadow",
@@ -353,6 +375,10 @@ def _post_from(raw: dict) -> SocialPost:
     return SocialPost(**{**raw, "posted_at": datetime.fromisoformat(raw["posted_at"])})
 
 
+def _trend_from(raw: dict) -> TrendPlayer:
+    return TrendPlayer(**{**raw, "positions": tuple(raw["positions"])})
+
+
 def _droppable_from(raw: dict) -> Droppable:
     return Droppable(**{**raw, "until": _day(raw["until"])})
 
@@ -422,6 +448,9 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         decide_first=raw.get("decide_first"),
         history_ids=tuple(raw.get("history_ids", ())),
         scoreboard=tuple(_game_from(g) for g in raw.get("scoreboard", ())),
+        trend_rule=TrendRule(**raw["trend_rule"]) if raw.get("trend_rule") else None,
+        trends=tuple(_trend_from(t) for t in raw.get("trends", ())),
+        trends_before=tuple(_trend_from(t) for t in raw.get("trends_before", ())),
     )
 
 
@@ -693,6 +722,7 @@ class _Night:
 
     fdate: date | None = None
     posts: dict[tuple[str, str], SocialPost] = field(default_factory=dict)
+    trends: tuple[TrendPlayer, ...] = ()  # the last read of the trends page
 
 
 class AddsWatcher:
@@ -712,6 +742,7 @@ class AddsWatcher:
         writer: Writer | None = None,
         sleep: Callable[[float], None] = time.sleep,
         alert: Callable[[str, str, str, datetime], Any] | None = None,
+        trends: TrendRule | None = TrendRule(),  # noqa: B008 - frozen: one shared is safe
     ) -> None:
         self._store = store
         self._droppable = droppable
@@ -725,6 +756,7 @@ class AddsWatcher:
         self._writer = writer  # None: nothing is ever written (#20 passes its save)
         self._sleep = sleep
         self._alert = alert
+        self._trends = trends
         self._adviser: _Adviser | None = None
         self._night = _Night()
         self._backfill_tried = 0  # box scores the unfinished backfill has tried so far
@@ -786,13 +818,18 @@ class AddsWatcher:
             adds_per_night=cfg.adds.adds_per_night,
             history_ids=tuple(b.game.game_id for b in history),
             scoreboard=signals.board,
+            trend_rule=self._trends,
         )
         self._adviser = None
         outcome = _Outcome(empty, requests)
         if signals.yielded:
             outcome.result = YIELDED_RESULT
-        elif events:
-            outcome = self._with_yahoo(empty, cfg, yahoo, history, requests, writer, must_yield)
+        elif events or self._trends is not None:
+            outcome = self._with_yahoo(
+                empty, cfg, yahoo, history, requests, writer, must_yield, bool(events)
+            )
+        if outcome.result == "ok" and outcome.inputs.trend_rule is not None:
+            self._night.trends = outcome.inputs.trends  # decided on: the next pass's "before"
         result = WatchResult(
             result=outcome.result,
             slate=signals.slate,
@@ -815,9 +852,11 @@ class AddsWatcher:
         requests: Sent,
         writer: Writer | None,
         must_yield: Callable[[], bool],
+        events: bool,
     ) -> "_Outcome":
-        """Read each roto league and decide, inside one Yahoo session, until a lineup check
-        is due (``must_yield``)."""
+        """Read the trends page, then, when there are ``events`` or a player trends, each
+        roto league, and decide, inside one Yahoo session, until a lineup check is due
+        (``must_yield``)."""
         out = _Outcome(base, requests)
         if must_yield():  # before Chrome starts and the leagues are read
             out.result = YIELDED_RESULT
@@ -826,6 +865,10 @@ class AddsWatcher:
         try:
             with yahoo() as (session, leagues, sent):
                 reader = _Reading(session)
+                base = self._read_trends(reader, base, out, must_yield)
+                out.inputs = base
+                if not (events or self._trending(base)):
+                    return out
                 reads: list[LeagueRead] = []
                 ours = [
                     lg
@@ -882,8 +925,37 @@ class AddsWatcher:
             out.result = "page_budget"
         except (FetchFailed, ParseError) as e:
             out.result = f"yahoo: {e}"
-        requests.extend(sent)
+        finally:
+            requests.extend(sent)  # what the session sent, whichever way the pass ended
         return out
+
+    def _read_trends(
+        self,
+        reader: _Reading,
+        base: PassInputs,
+        out: "_Outcome",
+        must_yield: Callable[[], bool],
+    ) -> PassInputs:
+        """``base`` with this pass's read of the trends page and the night's previous one.
+        Not read: no trends set, a lineup check due (the pass yields), or a page that can't
+        be read (in ``unread``: the leagues are still read for the NBA events)."""
+        if base.trend_rule is None:
+            return base
+        if must_yield():
+            out.result = YIELDED_RESULT
+            return replace(base, trend_rule=None)
+        try:
+            rows = tuple(parse_trends(_as_fixture(reader.fetch(urls.trends()).html)))
+        except (FetchFailed, ParseError) as e:
+            out.unread.append((TRENDS, f"could not read Yahoo: {e}"))
+            return replace(base, trend_rule=None)
+        return replace(base, trends=rows, trends_before=self._night.trends)
+
+    @staticmethod
+    def _trending(inputs: PassInputs) -> bool:
+        """A player on the trends page passes the rule: the leagues are worth reading."""
+        rule = inputs.trend_rule
+        return rule is not None and bool(rule.trends(inputs.trends, inputs.trends_before))
 
     def _read(
         self,

@@ -52,6 +52,7 @@ from lineups_agent.browser.session import (
 )
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.engine.droppable import Droppable, DroppableStore
+from lineups_agent.engine.trends import TrendRule
 from lineups_agent.models import AddAnswer, SocialPost
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals.nba_history import BoxScoreStore
@@ -129,6 +130,7 @@ class Yahoo:
         self.pages = {
             urls.team(LID, "5", FDATE): (ROTO / "live" / "team_2902.html").read_text(),
             urls.free_agents(LID): (ROTO / "adds" / "players_2902.html").read_text(),
+            urls.trends(): (ROTO / "adds" / "trends.html").read_text(),
         }
 
     def fetch(self, url: str) -> PageResult:
@@ -227,6 +229,7 @@ class World:
         kw.setdefault(
             "x_sources", {"api": lambda adds, store, transport=None: XStub(*self.x_posts)}
         )
+        kw.setdefault("trends", None)  # the trends read has its own tests (# --- trends)
         return AddsWatcher(
             self.store,
             droppable=self.droppable,
@@ -1717,3 +1720,145 @@ def test_one_leagues_adds_stay_out_of_a_later_leagues_packet_in_the_same_pass():
     )
     assert first[breakout] == ["Their Add"]
     assert second[breakout] is None
+
+
+# --- trends: Yahoo-wide adds as a candidate source (#29) --------------------------------------
+
+MALUACH, BAILEY = "10447", "10462"  # a free agent in the league; on the team (Ace Bailey)
+EARLY = datetime(2026, 11, 28, 23, 0, tzinfo=UTC).astimezone(WARSAW)  # 2 h before the tip
+LOW = TrendRule(min_adds=1000)  # Ace Bailey's 1,308 adds pass too
+
+
+@pytest.fixture
+def no_event(monkeypatch):
+    """Tonight's one game has not started: no box score, so no NBA event."""
+    board = {"scoreboard": {"games": [{**BOARD["scoreboard"]["games"][0], "gameStatus": 1}]}}
+    real = Transport.__call__
+
+    def calm(self, req, timeout_s):
+        if req.full_url.endswith("todaysScoreboard_00.json"):
+            self.requests.append(req)
+            return json.dumps(board).encode()
+        return real(self, req, timeout_s)
+
+    monkeypatch.setattr(Transport, "__call__", calm)
+
+
+def trending(home, rule=LOW, answer=None):
+    return World(home, adviser=Adviser(answer or replace(ANSWER, add_id=MALUACH)), trends=rule)
+
+
+def test_a_trending_free_agent_is_a_candidate_with_no_event_and_a_rostered_one_is_not(
+    home, no_event
+):
+    w = trending(home)
+    result = w.run(now=EARLY)
+
+    assert result.result == "ok" and result.unread == ()
+    assert w.yahoo.log == [
+        ("GET", urls.trends()),  # once, first, then the league
+        ("GET", urls.team(LID, "5", FDATE)),
+        ("GET", urls.free_agents(LID)),
+    ]
+    (packet,) = w.adviser.packets
+    assert {e["kind"] for e in packet["events"]} == {"trending"}
+    picked = {c["id"]: c for c in packet["candidates"]}
+    assert MALUACH in picked and BAILEY not in picked  # Ace Bailey is on the team
+    assert picked[MALUACH]["events"] == [f"trending:{MALUACH}:"]
+    maluach = next(e for e in packet["events"] if e["key"] == f"trending:{MALUACH}:")
+    assert maluach["reason"] == "+1,998 adds today, 36% rostered"
+    text = json.dumps(packet)
+    assert LID not in text and LEAGUE.name not in text  # no league id or name
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == MALUACH and d.outcome == "shadow"
+    assert d.evidence == ("Khaman Maluach: +1,998 adds today, 36% rostered",)
+    assert "trending" in {e.kind for e in result.events}
+
+
+def test_nothing_trending_and_no_event_reads_only_the_trends_page(home, no_event):
+    w = trending(home, rule=TrendRule(min_adds=100_000, min_rise=101))
+    result = w.run(now=EARLY)
+    assert result.result == "ok" and result.decisions == () and result.events == ()
+    assert w.yahoo.log == [("GET", urls.trends())] and w.adviser.packets == []
+    assert [r[:2] for r in result.requests if "yahoo.com" in r[1]] == [("GET", urls.trends())]
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert len(recorded.inputs.trends) == 50 and recorded.inputs.trends_before == ()
+    assert recorded.inputs.trend_rule == TrendRule(min_adds=100_000, min_rise=101)
+
+
+def test_a_surge_is_asked_about_once_and_the_next_pass_compares_with_this_read(home, no_event):
+    w = trending(home)
+    w.run(now=EARLY)
+    second = w.run(now=EARLY + timedelta(minutes=15))  # the same page again
+    assert w.yahoo.log == [("GET", urls.trends())] and second.decisions == ()
+    assert len(w.adviser.packets) == 1
+    _, later = load_night(home / "nights", FDATE)
+    assert later.inputs.trends_before == later.inputs.trends  # compared with the first read
+
+
+def test_a_pass_that_yielded_after_the_trends_read_leaves_the_previous_read(home, no_event):
+    w = trending(home)
+    first = w.run(now=EARLY, must_yield=lambda: len(w.yahoo.log) == 1)  # due after it
+    assert first.result == "yielded" and first.unread == ((LID, adds_runner.YIELDED),)
+    second = w.run(now=EARLY + timedelta(minutes=15))
+    assert second.decisions[0].decision.add.yahoo_id == MALUACH  # not compared with it
+    _, later = load_night(home / "nights", FDATE)
+    assert later.inputs.trends_before == ()
+
+
+def test_a_check_due_before_the_trends_read_stops_the_pass_there(home, no_event):
+    w = trending(home)
+    result = w.run(now=EARLY, must_yield=lambda: w.opener.opened > 0)
+    assert result.result == "yielded" and w.yahoo.log == [] and result.unread == ()
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.trend_rule is None and recorded.inputs.trends == ()
+
+
+@pytest.mark.parametrize(
+    ("page", "why"),
+    [
+        (None, "could not read Yahoo: roto fetch failed: 404"),
+        ("<html><body>moved</body></html>", "could not read Yahoo: transaction trends: missing"),
+    ],
+)
+def test_a_trends_page_that_cannot_be_read_leaves_the_event_pass_as_it_was(home, page, why):
+    yahoo = Yahoo()
+    if page is None:
+        del yahoo.pages[urls.trends()]
+    else:
+        yahoo.pages[urls.trends()] = page
+    result = World(home, trends=LOW).run(yahoo=yahoo)
+    (where, reason) = result.unread[0]
+    assert where == adds_runner.TRENDS and reason.startswith(why)
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA  # the NBA events still decide
+    assert {e.kind for e in result.events} == {"starter_out", "breakout"}
+
+
+def test_a_trends_page_that_cannot_be_read_with_no_event_reads_no_league(home, no_event):
+    yahoo = Yahoo()
+    del yahoo.pages[urls.trends()]
+    w = trending(home)
+    result = w.run(yahoo=yahoo, now=EARLY)
+    assert result.result == "ok" and result.decisions == ()
+    assert yahoo.log == [("GET", urls.trends())]
+
+
+def test_a_trending_pass_replays_to_the_same_decision(home, no_event):
+    w = trending(home)
+    w.run(now=EARLY)
+    w.run(now=EARLY + timedelta(minutes=15))
+    passes = replay(home / "nights", FDATE, ())
+    (first, decided), (second, again) = passes
+    assert first.inputs.trend_rule == LOW and len(first.inputs.trends) == 50
+    assert decided[0].decision.add.yahoo_id == MALUACH and again == ()
+    assert replay_lines(passes)[0].endswith("[same as the night]")
+
+
+def test_the_daemons_watcher_reads_trends_by_default(home):
+    watcher = AddsWatcher(
+        StateStore(home / "s.sqlite3"),
+        droppable=DroppableStore(home / "d.json"),
+        history=BoxScoreStore(home / "h.sqlite3"),
+    )
+    assert watcher._trends == TrendRule()
