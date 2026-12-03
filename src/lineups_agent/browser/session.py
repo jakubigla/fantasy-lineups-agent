@@ -7,9 +7,13 @@ marks the agent itself trying something forbidden, while routine blocks
 (foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Anything allowed is
 reported, once handed on, to ``on_request(method, url)``: an observer, for a request log; it
 can't change or stop a request. Traffic the route hook cannot see is shut off: service workers are
-blocked at launch, SharedWorker is removed from every frame by an init script
-(its requests skip context routes; dedicated workers' requests do not), WebSockets
-are closed, popups are closed, and Chrome is told not to restore old tabs at
+blocked at launch, Worker, SharedWorker, WebSocketStream and WebTransport are
+removed from every frame by an init script (a SharedWorker's requests skip
+context routes; a dedicated worker's WebSockets reach neither the route hook nor
+the hop guard, and Playwright lets a worker run before the hop guard can hold it;
+the route hook's WebSocket replacement doesn't cover WebSocketStream or
+WebTransport), a frame's WebSockets are closed, popups are closed, and Chrome is
+told not to restore old tabs at
 startup (they would load before the route hook exists) and not to preload pages
 (speculation-rules prefetch and prerender go from the browser process or a target
 of their own, unseen by any guard). The session does not start unless Chrome
@@ -36,26 +40,34 @@ with ``redirectedRequestId``, or one whose ``networkId`` paused before: a CORS-m
 request (fetch, XHR, fonts, module scripts) that a redirect takes to another
 origin is restarted without ``redirectedRequestId``. A hop that would send a body
 again (a 307 / 308 after the lineup POST), or any request with no ``networkId``
-but a read, is always denied; a read must pass the guard. A dedicated worker's
-requests pause here too. Every navigation's chain is still walked once it
+but a read, is always denied; a read must pass the guard. Every navigation's
+chain is still walked once it
 finishes, as a second line of defence. A page ``request`` listener sees every hop
 too (it can only observe), so a redirect to a login page raises NeedsLogin even
 when that hop itself fails.
 
 A cross-process frame (an s.yimg.com frame, and any frame nested in one) is a CDP
 target of its own, whose requests never pause in the page's session. Chrome
-attaches the hop guard to each such target, and to its workers, and holds it
-before it runs until the guard pauses its requests too (``_on_attached``,
-``_on_held``). A target can still go before its session answers (a frame the
-page removes, its keepalive fetches and beacons), and a frame can leave its target
-(an s.yimg.com frame sent to a fantasy page moves back into the page's process,
-where only a browser-wide session pauses its requests). So a browser-wide
+attaches the hop guard to each such target (and to any worker, though no frame can
+start one) and holds it before it runs until the guard pauses its requests too
+(``_on_attached``, ``_on_held``). A target can still go before its session
+answers (a frame the page removes, its keepalive fetches and beacons), and a frame
+can leave its target (an s.yimg.com frame sent to a fantasy page moves back into
+the page's process, where only a browser-wide session pauses its requests). So a browser-wide
 ``Fetch`` session pauses every request of every target too and judges each with
-the full guard, without memory (``_on_browser_paused``). Chrome sends a request
-only once every client that paused it lets it go: a deny from any is final.
+the full guard, without memory (``_on_browser_paused``). Its deny is final; a
+target's own deny is lost if the target goes before Chrome takes it (a frame
+removed while it sends), which is why the browser-wide session judges every
+request itself.
 
 Its limits:
 
+- Holding a worker doesn't stop it: a dedicated worker runs whether or not the
+  hop guard releases it. That no frame can start one, or open a WebSocketStream or
+  WebTransport, rests on the init script running in every frame before its
+  scripts, as Playwright runs every init script. The tests show Worker gone from
+  the page, an s.yimg.com frame, a fresh blank frame and a popup, and the two
+  stream APIs from the page and an s.yimg.com frame.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -135,11 +147,15 @@ RESTORE_NEW_TAB_PAGE = 5
 # Those requests go from the browser process or a target of their own, unseen by the
 # route hook and by the hop guard.
 NO_PRELOADING = 2
-# Removes SharedWorker before any page script runs: a SharedWorker's requests
-# never reach context.route, so it could send anything past the guard.
-NO_SHARED_WORKER_JS = (
-    "Object.defineProperty(globalThis, 'SharedWorker',"
-    " {value: undefined, configurable: false, writable: false});"
+# Removed from every frame before any page script runs: what opens a connection
+# no guard sees. A SharedWorker's requests never reach context.route; a dedicated
+# worker's WebSockets reach neither Fetch nor route_web_socket, and Playwright lets
+# a worker run before the hop guard can hold it; route_web_socket only replaces
+# WebSocket, so a WebSocketStream (or WebTransport) goes out unseen.
+UNGUARDED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "WebTransport")
+NO_UNGUARDED_APIS_JS = (
+    f"for (const name of {list(UNGUARDED_APIS)!r}) Object.defineProperty(globalThis,"
+    " name, {value: undefined, configurable: false, writable: false});"
 )
 # Sets one <select> of the lineup form by name without dispatching any events, so
 # no change handler can start a page load or rewrite the form of its own. The
@@ -182,10 +198,12 @@ HOP_GUARD_PATTERNS = [{"urlPattern": "*", "requestStage": "Request"}]
 # How many recent requests the hop guard remembers by networkId. A restarted hop
 # comes right after its request, so the oldest can go.
 HOP_MEMORY = 4096
-# Chrome attaches the hop guard to each target under the page (a cross-process
-# frame, a worker) and holds it before it runs, so the guard pauses its requests
-# too. Not flattened: Playwright's CDP session drops a flattened child's messages,
-# so they come wrapped in Target.receivedMessageFromTarget instead.
+# Chrome attaches the hop guard to each target under the page and holds it before
+# it runs, so the guard pauses its requests too. The hold works for cross-process
+# frames only: a worker or a worklet runs whether or not it is released (no frame
+# can start a worker: the init script removes Worker). Not flattened: Playwright's
+# CDP session drops a flattened child's messages, so they come wrapped in
+# Target.receivedMessageFromTarget instead.
 CHILD_TARGETS = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False}
 # A dedicated worker's target has no Fetch domain: its requests pause in its frame's.
 WORKER_TARGET = "worker"
@@ -556,7 +574,7 @@ class BrowserSession:
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             # Before any navigation, so it applies to every document from here on.
-            context.add_init_script(NO_SHARED_WORKER_JS)
+            context.add_init_script(NO_UNGUARDED_APIS_JS)
             if self._before_guard is not None:
                 self._before_guard(context)
             context.route("**/*", self._on_route)
@@ -681,9 +699,9 @@ class BrowserSession:
         self._on_paused(cdp, main_frame, event, browser_wide=True)
 
     def _on_attached(self, parent: Any, main_frame: str, event: dict[str, Any]) -> None:
-        """A target Chrome attached under ``parent`` (a cross-process frame, a worker),
-        held before it runs: pause its requests too and attach its own children the
-        same way. It runs once Chrome answers (``_on_held``). Never raises."""
+        """A target Chrome attached under ``parent``: pause its requests too and attach
+        its own children the same way. A cross-process frame is held until Chrome
+        answers (``_on_held``); a worker or worklet runs regardless. Never raises."""
         try:
             child = _ChildTarget(parent, event["sessionId"], event["targetInfo"]["type"])
         except Exception:  # noqa: BLE001 - nothing to talk to
@@ -700,7 +718,8 @@ class BrowserSession:
         """Chrome answered a command that holds ``child``. It runs once both are
         answered: its requests pause here (a worker has no Fetch domain: its
         requests pause in its frame's session) and its own children are held the
-        same way. One refused leaves it held, never running, and is a block."""
+        same way. One refused is a block and leaves a cross-process frame held, never
+        running; a worker or worklet runs regardless of the release."""
         command = child.awaiting.pop(answer["id"])
         worker_fetch = command == "Fetch.enable" and child.kind == WORKER_TARGET
         if "error" in answer and not worker_fetch:
