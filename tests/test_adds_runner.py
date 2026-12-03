@@ -26,6 +26,7 @@ import pytest
 from lineups_agent import adds_runner
 from lineups_agent import notify as notify_module
 from lineups_agent.adds_runner import (
+    AddedFor,
     AddsWatcher,
     LeagueRead,
     PassInputs,
@@ -753,6 +754,10 @@ def test_a_starter_out_in_game_then_at_the_final_is_one_event_and_one_add(home):
     assert final.decisions[0].decision.add is None
     assert final.decisions[0].decision.reason.startswith("no add: no free agent stands to gain")
     assert len(w.adviser.packets) == 1
+    # One key, so the final pass holds the in-game add under it for any packet it builds.
+    assert ament[0][0].key in d.decision.events
+    (_, at_final) = load_night(home / "nights", FDATE)
+    assert AddedFor(ament[0][0].key, "Kyle Kuzma") in at_final.inputs.leagues[0].added_for
 
 
 def test_a_pass_that_cannot_record_still_decides(home, monkeypatch):
@@ -1515,3 +1520,200 @@ def test_the_summary_says_what_each_live_save_did(outcome, sent, saved, verb):
     line = decision_line("02:15", d)
     assert line.startswith(f"02:15 {verb} Kyle Kuzma for Aaron Nesmith in League 7 — ")
     assert line.endswith(")" if outcome != "shadow" else "Turner is out")
+
+
+# --- an add already made for an event tonight (#46) -----------------------------------------
+
+TURNER_OUT = "starter_out:1626167:0022600300"
+ROBINSON = "6047"
+# Two of Turner's backups as free agents: the box score's AJ Green and Caris LeVert renamed to
+# two centres of the recorded free-agent page, who are moved to the Bucks there.
+BACKUPS_BOX = json.loads(
+    json.dumps(BOX).replace("AJ Green", "Mitchell Robinson").replace("Caris LeVert", "Noah Clowney")
+)
+ADD_ROBINSON = AddAnswer(LID, ROBINSON, NESMITH, 5, "medium", "Turner is out; Robinson starts")
+NOBODY = AddAnswer(LID, None, None, 1, "low", "one backup for Turner is enough")
+
+
+def backups(yahoo: Yahoo) -> Yahoo:
+    url = urls.free_agents(LID)
+    page = yahoo.pages[url].replace("BOS - C<", "MIL - C<").replace("BKN - PF,C<", "MIL - PF,C<")
+    yahoo.pages[url] = page
+    return yahoo
+
+
+def backups_world(tmp: Path, live: bool = False) -> World:
+    """Turner out with two free-agent backups: the first pass adds one, the second is asked
+    about the other."""
+    w = (live_world if live else World)(tmp, adviser=Adviser(ADD_ROBINSON, NOBODY))
+    w.transport.box = BACKUPS_BOX
+    w.droppable.add(LID, "Reed Sheppard", FDATE)  # a second drop for the second pass
+    return w
+
+
+def turner_in(packet: dict) -> dict:
+    return next(e for e in packet["events"] if e["key"] == TURNER_OUT)
+
+
+def test_after_an_add_for_an_event_the_next_pass_names_it_there_even_after_a_restart(home):
+    w = backups_world(home)
+    (d,) = w.run(backups(Yahoo())).decisions
+    assert (d.decision.add.yahoo_id, d.decision.events) == (ROBINSON, (TURNER_OUT,))
+    assert "added_tonight" not in turner_in(w.adviser.packets[0])
+    # Stored with the decision, in state and in the night's recording.
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    assert logged["payload"]["event_keys"] == [TURNER_OUT]
+    first = home / "nights" / FDATE.isoformat() / "043000"
+    assert json.loads((first / "result.json").read_text())["decisions"][0]["event_keys"] == [
+        TURNER_OUT
+    ]
+
+    # The daemon restarts: a new store on the same file and a new watcher, nothing in memory.
+    w.store.close()
+    w.store = StateStore(home / "state.sqlite3")
+    w.watcher = w.make()
+    later = w.run(backups(Yahoo()), now=NOW + timedelta(minutes=15))
+
+    packet = w.adviser.packets[1]
+    assert [c["name"] for c in packet["candidates"]] == ["Noah Clowney", "Kyle Kuzma"]
+    assert turner_in(packet)["added_tonight"] == ["Mitchell Robinson"]
+    breakout = next(e for e in packet["events"] if e["kind"] == "breakout")
+    assert "added_tonight" not in breakout  # only next to the event the add acted on
+    assert LID not in json.dumps(packet) and LEAGUE.name not in json.dumps(packet)
+    assert later.decisions[0].decision.reason == "no add: one backup for Turner is enough"
+    (_, second) = load_night(home / "nights", FDATE)
+    assert second.inputs.leagues[0].added_for == ((TURNER_OUT, "Mitchell Robinson"),)
+
+
+def test_a_replay_hands_claude_the_adds_made_for_an_event_as_the_night_did(home):
+    w = backups_world(home)
+    w.run(backups(Yahoo()))
+    w.run(backups(Yahoo()), now=NOW + timedelta(minutes=15))
+    claude = Adviser(ADD_ROBINSON, NOBODY)
+    passes = replay(home / "nights", FDATE, (), claude)
+    assert claude.packets == w.adviser.packets  # the same packets, the add named in the second
+    assert turner_in(claude.packets[1])["added_tonight"] == ["Mitchell Robinson"]
+    recorded = replay(home / "nights", FDATE, ())  # with the answers Claude gave that night
+    for lines in (replay_lines(passes), replay_lines(recorded)):
+        assert [line.endswith("[same as the night]") for line in lines] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("yahoo", "named"),
+    [
+        (LiveYahoo(), ["Mitchell Robinson"]),
+        (
+            LiveYahoo(error=AddDropUnconfirmed(LID, AddDrop(LID, ROBINSON, NESMITH), 1, "timeout")),
+            ["Mitchell Robinson"],
+        ),
+        (LiveYahoo(AddDropResult(False, 2, "Yahoo did not keep the add/drop", ())), None),
+    ],
+    ids=["saved", "unconfirmed", "rejected"],
+)
+def test_a_live_add_is_named_for_its_event_unless_yahoo_refused_it(home, yahoo, named):
+    w = backups_world(home, live=True)
+    (d,) = w.run(backups(yahoo), cfg=LIVE).decisions
+    assert d.sent and d.decision.events == (TURNER_OUT,)
+    w.run(backups(LiveYahoo()), cfg=LIVE, now=NOW + timedelta(minutes=15))
+    assert turner_in(w.adviser.packets[1]).get("added_tonight") == named
+
+
+def test_an_add_in_another_league_is_never_named_in_this_leagues_packet(home):
+    w = backups_world(home)
+    # Another roto league added a backup for the same event earlier tonight.
+    w.store.log(
+        adds_runner.DECISION,
+        {
+            "fdate": FDATE.isoformat(),
+            "league": "9001",
+            "add": {"id": "1", "name": "Their Add"},
+            "event_keys": [TURNER_OUT],
+            "outcome": "shadow",
+        },
+        NOW - timedelta(minutes=30),
+    )
+    w.run(backups(Yahoo()))
+    assert "added_tonight" not in turner_in(w.adviser.packets[0])
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.leagues[0].added_for == ()
+    # After this pass, each league holds only its own add.
+    taken = w.watcher._taken(NOW, FDATE, [LID, "9001"])
+    assert taken[LID].added_for == [(TURNER_OUT, "Mitchell Robinson")]
+    assert taken["9001"].added_for == [(TURNER_OUT, "Their Add")]
+
+
+def test_a_recording_or_a_decision_from_before_event_keys_still_reads(home):
+    w = backups_world(home)
+    # An add logged by the previous version this same night: no event keys.
+    w.store.log(
+        adds_runner.DECISION,
+        {"fdate": FDATE.isoformat(), "league": LID, "add": {"id": "1", "name": "Old Add"}},
+        NOW - timedelta(minutes=30),
+    )
+    w.run(backups(Yahoo()))
+    assert "added_tonight" not in turner_in(w.adviser.packets[0])
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    raw = json.loads(gzip.decompress((folder / "inputs.json.gz").read_bytes()))
+    del raw["leagues"][0]["added_for"]
+    (folder / "inputs.json.gz").write_bytes(gzip.compress(json.dumps(raw).encode()))
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.leagues[0].added_for == ()
+
+
+def test_every_add_made_for_one_event_tonight_is_named_on_it_in_order():
+    breakout = "breakout:1642276:0022600300"  # Kuzma's, the event the recorded pages offer
+    inputs = PassInputs(
+        at=NOW,
+        fdate=FDATE,
+        games=(parse_boxscore(BOX),),
+        posts=(),
+        droppable=(Droppable(1, LID, "Aaron Nesmith", "owner", None),),
+        leagues=(
+            LeagueRead(
+                LEAGUE,
+                (ROTO / "live" / "team_2902.html").read_text(),
+                (ROTO / "adds" / "players_2902.html").read_text(),
+                2,
+                added_for=((breakout, "First Add"), (TURNER_OUT, "Other"), (breakout, "Second")),
+            ),
+        ),
+        adds_tonight=2,
+        adds_per_league_day=3,
+        adds_per_night=None,
+    )
+    adviser = Adviser()
+    decide_pass(inputs, (), adviser, timeout_s=1)
+    (event,) = [e for e in adviser.packets[0]["events"] if e["key"] == breakout]
+    assert event["added_tonight"] == ["First Add", "Second"]
+
+
+def test_one_leagues_adds_stay_out_of_a_later_leagues_packet_in_the_same_pass():
+    """Verifier pass 2 on PR #47 (C2): ``added_tonight`` is built afresh for each league."""
+    breakout = "breakout:1642276:0022600300"
+    other = replace(LEAGUE, league_id="9001", team_id="3")
+    team = (ROTO / "live" / "team_2902.html").read_text()
+    players = (ROTO / "adds" / "players_2902.html").read_text()
+    inputs = PassInputs(
+        at=NOW,
+        fdate=FDATE,
+        games=(parse_boxscore(BOX),),
+        posts=(),
+        droppable=(
+            Droppable(1, LID, "Aaron Nesmith", "owner", None),
+            Droppable(2, "9001", "Aaron Nesmith", "owner", None),
+        ),
+        leagues=(  # 9001, read first, added for the breakout tonight; 2902 did not
+            LeagueRead(other, team, players, 1, added_for=(AddedFor(breakout, "Their Add"),)),
+            LeagueRead(LEAGUE, team, players, 0),
+        ),
+        adds_tonight=1,
+        adds_per_league_day=3,
+        adds_per_night=None,
+    )
+    adviser = Adviser()
+    decide_pass(inputs, (), adviser, timeout_s=1)
+    first, second = (
+        {e["key"]: e.get("added_tonight") for e in packet["events"]} for packet in adviser.packets
+    )
+    assert first[breakout] == ["Their Add"]
+    assert second[breakout] is None

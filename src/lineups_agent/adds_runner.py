@@ -36,7 +36,7 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
 from lineups_agent import fixture_sanitize, paths
@@ -77,6 +77,7 @@ from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import ParseError, parse_free_agents, parse_team_page
 
 __all__ = [
+    "AddedFor",
     "AddsWatcher",
     "LeagueDecision",
     "LeagueRead",
@@ -133,6 +134,13 @@ class _Adviser(Protocol):
     ) -> AddAnswer | NoAnswer: ...
 
 
+class AddedFor(NamedTuple):
+    """An add made tonight in one league, and one event it acted on."""
+
+    event: str  # ``Event.key``
+    player: str  # the added player's name, as the free-agent list gives it
+
+
 @dataclass(frozen=True)
 class LeagueRead:
     """One roto league as a pass read it."""
@@ -143,6 +151,7 @@ class LeagueRead:
     adds_today: int  # adds in this league this fantasy day before the pass
     added: tuple[str, ...] = ()  # Yahoo ids added today: no longer free agents
     dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped
+    added_for: tuple[AddedFor, ...] = ()  # the adds made here tonight, for Claude
 
 
 @dataclass(frozen=True)
@@ -275,6 +284,9 @@ def decide_pass(
         read, page, agents = item
         lid = read.league.league_id
         dropped = {normalize_name(n) for n in read.dropped}
+        added_tonight: dict[str, list[str]] = {}
+        for key, player in read.added_for:
+            added_tonight.setdefault(key, []).append(player)
         decision = decide_add(
             adviser,  # type: ignore[arg-type]  # any object with AddAdviser.decide
             read.league,
@@ -294,6 +306,7 @@ def decide_pass(
             timeout_s=timeout_s,
             now=inputs.at,
             games=inputs.games,
+            added_tonight=added_tonight,
         )
         evidence = _evidence(decision.add, events) if decision.add else ()
         if decision.add is not None:
@@ -393,6 +406,7 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
                 adds_today=item["adds_today"],
                 added=tuple(item["added"]),
                 dropped=tuple(item["dropped"]),
+                added_for=tuple(AddedFor(*a) for a in item.get("added_for", ())),
             )
         )
     return PassInputs(
@@ -423,6 +437,7 @@ def _decision_json(d: LeagueDecision) -> dict:
         "confidence": x.answer.confidence if x.answer else None,
         "horizon_days": x.answer.horizon_days if x.answer else None,
         "evidence": list(d.evidence),
+        "event_keys": list(x.events),
         "outcome": d.outcome,
         "sent": d.sent,
         "saved": d.saved,
@@ -885,7 +900,9 @@ class AddsWatcher:
         page = parse_team_page(team, lid, lg.team_id, base.fdate, tz)
         self.upkeep(lg, page, base.at)
         t = taken or _Taken()
-        return LeagueRead(lg, team, players, t.count, tuple(t.added), tuple(t.dropped))
+        return LeagueRead(
+            lg, team, players, t.count, tuple(t.added), tuple(t.dropped), tuple(t.added_for)
+        )
 
     def upkeep(self, league: LeagueInfo, page: TeamPage, now: datetime) -> None:
         """Droppable upkeep after a whole-roster read: retire who left the team. Never
@@ -915,7 +932,8 @@ class AddsWatcher:
         """Per league, the adds of fantasy date ``fdate`` so far: a shadow "would add" and a
         live save that reached Yahoo (a POST left), never one that was not sent. A sent one
         counts once, by the ``adds:<league>`` counter (which ``lineups adds-once`` bumps too)
-        or by the pass's record, whichever says more."""
+        or by the pass's record, whichever says more. Each add Yahoo has or may have kept (a
+        shadow one too) is kept with the events it acted on, for the next packets."""
         taken: dict[str, _Taken] = {lid: _Taken() for lid in leagues}
         for e in self._store.events(now - timedelta(days=2), [DECISION]):
             p = e["payload"]
@@ -928,6 +946,8 @@ class AddsWatcher:
             t.added.append(p["add"]["id"])
             if p.get("drop"):
                 t.dropped.append(p["drop"]["name"])
+            if _made(p):
+                t.added_for += [AddedFor(k, p["add"]["name"]) for k in p.get("event_keys", ())]
             if shadow:
                 t.shadow += 1
             else:
@@ -1115,12 +1135,20 @@ def _hand_off(
     return replace(d, outcome=done.line, sent=done.sent, saved=done.saved)
 
 
+def _made(p: Mapping[str, Any]) -> bool:
+    """A recorded add that Yahoo has or may have kept: a shadow one (as a real one would
+    be), a kept save, or one that left and could not be checked; never one Yahoo refused."""
+    outcome = str(p.get("outcome", "shadow"))
+    return outcome == "shadow" or bool(p.get("saved")) or outcome.startswith(UNCONFIRMED)
+
+
 @dataclass
 class _Taken:
     """One league's adds so far tonight (``AddsWatcher._taken``)."""
 
     added: list[str] = field(default_factory=list)  # Yahoo ids: no longer free agents
     dropped: list[str] = field(default_factory=list)  # names: no longer to be dropped
+    added_for: list[AddedFor] = field(default_factory=list)
     shadow: int = 0  # shadow "would add"s
     sent: int = 0  # live saves that reached Yahoo, by the pass's record
     counted: int = 0  # the ``adds:<league>`` counter

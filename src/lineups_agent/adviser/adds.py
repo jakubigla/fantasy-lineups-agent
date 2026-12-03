@@ -42,6 +42,7 @@ class AddDecision:
     answer: AddAnswer | None  # Claude's, when it answered
     reason: str  # one line for the summary: Claude's reason, or why nothing is added
     problems: tuple[str, ...] = ()  # validate's, when Claude's add was rejected
+    events: tuple[str, ...] = ()  # with ``add``: the keys of the events it acted on
 
 
 def _posts(
@@ -70,6 +71,7 @@ def decide_add(
     now: datetime,
     games: Sequence[NbaBoxScore] = (),
     standings: Mapping[str, object] | None = None,
+    added_tonight: Mapping[str, Sequence[str]] | None = None,
 ) -> AddDecision:
     """At most one add for ``league``, checked against ``page`` and ``free_agents``, the
     team page and free-agent list just read.
@@ -77,7 +79,9 @@ def decide_add(
     ``droppable`` is the league's droppable list; ``adds_today`` the adds made in this
     league this fantasy day and ``adds_tonight`` those in every league tonight, checked
     against ``caps``. ``sources`` give the posts since ``since``; ``games`` tonight's box
-    scores. Claude is asked only when an add could pass.
+    scores. ``added_tonight``: event key -> the players already added in this league tonight
+    for that event, so Claude weighs a second add for one absence knowingly. Claude is asked
+    only when an add could pass.
     """
     lid = league.league_id
 
@@ -101,7 +105,9 @@ def decide_add(
 
     names = [c.agent.name for c in found] + [e.player for c in found for e in c.events]
     posts = _posts(sources, since, names)
-    packet = build_add_packet(found, drops, open_spot, posts, now, standings)
+    packet = build_add_packet(
+        found, drops, open_spot, posts, now, standings, added_tonight=added_tonight
+    )
     answer = adviser.decide(lid, packet, timeout_s, now.date())
     if isinstance(answer, NoAnswer):
         return none(f"no add: no answer from Claude ({answer.reason}: {answer.detail})")
@@ -120,6 +126,7 @@ def decide_add(
     )
     if problems:
         return none("no add, Claude's choice rejected: " + "; ".join(problems), answer, problems)
-    add = next(a for a in free_agents if a.yahoo_id == answer.add_id)
+    chosen = next(c for c in found if c.agent.yahoo_id == answer.add_id)  # validate_add: one
     drop = next((r for r in page.rows if r.yahoo_id == answer.drop_id), None)
-    return AddDecision(lid, add, drop, answer, answer.reason)
+    keys = tuple(e.key for e in chosen.events)
+    return AddDecision(lid, chosen.agent, drop, answer, answer.reason, events=keys)
