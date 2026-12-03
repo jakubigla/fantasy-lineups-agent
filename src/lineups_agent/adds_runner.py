@@ -36,7 +36,7 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 from zoneinfo import ZoneInfo
 
 from lineups_agent import fixture_sanitize, paths
@@ -77,6 +77,7 @@ from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import ParseError, parse_free_agents, parse_team_page
 
 __all__ = [
+    "AddedFor",
     "AddsWatcher",
     "LeagueDecision",
     "LeagueRead",
@@ -133,6 +134,13 @@ class _Adviser(Protocol):
     ) -> AddAnswer | NoAnswer: ...
 
 
+class AddedFor(NamedTuple):
+    """An add made tonight in one league, and one event it acted on."""
+
+    event: str  # ``Event.key``
+    player: str  # the added player's name, as the free-agent list gives it
+
+
 @dataclass(frozen=True)
 class LeagueRead:
     """One roto league as a pass read it."""
@@ -143,8 +151,7 @@ class LeagueRead:
     adds_today: int  # adds in this league this fantasy day before the pass
     added: tuple[str, ...] = ()  # Yahoo ids added today: no longer free agents
     dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped
-    # (event key, player): each add made tonight and an event it acted on, for Claude.
-    added_for: tuple[tuple[str, str], ...] = ()
+    added_for: tuple[AddedFor, ...] = ()  # the adds made here tonight, for Claude
 
 
 @dataclass(frozen=True)
@@ -399,7 +406,7 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
                 adds_today=item["adds_today"],
                 added=tuple(item["added"]),
                 dropped=tuple(item["dropped"]),
-                added_for=tuple((k, p) for k, p in item.get("added_for", ())),
+                added_for=tuple(AddedFor(*a) for a in item.get("added_for", ())),
             )
         )
     return PassInputs(
@@ -940,7 +947,7 @@ class AddsWatcher:
             if p.get("drop"):
                 t.dropped.append(p["drop"]["name"])
             if _made(p):
-                t.added_for += [(key, p["add"]["name"]) for key in p.get("event_keys", ())]
+                t.added_for += [AddedFor(k, p["add"]["name"]) for k in p.get("event_keys", ())]
             if shadow:
                 t.shadow += 1
             else:
@@ -1141,7 +1148,7 @@ class _Taken:
 
     added: list[str] = field(default_factory=list)  # Yahoo ids: no longer free agents
     dropped: list[str] = field(default_factory=list)  # names: no longer to be dropped
-    added_for: list[tuple[str, str]] = field(default_factory=list)  # (event key, player)
+    added_for: list[AddedFor] = field(default_factory=list)
     shadow: int = 0  # shadow "would add"s
     sent: int = 0  # live saves that reached Yahoo, by the pass's record
     counted: int = 0  # the ``adds:<league>`` counter

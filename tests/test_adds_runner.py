@@ -1613,6 +1613,30 @@ def test_a_live_add_is_named_for_its_event_unless_yahoo_refused_it(home, yahoo, 
     assert turner_in(w.adviser.packets[1]).get("added_tonight") == named
 
 
+def test_an_add_in_another_league_is_never_named_in_this_leagues_packet(home):
+    w = backups_world(home)
+    # Another roto league added a backup for the same event earlier tonight.
+    w.store.log(
+        adds_runner.DECISION,
+        {
+            "fdate": FDATE.isoformat(),
+            "league": "9001",
+            "add": {"id": "1", "name": "Their Add"},
+            "event_keys": [TURNER_OUT],
+            "outcome": "shadow",
+        },
+        NOW - timedelta(minutes=30),
+    )
+    w.run(backups(Yahoo()))
+    assert "added_tonight" not in turner_in(w.adviser.packets[0])
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.leagues[0].added_for == ()
+    # After this pass, each league holds only its own add.
+    taken = w.watcher._taken(NOW, FDATE, [LID, "9001"])
+    assert taken[LID].added_for == [(TURNER_OUT, "Mitchell Robinson")]
+    assert taken["9001"].added_for == [(TURNER_OUT, "Their Add")]
+
+
 def test_a_recording_or_a_decision_from_before_event_keys_still_reads(home):
     w = backups_world(home)
     # An add logged by the previous version this same night: no event keys.

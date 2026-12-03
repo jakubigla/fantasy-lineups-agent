@@ -262,8 +262,8 @@ as fixtures are). Its `requests.json` lists every request of the pass as
 `[method, url, "sent" | "blocked: <reason>"]`, Yahoo's as the guarded browser handed them on or
 blocked them; in live the add/drop POST shows as `sent`, and `result.json` holds what each save
 did (`outcome`, `sent`, `saved`) and the events each add acted on (`event_keys`).
-`uv run lineups adds-replay 2026-12-02` decides that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
-`claude_daily_cap`).
+`uv run lineups adds-replay 2026-12-02` decides that night again with the answers Claude gave;
+`--claude` asks Claude again (it counts against `claude_daily_cap`).
 
 </details>
 
