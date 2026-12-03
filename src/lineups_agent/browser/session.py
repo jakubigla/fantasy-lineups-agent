@@ -241,8 +241,13 @@ STARTUP_CHECK_URL = "https://lineups-agent.invalid/"
 STARTUP_CHECK_HTML = "<!doctype html><title>startup check</title>"
 # The startup check: the name of each API above that a page script still reaches, [] when
 # none. A getter left on its prototype throws as it is read there: it is still reachable.
+# A page that is no secure context hides most of them whether removed or not: it fails.
+NO_SECURE_CONTEXT = "(the check page is no secure context)"
+NO_ANSWER = "(the check page gave no list)"
 PRESENT_APIS_JS = (
-    "(() => { const present = [];"
+    "(() => { if (globalThis.isSecureContext !== true) return ["
+    + json.dumps(NO_SECURE_CONTEXT)
+    + "]; const present = [];"
     " for (const [label, path, name] of "
     + json.dumps(
         [[name, [], name] for name in (*UNGUARDED_APIS, *ABSENT_APIS)]
@@ -651,6 +656,8 @@ def _require_unguarded_apis_gone(context: Any, page: Any, account: Account) -> N
     context.route("**/*", _answer_check)
     page.goto(STARTUP_CHECK_URL)
     present = page.evaluate(PRESENT_APIS_JS)
+    if not isinstance(present, list):
+        raise UnguardedApisPresent(account, [NO_ANSWER])
     if present:
         raise UnguardedApisPresent(account, present)
     context.unroute("**/*", _answer_check)

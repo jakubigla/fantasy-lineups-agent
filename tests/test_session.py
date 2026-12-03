@@ -1453,6 +1453,17 @@ def test_an_init_script_that_leaves_one_api_in_place_starts_no_session(
         pass
 
 
+@pytest.mark.browser
+def test_a_check_page_that_is_no_secure_context_starts_no_session(home, proxy, monkeypatch):
+    # Plain http hides WebTransport, the worklets and the rest whether removed or not.
+    monkeypatch.setattr(session_mod, "STARTUP_CHECK_URL", f"http://{CHECK_HOST}/")
+    stub = Stub({TEAM_URL: html(TEAM_HTML)})
+    with pytest.raises(UnguardedApisPresent) as raised:
+        open_session(stub, proxy).__enter__()
+    assert raised.value.present == ["(the check page is no secure context)"]
+    assert stub.seen == [] and not any(CHECK_HOST in seen for seen in LocalProxy.seen)
+
+
 # A later Chrome with Shared Storage or Protected Audience, stood in for by a script that
 # runs after the session's own init script.
 ADDED = {
@@ -3034,9 +3045,9 @@ class _FakeChrome:
         log = cdp.log
         self.browser_cdp = _FakeCdp(log=log, prefix="browser ")
         # What the startup check finds still reachable on the first page.
-        self.present: list[str] = []
+        self.present: object = []
 
-        def evaluate(script: str) -> list[str]:
+        def evaluate(script: str) -> object:
             log.append("evaluate" if script == session_mod.PRESENT_APIS_JS else script)
             return self.present
 
@@ -3206,6 +3217,16 @@ def test_a_session_starts_only_once_its_first_page_reaches_no_unguarded_api(home
     ]
     with ProfileLock(paths.profile_dir("roto")):
         pass
+
+
+@pytest.mark.parametrize("answer", [None, {}, "", 0])
+def test_a_startup_check_that_gives_no_list_starts_no_session(home, monkeypatch, answer):
+    chrome = fake_chrome(monkeypatch)
+    chrome.present = answer
+    with pytest.raises(UnguardedApisPresent) as raised:
+        BrowserSession("h2h", OWN, FAST).__enter__()
+    assert raised.value.present == ["(the check page gave no list)"]
+    assert navigations(chrome) == []
 
 
 def test_the_startup_checks_route_answers_its_page_and_refuses_everything_else():
