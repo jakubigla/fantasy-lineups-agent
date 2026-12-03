@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo
 
 from lineups_agent import fixture_sanitize, paths
 from lineups_agent.adds_once import adds_counter
-from lineups_agent.adds_writer import Written
+from lineups_agent.adds_writer import UNCONFIRMED, Written
 from lineups_agent.adviser.adds import AddDecision, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.browser.session import (
@@ -547,7 +547,8 @@ def replay(
 
 def decision_line(at: str, d: Mapping[str, Any]) -> str:
     """One recorded decision as the summary shows it: what was (or would be) added and
-    dropped, why, and in live what the save did."""
+    dropped, why, and in live what the save did: "may have added" when it left but could
+    not be checked, so Yahoo may have kept it."""
     where = d.get("league_name") or d["league"]
     if d.get("add"):
         drop = f" for {d['drop']['name']}" if d.get("drop") else " into an open spot"
@@ -555,6 +556,8 @@ def decision_line(at: str, d: Mapping[str, Any]) -> str:
             verb = "would add"
         else:
             verb = "added" if d.get("saved") else "did not add"
+            if not d.get("saved") and str(d.get("outcome")).startswith(UNCONFIRMED):
+                verb = "may have added"
         parts = [d["reason"]]
         if d.get("evidence"):
             parts.append("evidence: " + "; ".join(d["evidence"]))

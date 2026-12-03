@@ -1298,7 +1298,7 @@ def test_a_live_pass_saves_the_validated_add_and_counts_lists_and_names_it(home)
         ),
         (
             LiveYahoo(error=AddDropUnconfirmed(LID, AddDrop(LID, KUZMA, NESMITH), 1, "timeout")),
-            "unconfirmed: timeout; check the roster on Yahoo",
+            "unconfirmed: timeout; Yahoo may have kept it: check the team page",
             True,
         ),
         (
@@ -1325,7 +1325,9 @@ def test_a_live_save_that_did_not_hold_says_why_and_counts_only_if_it_left(
     assert w.store.count(f"adds:{LID}", FDATE) == int(sent)
     assert not [e for e in w.droppable.droppable(LID, FDATE) if e.player == "Kyle Kuzma"]
     lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
-    assert lines[0].startswith("04:30 did not add Kyle Kuzma for Aaron Nesmith in League 7")
+    # One that left but could not be checked may be on Yahoo: the summary says so.
+    verb = "may have added" if outcome.startswith("unconfirmed") else "did not add"
+    assert lines[0].startswith(f"04:30 {verb} Kyle Kuzma for Aaron Nesmith in League 7")
     assert lines[0].endswith(f" ({outcome})")
     # A save that left counts for the rest of the day, its player and drop off the table;
     # one that never left is decided again.
@@ -1424,3 +1426,36 @@ def test_shadow_never_reaches_the_writer_even_with_one(home):
     result = w.run(yahoo, cfg=SHADOW)
     assert result.decisions[0].outcome == "shadow" and result.added == ()
     assert not any(m in ("EXPECT", "SUBMIT") for m, _ in yahoo.log)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "sent", "saved", "verb"),
+    [
+        ("shadow", False, False, "would add"),
+        ("saved", True, True, "added"),
+        ("not saved: Yahoo did not keep the add/drop", True, False, "did not add"),
+        ("not sent: yielded to a lineup check", False, False, "did not add"),
+        (
+            "unconfirmed: timeout; Yahoo may have kept it: check the team page",
+            True,
+            False,
+            "may have added",
+        ),
+    ],
+)
+def test_the_summary_says_what_each_live_save_did(outcome, sent, saved, verb):
+    """Verifier V12 (PR #36 pass 3): a save that left but could not be checked is never
+    "did not add": Yahoo may have kept it, and the line says to check the team page."""
+    d = {
+        "league": LID,
+        "league_name": "League 7",
+        "add": {"id": KUZMA, "name": "Kyle Kuzma"},
+        "drop": {"id": NESMITH, "name": "Aaron Nesmith"},
+        "reason": "Turner is out",
+        "outcome": outcome,
+        "sent": sent,
+        "saved": saved,
+    }
+    line = decision_line("02:15", d)
+    assert line.startswith(f"02:15 {verb} Kyle Kuzma for Aaron Nesmith in League 7 — ")
+    assert line.endswith(")" if outcome != "shadow" else "Turner is out")

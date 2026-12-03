@@ -24,9 +24,12 @@ from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.models import LeagueInfo
 from lineups_agent.state import StateStore
 
-__all__ = ["LiveWriter", "Written"]
+__all__ = ["UNCONFIRMED", "LiveWriter", "Written"]
 
 log = logging.getLogger(__name__)
+
+# How the line of a save that left but could not be checked starts: Yahoo may have kept it.
+UNCONFIRMED = "unconfirmed"
 
 
 @dataclass(frozen=True)
@@ -71,7 +74,10 @@ class LiveWriter:
             )
         except AddDropUnconfirmed as exc:
             self._count(lid, fdate)
-            return Written(f"unconfirmed: {exc.reason}; check the roster on Yahoo", sent=True)
+            return Written(
+                f"{UNCONFIRMED}: {exc.reason}; Yahoo may have kept it: check the team page",
+                sent=True,
+            )
         except Exception as exc:  # noqa: BLE001 - nothing left the machine (submit_add_drop)
             log.warning("adds: league %s: add/drop not sent: %s", lid, exc)
             return Written(f"not sent: {exc}")
