@@ -300,7 +300,7 @@ def test_the_watcher_hands_yahoo_only_a_page_read(home):
         seen.append(yahoo)
 
     w.watcher.run(NOW, SHADOW, opener)
-    reading = adds_runner._Reading(seen[0])
+    reading = adds_runner._Reading(seen[0], lambda: None)
     assert [n for n in dir(reading) if not n.startswith("_")] == ["fetch"]
 
 
@@ -1726,32 +1726,61 @@ def test_one_leagues_adds_stay_out_of_a_later_leagues_packet_in_the_same_pass():
 
 MALUACH, BAILEY = "10447", "10462"  # a free agent in the league; on the team (Ace Bailey)
 EARLY = datetime(2026, 11, 28, 23, 0, tzinfo=UTC).astimezone(WARSAW)  # 2 h before the tip
-LOW = TrendRule(min_adds=1000)  # Ace Bailey's 1,308 adds pass too
+HOUR = timedelta(hours=1)
+LOW = TrendRule(min_adds=1000, max_rostered=100)  # Ace Bailey (1,308 adds, 71%) passes too
+QUIET = TrendRule(min_adds=100_000, max_rostered=100)  # nobody's adds pass
+NO_ADD = replace(ANSWER, add_id=None, drop_id=None, reason="thin evidence")
+TODAY_LOCAL = NOW.date()  # the roto page counter's day (local, Warsaw)
 
 
 @pytest.fixture
 def no_event(monkeypatch):
-    """Tonight's one game has not started: no box score, so no NBA event."""
+    """Tonight's one game has not started, and its box score lists nobody: no NBA event."""
     board = {"scoreboard": {"games": [{**BOARD["scoreboard"]["games"][0], "gameStatus": 1}]}}
+    quiet = {**BOX, "game": {**BOX["game"], "gameStatus": 1}}
+    for team in ("homeTeam", "awayTeam"):
+        quiet["game"][team] = {**quiet["game"][team], "players": []}
     real = Transport.__call__
 
     def calm(self, req, timeout_s):
         if req.full_url.endswith("todaysScoreboard_00.json"):
             self.requests.append(req)
             return json.dumps(board).encode()
+        if req.full_url.endswith("boxscore_0022600300.json"):
+            self.requests.append(req)
+            return json.dumps(quiet).encode()
         return real(self, req, timeout_s)
 
     monkeypatch.setattr(Transport, "__call__", calm)
 
 
-def trending(home, rule=LOW, answer=None):
-    return World(home, adviser=Adviser(answer or replace(ANSWER, add_id=MALUACH)), trends=rule)
+def trending(home, rule=LOW, *answers, **kw):
+    return World(home, adviser=Adviser(*(answers or (NO_ADD,))), trends=rule, **kw)
+
+
+def edited(yahoo: "Yahoo", url: str, name: str, old: str, new: str) -> "Yahoo":
+    """``yahoo`` with ``old`` changed to ``new`` in ``name``'s row of the page at ``url``."""
+    html = yahoo.pages[url]
+    at = html.index(old, html.index(f">{name}<"))
+    yahoo.pages[url] = html[:at] + new + html[at + len(old) :]
+    return yahoo
+
+
+def maluach_adds(adds: int = 1998) -> "Yahoo":
+    """The trends page with Khaman Maluach's row alone, at ``adds`` adds today."""
+    yahoo = Yahoo()
+    html = yahoo.pages[urls.trends()]
+    start, end = html.index("<tbody>") + len("<tbody>"), html.index("</tbody>")
+    rows = ["<tr" + r for r in html[start:end].split("<tr")[1:]]
+    (row,) = [r for r in rows if ">Khaman Maluach<" in r]
+    yahoo.pages[urls.trends()] = html[:start] + row + html[end:]
+    return edited(yahoo, urls.trends(), "Khaman Maluach", "<div>1998</div>", f"<div>{adds}</div>")
 
 
 def test_a_trending_free_agent_is_a_candidate_with_no_event_and_a_rostered_one_is_not(
     home, no_event
 ):
-    w = trending(home)
+    w = trending(home, LOW, replace(ANSWER, add_id=MALUACH))
     result = w.run(now=EARLY)
 
     assert result.result == "ok" and result.unread == ()
@@ -1772,17 +1801,22 @@ def test_a_trending_free_agent_is_a_candidate_with_no_event_and_a_rostered_one_i
     (d,) = result.decisions
     assert d.decision.add.yahoo_id == MALUACH and d.outcome == "shadow"
     assert d.evidence == ("Khaman Maluach: +1,998 adds today, 36% rostered",)
+    assert d.trend_call and (MALUACH, 1998) in d.trends_asked
     assert "trending" in {e.kind for e in result.events}
+    assert w.store.count(adds_runner.TREND_CALLS, FDATE) == 1
 
 
-def test_a_free_agent_lists_daily_rise_counts_where_there_is_no_previous_read(home, no_event):
+def test_a_free_agent_lists_daily_rise_counts_on_a_pass_that_reads_the_leagues(home, no_event):
     """Kyle Kuzma's 995 adds are short of the rule; the league's free-agent list says his %
-    rostered rose by 12 today, which, with no previous read, is the rise (15% → 27%)."""
-    yahoo = Yahoo()
-    page = urls.free_agents(LID)
-    old = '<div>25% (<span class="F-negative">-1</span>)</div>'
-    assert old in yahoo.pages[page]
-    yahoo.pages[page] = yahoo.pages[page].replace(old, "<div>25% (+12)</div>", 1)
+    rostered rose by 12 today, which, with no read before, is the rise (15% → 27%). The
+    page's own trends opened the leagues: the list's rise never does by itself."""
+    yahoo = edited(
+        Yahoo(),
+        urls.free_agents(LID),
+        "Kyle Kuzma",
+        '<div>25% (<span class="F-negative">-1</span>)</div>',
+        "<div>25% (+12)</div>",
+    )
     w = trending(home)
     w.run(yahoo=yahoo, now=EARLY)
     (packet,) = w.adviser.packets
@@ -1792,34 +1826,190 @@ def test_a_free_agent_lists_daily_rise_counts_where_there_is_no_previous_read(ho
 
 
 def test_nothing_trending_and_no_event_reads_only_the_trends_page(home, no_event):
-    w = trending(home, rule=TrendRule(min_adds=100_000, min_rise=101))
+    w = trending(home, QUIET)
     result = w.run(now=EARLY)
     assert result.result == "ok" and result.decisions == () and result.events == ()
     assert w.yahoo.log == [("GET", urls.trends())] and w.adviser.packets == []
     assert [r[:2] for r in result.requests if "yahoo.com" in r[1]] == [("GET", urls.trends())]
     (recorded,) = load_night(home / "nights", FDATE)
     assert len(recorded.inputs.trends) == 50 and recorded.inputs.trends_before == ()
-    assert recorded.inputs.trend_rule == TrendRule(min_adds=100_000, min_rise=101)
+    assert recorded.inputs.trend_rule == QUIET
 
 
-def test_a_surge_is_asked_about_once_and_the_next_pass_compares_with_this_read(home, no_event):
+def test_the_trends_page_is_read_at_most_once_an_hour(home, no_event):
+    w = trending(home, QUIET)
+    reads = []
+    for minutes in (0, 15, 30, 45, 60, 75):
+        w.run(now=EARLY + timedelta(minutes=minutes))
+        reads += [(minutes, url) for _, url in w.yahoo.log]
+    assert reads == [(0, urls.trends()), (60, urls.trends())]
+    assert w.opener.opened == 0  # the 75-minute pass opened no session either
+    last = load_night(home / "nights", FDATE)[-1]
+    assert len(last.inputs.trends) == 50 and len(last.inputs.trends_before) == 50
+
+
+def test_a_pass_with_nba_events_offers_the_last_reads_trends_without_reading_it(home):
+    w = trending(home, LOW, ANSWER)
+    yahoo = Yahoo()
+    del yahoo.pages[urls.team(LID, "5", FDATE)]
+    w.run(yahoo=yahoo, now=NOW)  # the page read, the league not: Maluach still to decide on
+    w.run(now=NOW + timedelta(minutes=15))  # the read is not due: the events read the league
+    assert w.yahoo.log == [("GET", urls.team(LID, "5", FDATE)), ("GET", urls.free_agents(LID))]
+    (packet,) = w.adviser.packets
+    assert {KUZMA, MALUACH} <= {c["id"] for c in packet["candidates"]}
+
+
+def test_a_trend_claude_did_not_answer_comes_back_on_the_next_read(home, no_event):
+    """r1: Claude fails (cap, timeout, usage limit): no decision, so the league hears about
+    the player again once the leagues are read for a trend again."""
+    w = trending(home, LOW, NoAnswer("cap", "10/10 calls today"), NO_ADD)
+    first = w.run(now=EARLY)
+    (d,) = first.decisions
+    assert "no answer from Claude" in d.decision.reason and d.trends_asked == ()
+    assert w.run(now=EARLY + timedelta(minutes=15)).decisions == ()  # no read due
+    again = w.run(now=EARLY + HOUR)
+    assert len(w.adviser.packets) == 2
+    assert MALUACH in {c["id"] for c in w.adviser.packets[-1]["candidates"]}
+    assert again.decisions[0].trends_asked != ()
+
+
+def test_a_league_that_decided_on_a_trend_hears_again_only_once_his_adds_double(home, no_event):
+    w = trending(home)
+    w.run(yahoo=maluach_adds(), now=EARLY)  # Claude: nobody
+    second = w.run(yahoo=maluach_adds(3995), now=EARLY + HOUR)
+    assert w.yahoo.log == [("GET", urls.trends())] and second.decisions == ()
+    third = w.run(yahoo=maluach_adds(3996), now=EARLY + 2 * HOUR)  # twice his 1,998
+    assert len(w.adviser.packets) == 2
+    (d,) = third.decisions
+    assert (MALUACH, 3996) in d.trends_asked
+    assert "+3,996 adds today" in json.dumps(w.adviser.packets[-1])
+
+
+def test_a_trend_in_a_league_that_could_not_be_read_comes_back(home, no_event):
+    yahoo = Yahoo()
+    del yahoo.pages[urls.team(LID, "5", FDATE)]
+    w = trending(home)
+    first = w.run(yahoo=yahoo, now=EARLY)
+    assert first.unread == ((LID, "could not read Yahoo: roto fetch failed: 404"),)
+    assert w.adviser.packets == []
+    w.run(now=EARLY + HOUR)
+    assert len(w.adviser.packets) == 1
+
+
+def test_a_trending_player_on_waivers_comes_back_once_he_is_a_free_agent(home, no_event):
+    on_waivers = edited(
+        Yahoo(), urls.free_agents(LID), "Khaman Maluach", 'hidden;">FA<', 'hidden;">W (Dec 3)<'
+    )
+    w = trending(home, TrendRule(min_adds=1900, max_rostered=100))  # Maluach alone
+    first = w.run(yahoo=on_waivers, now=EARLY)
+    assert w.adviser.packets == [] and first.decisions[0].trends_asked == ()
+    w.run(now=EARLY + HOUR)
+    assert [c["id"] for c in w.adviser.packets[-1]["candidates"]] == [MALUACH]
+
+
+def test_a_trend_the_rules_decided_on_is_settled_without_claude(home, no_event):
+    capped = replace(SHADOW, adds=replace(SHADOW.adds, adds_per_league_day=0))
+    w = trending(home)
+    first = w.run(yahoo=maluach_adds(), cfg=capped, now=EARLY)
+    (d,) = first.decisions
+    assert d.decision.reason.startswith("no add:") and not d.trend_call
+    assert w.adviser.packets == [] and d.trends_asked == ((MALUACH, 1998),)
+    w.run(yahoo=maluach_adds(), now=EARLY + HOUR)
+    assert w.yahoo.log == [("GET", urls.trends())]  # settled: no league read for it
+
+
+def test_trend_only_add_calls_stop_at_their_cap(home, no_event):
+    w = trending(home, trend_calls=2)
+    w.store.bump(adds_runner.TREND_CALLS, FDATE, 2)  # spent
+    result = w.run(now=EARLY)
+    assert w.yahoo.log == [("GET", urls.trends())] and result.decisions == ()
+    assert w.adviser.packets == []
+
+
+def test_a_decision_on_trends_alone_waits_once_their_calls_are_spent(home, no_event):
     w = trending(home)
     w.run(now=EARLY)
-    second = w.run(now=EARLY + timedelta(minutes=15))  # the same page again
-    assert w.yahoo.log == [("GET", urls.trends())] and second.decisions == ()
-    assert len(w.adviser.packets) == 1
-    _, later = load_night(home / "nights", FDATE)
-    assert later.inputs.trends_before == later.inputs.trends  # compared with the first read
+    (recorded,) = load_night(home / "nights", FDATE)
+    spent = replace(recorded.inputs, trends_asked=(), trend_calls_left=0)
+    adviser = Adviser()
+    _, (d,) = decide_pass(spent, (), adviser, timeout_s=1)
+    assert d.decision.reason == adds_runner.TREND_CALLS_SPENT and adviser.packets == []
+    assert d.trends_asked == () and not d.trend_call
 
 
-def test_a_pass_that_yielded_after_the_trends_read_leaves_the_previous_read(home, no_event):
+def test_an_nba_event_still_gets_its_add_call_after_the_trend_calls_are_spent(home):
+    w = trending(home, LOW, ANSWER)
+    w.store.bump(adds_runner.TREND_CALLS, FDATE, 2)
+    result = w.run()  # the night's events: Turner out, Kuzma's breakout
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA and len(w.adviser.packets) == 1
+    assert not d.trend_call and w.store.count(adds_runner.TREND_CALLS, FDATE) == 2
+    assert MALUACH in {c["id"] for c in w.adviser.packets[0]["candidates"]}  # offered too
+
+
+class Counting(Yahoo):
+    """The session's page counter, as ``state.page_counter`` keeps it: one per load."""
+
+    def __init__(self, store: StateStore) -> None:
+        super().__init__()
+        self.store = store
+
+    def fetch(self, url: str) -> PageResult:
+        self.store.bump("pages:roto", TODAY_LOCAL)
+        return super().fetch(url)
+
+
+@pytest.mark.parametrize(
+    ("used", "reads", "outcome"),
+    [(280, 0, "page_reserve"), (279, 1, "page_reserve"), (278, 2, "ok")],
+)
+def test_the_page_reserve_stops_a_pass_at_its_boundary(home, used, reads, outcome):
+    """Of 400 pages a day the last 120 are the lineups': a watch pass reads none of them,
+    neither before its session opens nor between its reads (here an NBA event pass's team
+    page and free-agent list, each a page)."""
+    w = World(home)
+    w.store.bump("pages:roto", TODAY_LOCAL, used)
+    result = w.run(yahoo=Counting(w.store))
+    assert w.opener.opened == (reads > 0) and len(w.yahoo.log) == reads
+    assert result.result == outcome
+    if outcome == "ok":
+        assert result.decisions[0].decision.add is not None
+        return
+    assert result.decisions == ()
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert status["result"] == "page_reserve"
+    assert status["reason"] == (
+        "page reserve: 280 of 400 Yahoo pages used today, the last 120 are the lineups'"
+    )
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    assert lines[0].startswith("watch pass: page reserve: 280 of 400")
+
+
+def test_the_page_reserve_stops_a_pass_between_its_reads(home, no_event):
+    w = trending(home)
+    w.store.bump("pages:roto", TODAY_LOCAL, 278)
+    result = w.run(yahoo=Counting(w.store), now=EARLY)
+    assert w.yahoo.log == [("GET", urls.trends()), ("GET", urls.team(LID, "5", FDATE))]
+    assert result.result == adds_runner.PAGE_RESERVE and w.adviser.packets == []
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["reason"].startswith(
+        "page reserve: 280 of 400"
+    )
+
+
+def test_the_page_reserve_is_a_config_value(home):
+    w = World(home)
+    w.store.bump("pages:roto", TODAY_LOCAL, 100)
+    cfg = replace(SHADOW, adds=replace(SHADOW.adds, page_reserve=300))
+    assert w.run(cfg=cfg).result == adds_runner.PAGE_RESERVE
+
+
+def test_a_pass_that_yielded_after_the_trends_read_reads_it_again(home, no_event):
     w = trending(home)
     first = w.run(now=EARLY, must_yield=lambda: len(w.yahoo.log) == 1)  # due after it
     assert first.result == "yielded" and first.unread == ((LID, adds_runner.YIELDED),)
     second = w.run(now=EARLY + timedelta(minutes=15))
-    assert second.decisions[0].decision.add.yahoo_id == MALUACH  # not compared with it
-    _, later = load_night(home / "nights", FDATE)
-    assert later.inputs.trends_before == ()
+    assert w.yahoo.log[0] == ("GET", urls.trends())  # not decided on: read again
+    assert second.decisions[0].trends_asked != ()
 
 
 def test_a_check_due_before_the_trends_read_stops_the_pass_there(home, no_event):
@@ -1827,7 +2017,24 @@ def test_a_check_due_before_the_trends_read_stops_the_pass_there(home, no_event)
     result = w.run(now=EARLY, must_yield=lambda: w.opener.opened > 0)
     assert result.result == "yielded" and w.yahoo.log == [] and result.unread == ()
     (recorded,) = load_night(home / "nights", FDATE)
-    assert recorded.inputs.trend_rule is None and recorded.inputs.trends == ()
+    assert recorded.inputs.trends == ()
+
+
+def test_an_unreadable_trends_page_keeps_the_last_read(home, no_event):
+    """r4: a failed read neither replaces the last read nor counts as one: the next pass
+    reads again, and Maluach's rise is measured against the last good read (36% → 45%)."""
+    w = trending(home, QUIET)
+    w.run(now=EARLY)
+    broken = Yahoo()
+    del broken.pages[urls.trends()]
+    failed = w.run(yahoo=broken, now=EARLY + HOUR)
+    assert failed.unread[0][0] == adds_runner.TRENDS
+    risen = edited(Yahoo(), urls.trends(), "Khaman Maluach", "<div>36%</div>", "<div>45%</div>")
+    w.run(yahoo=risen, now=EARLY + HOUR + timedelta(minutes=15))
+    assert risen.log[0] == ("GET", urls.trends())
+    (packet,) = w.adviser.packets
+    maluach = next(e for e in packet["events"] if e["key"] == f"trending:{MALUACH}:")
+    assert maluach["reason"] == "+1,998 adds today, 36% → 45% rostered"
 
 
 @pytest.mark.parametrize(
@@ -1860,13 +2067,51 @@ def test_a_trends_page_that_cannot_be_read_with_no_event_reads_no_league(home, n
     assert yahoo.log == [("GET", urls.trends())]
 
 
-def test_a_trending_pass_replays_to_the_same_decision(home, no_event):
+def test_a_restart_keeps_the_nights_reads_and_what_was_decided(home, no_event):
+    """r2: the state DB holds the last read and what each league decided on, so a restarted
+    watcher neither reads the page early nor asks again about a player already decided on."""
     w = trending(home)
-    w.run(now=EARLY)
+    w.run(yahoo=maluach_adds(), now=EARLY)
+    w.watcher = w.make(trends=LOW)  # the daemon restarted
     w.run(now=EARLY + timedelta(minutes=15))
+    assert w.opener.opened == 0  # the read is not due yet
+    w.watcher = w.make(trends=LOW)
+    w.run(yahoo=maluach_adds(2400), now=EARLY + HOUR)
+    assert len(w.adviser.packets) == 1 and w.yahoo.log == [("GET", urls.trends())]
+    last = load_night(home / "nights", FDATE)[-1]
+    assert last.inputs.trends_asked == ((LID, MALUACH, 1998),)
+    assert [t.adds for t in last.inputs.trends_before] == [1998]  # the first read, kept
+
+
+YESTERDAYS = json.dumps(  # the night before, just read and decided on: none of it counts today
+    {
+        "fdate": "2026-11-27",
+        "at": EARLY.isoformat(),
+        "rows": [],
+        "before": [],
+        "asked": [[LID, MALUACH, 1998]],
+    }
+)
+
+
+@pytest.mark.parametrize("kept", ["{not json", '{"fdate": "2026-11-28"}', YESTERDAYS, None])
+def test_trend_state_of_another_night_or_unreadable_starts_afresh(home, no_event, kept):
+    w = trending(home)
+    if kept is not None:
+        w.store.set_value(adds_runner.TREND_STATE, kept)
+    w.run(now=EARLY)
+    assert w.yahoo.log[0] == ("GET", urls.trends()) and len(w.adviser.packets) == 1
+
+
+def test_a_trending_pass_replays_to_the_same_decision(home, no_event):
+    w = trending(home, LOW, replace(ANSWER, add_id=MALUACH))
+    w.run(yahoo=maluach_adds(), now=EARLY)
+    w.run(yahoo=maluach_adds(), now=EARLY + HOUR)
     passes = replay(home / "nights", FDATE, ())
     (first, decided), (second, again) = passes
-    assert first.inputs.trend_rule == LOW and len(first.inputs.trends) == 50
+    assert first.inputs.trend_rule == LOW and [t.yahoo_id for t in first.inputs.trends] == [MALUACH]
+    assert first.inputs.trend_calls_left == 2 and second.inputs.trend_calls_left == 1
+    assert (LID, MALUACH, 1998) in second.inputs.trends_asked
     assert decided[0].decision.add.yahoo_id == MALUACH and again == ()
     assert replay_lines(passes)[0].endswith("[same as the night]")
 
@@ -1877,4 +2122,4 @@ def test_the_daemons_watcher_reads_trends_by_default(home):
         droppable=DroppableStore(home / "d.json"),
         history=BoxScoreStore(home / "h.sqlite3"),
     )
-    assert watcher._trends == TrendRule()
+    assert (watcher._trends, watcher._trend_calls) == (TrendRule(), 2)

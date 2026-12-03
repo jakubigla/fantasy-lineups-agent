@@ -11,7 +11,9 @@ from lineups_agent.models import FreeAgent, TrendPlayer
 from lineups_agent.yahoo.parsers import parse_free_agents, parse_trends
 
 ADDS = Path(__file__).parent / "fixtures/yahoo/roto/adds"
-RULE = TrendRule(min_adds=1500, min_adds_per_drop=5.0, min_rise=3, min_rise_ratio=1.25)
+RULE = TrendRule(
+    min_adds=1500, min_adds_per_drop=5.0, min_rise=3, min_rise_ratio=1.25, max_rostered=60
+)
 
 
 def row(yid="1", adds=0, drops=0, rostered=10, name="Jo Smith", team="UTA") -> TrendPlayer:
@@ -52,15 +54,24 @@ def test_a_rise_needs_both_its_points_and_its_ratio():
     assert RULE.trends([row("1", rostered=4)], [row("1", rostered=2)]) == ()  # ×2, +2 only
 
 
-def test_a_surge_of_adds_trends_once_against_the_previous_read():
-    first = row(adds=2000, drops=10, rostered=10)
-    assert ids(RULE.trends([first])) == ["1"]  # no previous read
-    later = replace(first, adds=2600)
-    assert RULE.trends([later], [first]) == ()  # it already passed: asked once
-    small = replace(first, adds=200)
-    assert ids(RULE.trends([later], [small])) == ["1"]  # it passed only now
-    jump = replace(later, percent_rostered=16)
-    assert ids(RULE.trends([jump], [first])) == ["1"]  # a new rise trends again
+def test_a_player_rostered_above_the_ceiling_never_trends():
+    high = [row("1", adds=9000, rostered=61), row("2", adds=9000, rostered=60)]
+    assert ids(RULE.trends(high)) == ["2"]
+    rising = [row("1", rostered=70)]
+    assert RULE.trends(rising, [row("1", rostered=40)]) == ()  # +30 points, but at 70%
+    fas = [agent("3", rostered=61, change=30), agent("4", rostered=60, change=30)]
+    assert ids(RULE.trends((), (), fas)) == ["4"]
+
+
+def test_a_league_hears_of_a_trend_until_it_decided_on_him_then_once_his_adds_double():
+    t = Trend("1", "Jo Smith", "UTA", 3000, None, 20)
+    quiet = Trend("2", "Al Star", "UTA", None, 5, 12)  # a rise with no adds known
+    assert RULE.pending([t, quiet], "L1", {}) == (t, quiet)
+    asked = {("L1", "1"): 1500, ("L1", "2"): 0, ("L2", "1"): 1501}
+    assert RULE.pending([t, quiet], "L1", asked) == (t,)  # 3,000 is twice 1,500
+    assert RULE.pending([t, quiet], "L2", asked) == (quiet,)  # 3,000 is short of 3,002
+    assert RULE.pending([replace(t, adds=None)], "L1", asked) == ()
+    assert RULE.pending([quiet], "L1", {("L1", "2"): 0}) == ()  # 0 adds known: never again
 
 
 def test_without_a_previous_read_the_free_agent_list_change_gives_the_rise():
@@ -90,12 +101,28 @@ def test_a_player_on_both_reads_is_one_trend_from_the_trends_page():
     assert (t.adds, t.rostered_before) == (5000, 10)
 
 
-def test_reason_without_a_known_rise():
+def test_a_reason_without_a_known_rise_gives_the_rostered_share_alone():
     assert Trend("1", "Jo", "UTA", 1500, None, 20).reason == "+1,500 adds today, 20% rostered"
 
 
-def test_default_thresholds():
-    assert TrendRule() == RULE
+def test_the_default_rule_finds_a_handful_on_an_ordinary_days_page_and_no_high_rostered_one():
+    """V2: the saved page of an ordinary day (17:40 ET) has 17 players past 1,500 adds, some
+    88% and 74% rostered; the default rule keeps the 3 with the most adds, none above 60%."""
+    rows = parse_trends((ADDS / "trends.html").read_text())
+    found = TrendRule().trends(rows)
+    assert [(t.name, t.adds, t.rostered) for t in found] == [
+        ("Brice Sensabaugh", 8154, 20),
+        ("Sam Merrill", 4580, 7),
+        ("Klay Thompson", 3679, 48),
+    ]
+    assert TrendRule() == TrendRule(
+        min_adds=3500,
+        min_adds_per_drop=10.0,
+        min_rise=3,
+        min_rise_ratio=1.25,
+        max_rostered=60,
+        reask_adds_ratio=2.0,
+    )
 
 
 def test_trending_events_make_free_agents_candidates_and_not_rostered_players():
@@ -105,7 +132,7 @@ def test_trending_events_make_free_agents_candidates_and_not_rostered_players():
     trending player on waivers (Bones Hyland, W)."""
     rows = parse_trends((ADDS / "trends.html").read_text())
     agents = parse_free_agents((ADDS / "players_2902.html").read_text(), date(2026, 12, 2))
-    rule = replace(RULE, min_adds=1000)
+    rule = replace(RULE, min_adds=1000, max_rostered=100)
     found = rule.trends(rows, (), agents)
     assert {"10447", "10462", "6568"} <= set(ids(found))  # Maluach, Bailey, Hyland trend
     evs = events(found)
