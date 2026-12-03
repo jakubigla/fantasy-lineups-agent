@@ -791,3 +791,47 @@ def test_without_his_usual_line_a_starter_is_never_hurt_in_game():
     assert outs(at(LAL_NOP, "Q3 3:09")) and not of(
         detect([at(LAL_NOP, "Q3 3:09")]), "starter_out", THYBULLE
     )
+
+
+def test_a_bench_player_or_a_final_game_is_never_hurt_in_game():
+    q3 = at(LAL_NOP, "Q3 3:09")
+    assert not outs(thybulle(q3, starter=False))
+    # At the final only the left-early rule judges him, even one that fouled out.
+    final = thybulle(at(LAL_NOP, "Final"), fouls=6)
+    assert not outs(final, replace(LOOSE, hurt_foul_trouble=(7,), hurt_last_period=4))
+
+
+# SYNTHETIC: Turner's three earlier games (the two recorded ones and a copy of 25 Nov two
+# days before it) all set to one length, for round numbers at the half.
+NOV23 = replace(
+    NOV25, game=replace(NOV25.game, game_id="0022600001", tip=NOV25.game.tip - timedelta(2))
+)
+
+
+def turner_at_the_half(usual: float, minutes: float, thresholds=None) -> list[str]:
+    history = [with_player(b, "Myles Turner", minutes=usual) for b in (NOV23, NOV25, NOV27)]
+    half = replace(
+        NOV28,
+        game=replace(NOV28.game, status=2, status_text="Half", period=2, clock="PT00M00.00S"),
+    )
+    half = with_player(half, "Myles Turner", minutes=minutes, on_court=False, fouls=0)
+    events = detect([half], history, thresholds=thresholds)
+    return [e.reason for e in of(events, "starter_out", "Myles Turner")]
+
+
+def test_five_minutes_short_of_his_usual_by_now_is_enough():
+    # Usually 24 minutes: 12 by the half. 7 is 5 short, at 0.58 of them.
+    assert turner_at_the_half(24.0, 7.0) == [
+        "hurt in-game: off the court with 7 min (usually 12 by now), Half"
+    ]
+    assert turner_at_the_half(24.0, 7.1) == []
+
+
+def test_under_seven_tenths_of_his_usual_by_now_is_needed():
+    # Usually 36 minutes: 18 by the half. 13 is 5 short but at 0.72 of them; 12.5 is 0.69.
+    assert turner_at_the_half(36.0, 13.0) == []
+    assert turner_at_the_half(36.0, 12.5)
+    # Exactly at the share is not under it.
+    at_share = EventThresholds(hurt_share=0.75, hurt_behind_minutes=3.0)
+    assert turner_at_the_half(24.0, 9.0, at_share) == []
+    assert turner_at_the_half(24.0, 8.9, at_share)
