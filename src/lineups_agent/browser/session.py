@@ -58,7 +58,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Protocol, Self
@@ -331,6 +331,15 @@ def _retryable(status: int) -> bool:
     return status in RETRY_STATUSES or status >= 500
 
 
+def _is_preflight(request: dict[str, Any]) -> bool:
+    """Chrome's own CORS preflight: an OPTIONS carrying ``Access-Control-Request-Method``,
+    a header no page script may set."""
+    headers = request.get("headers") or {}
+    return request["method"].upper() == "OPTIONS" and any(
+        name.lower() == "access-control-request-method" for name in headers
+    )
+
+
 def _post_data(request: dict[str, Any]) -> str | None:
     """The body of a paused request as Playwright reads it: its entries, decoded."""
     entries = request.get("postDataEntries")
@@ -523,8 +532,8 @@ class BrowserSession:
 
         - a first request, by the same guard as the route hook, which judges it
           again and logs it: Playwright continues one it can't tie to a frame (a
-          frame going away) without routing it. A CORS preflight goes on, since
-          Playwright answers it itself and it never leaves;
+          frame going away) without routing it. Chrome's own CORS preflight, which
+          Playwright answers itself, is judged as the read it asks about;
         - a redirect hop, or an unrouted request (no ``networkId``: a keepalive
           fetch or a beacon sent as its page goes away, which Playwright continues
           unrouted): a method other than GET / HEAD is always denied (a 307 / 308
@@ -553,8 +562,10 @@ class BrowserSession:
                 post_data=_post_data(request),
                 headers=request.get("headers") or {},
             )
-            if kind_of == "first" and kind == "Preflight" and method.upper() == "OPTIONS":
-                allowed, reason = True, "CORS preflight"
+            if kind_of == "first" and _is_preflight(request):
+                # Playwright answers it itself; judged as the read it asks about.
+                verdict = decide(replace(info, method="GET"), self._rules, self._own_teams)
+                allowed, reason = verdict.allowed, f"preflight: {verdict.reason}"
             elif kind_of == "first":
                 verdict = decide(
                     info,

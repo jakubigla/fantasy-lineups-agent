@@ -869,6 +869,26 @@ def test_a_page_scripts_fetch_redirected_to_an_allowed_yahoo_host_still_loads(ho
     assert sent.count(("GET", YIMG_URL)) == 1  # let out by the hop guard, once
 
 
+@pytest.mark.browser
+def test_a_page_scripts_preflighted_fetch_to_an_allowed_yahoo_host_still_loads(home, proxy):
+    # A custom header makes Chrome send a CORS preflight first. Its pause looks like
+    # the fetch (resourceType XHR); Playwright answers it itself, so it never leaves.
+    page = (
+        "<!doctype html><html><body><script>"
+        f"fetch('{YIMG_URL}', {{credentials: 'include', headers: {{'X-Probe': '1'}}}})"
+        ".then((r) => r.text()).then((t) => { document.title = 'ok:' + t; },"
+        " () => { document.title = 'failed'; });"
+        "</script></body></html>"
+    )
+    cors = {"Access-Control-Allow-Origin": BASE, "Access-Control-Allow-Credentials": "true"}
+    stub = Stub({TEAM_URL: html(page), YIMG_URL: (200, cors, "fine")}, real=True)
+    title, blocks, sent = run_page_fetch(stub, proxy)
+    assert title == "ok:fine"
+    assert blocks == []
+    assert f"TLS OPTIONS {YIMG_URL}" not in LocalProxy.seen
+    assert sent.count(("GET", YIMG_URL)) == 1
+
+
 DROP_URL = f"{BASE}/nba/51006/9/dropplayer"
 OTHER_URL = f"{BASE}/nba/51006/9/other"
 SRC_URL = f"{BASE}/nba/51006/9/src"
@@ -1399,6 +1419,7 @@ FAIL = "Fetch.failRequest"
 
 LINEUP_BODY = urlencode([*HIDDEN_FIELDS, ("6057", "Util"), ("5294", "C")])
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+PREFLIGHT = {"access-control-request-method": "GET", "Origin": BASE}
 
 
 def first_request(
@@ -1424,7 +1445,7 @@ def first_request(
         first_request(TEAM_URL),
         first_request(SAVE_URL, "POST", entries=[LINEUP_BODY[:20], LINEUP_BODY[20:]], headers=FORM),
         first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM),
-        first_request(f"{EVIL}/x", "OPTIONS", kind="Preflight"),  # Playwright answers it itself
+        first_request(YIMG_URL, "OPTIONS", kind="XHR", headers=PREFLIGHT),
     ],
     ids=["read", "lineup-save", "lineup-save-postData", "cors-preflight"],
 )
@@ -1441,6 +1462,16 @@ def test_a_first_request_the_guard_allows_goes_on_for_the_route_hook_to_judge_an
         (first_request(f"{EVIL}/x"), "foreign host evil.example", True),
         (first_request(f"{EVIL}/x", "OPTIONS", kind="Fetch"), "foreign host evil.example", False),
         (
+            first_request(f"{EVIL}/x", "OPTIONS", kind="XHR", headers=PREFLIGHT),
+            "preflight: foreign host evil.example",
+            False,
+        ),
+        (
+            first_request(DROP_URL, "OPTIONS", kind="XHR", headers=PREFLIGHT),
+            "preflight: action pattern '/dropplayer'",
+            True,
+        ),
+        (
             first_request(f"{BASE}/nba/51006/9/x", "OPTIONS", kind="Fetch"),
             "method OPTIONS not allowed",
             True,
@@ -1456,7 +1487,16 @@ def test_a_first_request_the_guard_allows_goes_on_for_the_route_hook_to_judge_an
             True,
         ),
     ],
-    ids=["post-off-yahoo", "page-off-yahoo", "options", "options-fantasy", "bad-body", "by-script"],
+    ids=[
+        "post-off-yahoo",
+        "page-off-yahoo",
+        "options",
+        "preflight-off-yahoo",
+        "preflight-action",
+        "options-fantasy",
+        "bad-body",
+        "by-script",
+    ],
 )
 def test_a_first_request_the_guard_denies_is_failed_here_too(event, reason, alarming):
     # Playwright continues a request it can't tie to a frame without routing it, so
@@ -1504,8 +1544,9 @@ def test_a_request_without_network_id_is_judged_here_since_no_route_sees_it(
     # A keepalive fetch or beacon sent as its page goes away: Playwright continues
     # a pause without networkId itself, unrouted.
     session = BrowserSession("h2h", OWN, FAST)
-    kind = "Preflight" if method == "OPTIONS" else "Ping"
-    methods, sent, blocked = pause(paused(url, method, hop=False, kind=kind), session=session)
+    event = paused(url, method, hop=False, kind="Ping")
+    event["request"]["headers"] = PREFLIGHT  # even a preflight: Playwright answers only routed ones
+    methods, sent, blocked = pause(event, session=session)
     assert methods == [FAIL] and sent == []
     assert blocked == [(method, url, reason, alarming)]
     assert not session._saw_login_navigation
