@@ -26,6 +26,7 @@ import pytest
 from lineups_agent import adds_runner
 from lineups_agent import notify as notify_module
 from lineups_agent.adds_runner import (
+    AddedFor,
     AddsWatcher,
     LeagueRead,
     PassInputs,
@@ -753,6 +754,10 @@ def test_a_starter_out_in_game_then_at_the_final_is_one_event_and_one_add(home):
     assert final.decisions[0].decision.add is None
     assert final.decisions[0].decision.reason.startswith("no add: no free agent stands to gain")
     assert len(w.adviser.packets) == 1
+    # One key, so the final pass holds the in-game add under it for any packet it builds.
+    assert ament[0][0].key in d.decision.events
+    (_, at_final) = load_night(home / "nights", FDATE)
+    assert AddedFor(ament[0][0].key, "Kyle Kuzma") in at_final.inputs.leagues[0].added_for
 
 
 def test_a_pass_that_cannot_record_still_decides(home, monkeypatch):
@@ -1680,3 +1685,35 @@ def test_every_add_made_for_one_event_tonight_is_named_on_it_in_order():
     decide_pass(inputs, (), adviser, timeout_s=1)
     (event,) = [e for e in adviser.packets[0]["events"] if e["key"] == breakout]
     assert event["added_tonight"] == ["First Add", "Second"]
+
+
+def test_one_leagues_adds_stay_out_of_a_later_leagues_packet_in_the_same_pass():
+    """Verifier pass 2 on PR #47 (C2): ``added_tonight`` is built afresh for each league."""
+    breakout = "breakout:1642276:0022600300"
+    other = replace(LEAGUE, league_id="9001", team_id="3")
+    team = (ROTO / "live" / "team_2902.html").read_text()
+    players = (ROTO / "adds" / "players_2902.html").read_text()
+    inputs = PassInputs(
+        at=NOW,
+        fdate=FDATE,
+        games=(parse_boxscore(BOX),),
+        posts=(),
+        droppable=(
+            Droppable(1, LID, "Aaron Nesmith", "owner", None),
+            Droppable(2, "9001", "Aaron Nesmith", "owner", None),
+        ),
+        leagues=(  # 9001, read first, added for the breakout tonight; 2902 did not
+            LeagueRead(other, team, players, 1, added_for=(AddedFor(breakout, "Their Add"),)),
+            LeagueRead(LEAGUE, team, players, 0),
+        ),
+        adds_tonight=1,
+        adds_per_league_day=3,
+        adds_per_night=None,
+    )
+    adviser = Adviser()
+    decide_pass(inputs, (), adviser, timeout_s=1)
+    first, second = (
+        {e["key"]: e.get("added_tonight") for e in packet["events"]} for packet in adviser.packets
+    )
+    assert first[breakout] == ["Their Add"]
+    assert second[breakout] is None
