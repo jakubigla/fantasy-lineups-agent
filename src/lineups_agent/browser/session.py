@@ -67,7 +67,9 @@ Its limits:
   is one the browser-wide session lets out. Every block is still logged, and one
   that both a target's session and the browser-wide one deny may be logged twice.
 - A cross-process frame Chrome won't let the hop guard hold (pause its requests,
-  attach its children) never runs: it stays held, and is reported as a block.
+  attach its children) never runs: it stays held, and is reported as a block. So
+  does one whose attach the guard can't read, or that it can't resume once held,
+  but silently (logged at debug level only).
 - A restart is recognised only by a ``networkId`` among the last HOP_MEMORY
   paused, which a restart, coming right after its own request, always is in
   practice.
