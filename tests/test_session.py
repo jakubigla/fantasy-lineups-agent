@@ -1077,6 +1077,20 @@ def test_a_post_from_a_frame_a_cross_process_frame_removes_never_leaves(home, pr
 
 
 @pytest.mark.browser
+def test_a_post_from_a_worker_of_a_cross_process_frame_never_leaves(home, proxy):
+    # The worker's target has no Fetch domain: its requests pause in the frame's.
+    worker = f"fetch('{DROP_URL}', {{method: 'POST', body: 'pid=1', credentials: 'include'}});"
+    stub = page_with_yimg_frame(f'new Worker(URL.createObjectURL(new Blob(["{worker}"])));')
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: blocks)
+        session._wait(300)
+    assert stub.posts == []
+    assert blocks == [("POST", DROP_URL, "POST is not a navigation")]
+
+
+@pytest.mark.browser
 def test_a_cross_process_frame_still_runs_and_its_reads_go_out(home, proxy):
     # Held until its requests pause in the hop guard, then let run: never left held.
     read = f"{BASE}/nba/51006/9/data"
@@ -1968,33 +1982,65 @@ HOLD = [
 RUN = (CHILD, "Runtime.runIfWaitingForDebugger", 3, {})
 
 
-def test_a_target_under_the_page_runs_only_once_its_requests_pause_in_the_hop_guard():
+ATTACHING = {"id": 2, "result": {}}
+
+
+@pytest.mark.parametrize(
+    "answers", [(ANSWERED, ATTACHING), (ATTACHING, ANSWERED)], ids=["in-order", "reversed"]
+)
+def test_a_target_under_the_page_runs_only_once_it_is_held_and_its_children_too(answers):
     session, _, blocked = guarded_session()
     cdp = _FakeCdp()
     session._on_attached(cdp, "MAIN", attached())
     assert wrapped(cdp) == HOLD  # held: not yet running
-    from_child(session, {"id": 2, "result": {}})  # another command's answer
+    from_child(session, {"id": 9, "result": {}})  # no command that holds it
+    from_child(session, answers[0])
     assert wrapped(cdp) == HOLD
-    from_child(session, ANSWERED)
+    from_child(session, answers[1])
     assert wrapped(cdp) == [*HOLD, RUN] and blocked == []
 
 
-def test_a_frame_whose_requests_cannot_pause_never_runs_and_is_a_block():
+REFUSED = {"code": -32601, "message": "'Fetch.enable' wasn't found"}
+
+
+@pytest.mark.parametrize(
+    ("answers", "command"),
+    [
+        (({"id": 1, "error": REFUSED}, ATTACHING), "Fetch.enable"),
+        ((ANSWERED, {"id": 2, "error": REFUSED}), "Target.setAutoAttach"),
+    ],
+    ids=["requests-cannot-pause", "children-cannot-be-held"],
+)
+def test_a_frame_the_hop_guard_cannot_hold_never_runs_and_is_a_block(answers, command):
     session, _, blocked = guarded_session()
     cdp = _FakeCdp()
     session._on_attached(cdp, "MAIN", attached())
-    error = {"code": -32601, "message": "'Fetch.enable' wasn't found"}
-    from_child(session, {"id": 1, "error": error})
+    for answer in answers:
+        from_child(session, answer)
     assert wrapped(cdp) == HOLD
-    assert blocked == [("TARGET", "iframe", f"hop guard cannot pause its requests: {error}", True)]
+    assert blocked == [
+        ("TARGET", "iframe", f"hop guard cannot hold it: {command}: {REFUSED}", True)
+    ]
 
 
 def test_a_worker_runs_though_it_has_no_fetch_domain_since_its_frame_pauses_its_requests():
     session, _, blocked = guarded_session()
     cdp = _FakeCdp()
     session._on_attached(cdp, "MAIN", attached(kind="worker"))
-    from_child(session, {"id": 1, "error": {"code": -32601, "message": "not found"}})
+    from_child(session, {"id": 1, "error": REFUSED})
+    assert wrapped(cdp) == HOLD
+    from_child(session, ATTACHING)
     assert wrapped(cdp) == [*HOLD, RUN] and blocked == []
+
+
+def test_a_worker_whose_children_cannot_be_held_never_runs():
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached(kind="worker"))
+    from_child(session, ANSWERED)
+    from_child(session, {"id": 2, "error": REFUSED})
+    assert wrapped(cdp) == HOLD
+    assert [b[:2] for b in blocked] == [("TARGET", "worker")]
 
 
 def test_a_target_runs_when_chrome_answers_before_the_command_returns():
@@ -2003,13 +2049,13 @@ def test_a_target_runs_when_chrome_answers_before_the_command_returns():
     class Prompt(_FakeCdp):
         def send(self, method, params=None):
             result = super().send(method, params)
-            if json.loads(params["message"])["method"] == "Fetch.enable":
-                from_child(session, ANSWERED)  # Playwright dispatches it mid-send
+            answer = {"id": json.loads(params["message"])["id"], "result": {}}
+            from_child(session, answer)  # Playwright dispatches it mid-send
             return result
 
     cdp = Prompt()
     session._on_attached(cdp, "MAIN", attached())
-    assert wrapped(cdp) == [HOLD[0], RUN[:2] + (2, {}), HOLD[1][:2] + (3, HOLD[1][3])]
+    assert wrapped(cdp) == [*HOLD, RUN]
 
 
 @pytest.mark.parametrize(
@@ -2052,8 +2098,9 @@ def test_a_target_nested_in_a_child_is_held_and_judged_through_it():
         return out
 
     assert to_grandchild() == [("Fetch.enable", 1), ("Target.setAutoAttach", 2)]
-    nested = {"sessionId": "G1", "message": json.dumps(ANSWERED)}
-    from_child(session, {"method": "Target.receivedMessageFromTarget", "params": nested})
+    for answer in (ANSWERED, ATTACHING):
+        nested = {"sessionId": "G1", "message": json.dumps(answer)}
+        from_child(session, {"method": "Target.receivedMessageFromTarget", "params": nested})
     assert to_grandchild()[-1] == ("Runtime.runIfWaitingForDebugger", 3)
     post = first_request(DROP_URL, "POST", body="pid=1", kind="XHR", frame="G")
     paused_there = {"method": "Fetch.requestPaused", "params": post}
@@ -2109,12 +2156,31 @@ def test_a_target_the_hop_guard_cannot_reach_is_ignored(event):
     assert cdp.sent == [] and session._child_targets == {}
 
 
-def test_a_child_target_that_is_gone_never_raises():
-    session, _, _ = guarded_session()
+def test_a_child_target_that_cannot_be_held_never_runs_and_is_a_block():
+    session, _, blocked = guarded_session()
     cdp = _FakeCdp(broken=frozenset({"Target.sendMessageToTarget"}))
     session._on_attached(cdp, "MAIN", attached())
     from_child(session, ANSWERED)
-    assert [m for m, _ in cdp.sent] == ["Target.sendMessageToTarget"] * 2  # hold, then resume
+    from_child(session, ATTACHING)
+    assert len(cdp.sent) == 1  # the first hold command; never resumed
+    assert blocked == [("TARGET", "iframe", "hop guard could not hold it: target closed", False)]
+
+
+def test_a_child_target_gone_before_it_runs_never_raises():
+    session, _, blocked = guarded_session()
+
+    class GoneOnResume(_FakeCdp):
+        def send(self, method, params=None):
+            result = super().send(method, params)
+            if "runIfWaitingForDebugger" in params["message"]:
+                raise RuntimeError("target closed")
+            return result
+
+    cdp = GoneOnResume()
+    session._on_attached(cdp, "MAIN", attached())
+    from_child(session, ANSWERED)
+    from_child(session, ATTACHING)
+    assert wrapped(cdp) == [*HOLD, RUN] and blocked == []
 
 
 # -- browser-wide: requests that outlive their target ---------------------------

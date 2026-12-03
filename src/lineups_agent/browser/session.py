@@ -59,8 +59,8 @@ Its limits:
 - An allowed read from a frame already gone is sent but never logged: the route
   hook never sees it, and the hop guard leaves logging first requests to it; nor
   is one the browser-wide session lets out. Every block is still logged.
-- A cross-process frame whose requests Chrome won't pause here never runs: it
-  stays held, and is reported as a block.
+- A cross-process frame Chrome won't let the hop guard hold (pause its requests,
+  attach its children) never runs: it stays held, and is reported as a block.
 - A restart is recognised only by a ``networkId`` among the last HOP_MEMORY
   paused, which a restart, coming right after its own request, always is in
   practice.
@@ -418,8 +418,10 @@ class _ChildTarget:
         self.session_id = session_id
         self.kind = kind
         self._last_id = 0
-        # The id of its Fetch.enable: it runs once that is answered.
-        self.hold_id: int | None = None
+        # The commands that hold it, by id, until Chrome answers each: it runs once
+        # none is left and none was refused.
+        self.awaiting: dict[int, str] = {}
+        self.refused = False
 
     def send(self, method: str, params: dict[str, Any] | None = None) -> None:
         self._last_id += 1
@@ -430,10 +432,13 @@ class _ChildTarget:
         )
 
     def hold(self) -> None:
-        """Pause its requests in the hop guard. Its id is known before it goes out:
-        the answer can arrive before the send returns."""
-        self.hold_id = self._last_id + 1
+        """Pause its requests in the hop guard and attach its own children the same
+        way. Both ids are known before either goes out: an answer can arrive before
+        the send returns."""
+        first = self._last_id + 1
+        self.awaiting = {first: "Fetch.enable", first + 1: "Target.setAutoAttach"}
         self.send("Fetch.enable", {"patterns": HOP_GUARD_PATTERNS})
+        self.send("Target.setAutoAttach", CHILD_TARGETS)
 
     def resume(self) -> None:
         """Let the target run. Never raises (it may be gone)."""
@@ -664,20 +669,27 @@ class BrowserSession:
         self._child_targets[child.session_id] = child
         try:
             child.hold()
-            child.send("Target.setAutoAttach", CHILD_TARGETS)
-        except Exception:  # noqa: BLE001 - the target is gone; it runs nothing
-            log.debug("hop guard could not hold a child target", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - it runs nothing: never resumed
+            child.refused = True
+            self._report_block("TARGET", child.kind, f"hop guard could not hold it: {exc}")
 
     def _on_held(self, child: _ChildTarget, answer: dict[str, Any]) -> None:
-        """Chrome answered a child's ``Fetch.enable``: it runs if its requests now
-        pause here, or if it is a worker (no Fetch domain: its requests pause in its
-        frame's session). Any other stays held, never running, and is a block."""
-        if "error" not in answer or child.kind == WORKER_TARGET:
+        """Chrome answered a command that holds ``child``. It runs once both are
+        answered: its requests pause here (a worker has no Fetch domain: its
+        requests pause in its frame's session) and its own children are held the
+        same way. One refused leaves it held, never running, and is a block."""
+        command = child.awaiting.pop(answer["id"])
+        worker_fetch = command == "Fetch.enable" and child.kind == WORKER_TARGET
+        if "error" in answer and not worker_fetch:
+            child.refused = True
+            self._report_block(
+                "TARGET",
+                child.kind,
+                f"hop guard cannot hold it: {command}: {answer['error']}",
+                True,
+            )
+        if not child.awaiting and not child.refused:
             child.resume()
-            return
-        self._report_block(
-            "TARGET", child.kind, f"hop guard cannot pause its requests: {answer['error']}", True
-        )
 
     def _on_child_message(self, main_frame: str, event: dict[str, Any]) -> None:
         """A message from a child target, for the child it came from. Never raises."""
@@ -690,7 +702,7 @@ class BrowserSession:
             return
         if child is None:
             return
-        if "id" in message and message["id"] == child.hold_id:
+        if message.get("id") in child.awaiting:
             self._on_held(child, message)
         elif method == "Fetch.requestPaused":
             self._on_paused(child, main_frame, params)
