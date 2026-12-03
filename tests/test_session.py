@@ -2,21 +2,25 @@
 
 Browser tests (marked ``browser``) drive a real headless Chrome. The Yahoo origin
 is stubbed with ``context.route`` (registered before the guard, so the guard
-always runs first). Redirect hops bypass every route, so Chrome is pointed at a
-local proxy: it serves plain-HTTP hops from a canned table and refuses every
-CONNECT, so nothing the guard and the stub do not handle reaches the internet.
+always runs first). Redirect hops and the POSTs the guard sends itself
+(``route.fetch``) bypass every route, so Chrome is pointed at a local proxy: it
+serves plain-HTTP hops from a canned table, answers ``CONNECT`` to the Yahoo host
+with a TLS server (a throwaway self-signed certificate) that serves the same stub,
+and refuses every other ``CONNECT``, so nothing the guard and the stub do not
+handle reaches the internet.
 """
 
 import dataclasses
 import json
 import os
 import socket
+import ssl
 import subprocess
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 import pytest
 
@@ -171,8 +175,15 @@ class _FakeRequest:
 
 
 @dataclass
+class _FakeResponse:
+    status: int = 200
+    headers: dict = field(default_factory=dict)
+
+
+@dataclass
 class _FakeRoute:
     calls: list = field(default_factory=list)
+    response: object = field(default_factory=_FakeResponse)
 
     def fallback(self) -> None:
         self.calls.append("fallback")
@@ -180,15 +191,46 @@ class _FakeRoute:
     def abort(self, reason: str) -> None:
         self.calls.append(f"abort:{reason}")
 
+    def fetch(self, max_redirects: int | None = None) -> object:
+        self.calls.append(f"fetch(max_redirects={max_redirects})")
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+    def fulfill(self, response: object) -> None:
+        assert response is self.response
+        self.calls.append("fulfill")
+
 
 ADD_PAGE_URL = f"{BASE}/nba/51006/addplayer?apid=6632"
 SUBFRAME = _FakeFrame(parent_frame=_FakeFrame())
 
 
-def route_once(session: BrowserSession, request: _FakeRequest) -> list:
-    route = _FakeRoute()
+def route_once(
+    session: BrowserSession, request: _FakeRequest, route: _FakeRoute | None = None
+) -> list:
+    route = route or _FakeRoute()
     session._on_route(route, request)
     return route.calls
+
+
+FORM_TYPE = "application/x-www-form-urlencoded"
+SAVE_POST = _FakeRequest(
+    f"{BASE}/nba/51006/9/editroster",
+    method="POST",
+    post_data=urlencode(
+        [
+            ("date", "2026-11-25"),
+            ("stat1", "S"),
+            ("stat2", "D"),
+            ("crumb", "X"),
+            ("jsubmit", "Save Changes"),
+            ("6057", "Util"),
+        ]
+    ),
+    headers={"content-type": FORM_TYPE},
+)
+FETCHED = "fetch(max_redirects=0)"
 
 
 @pytest.mark.parametrize(
@@ -408,19 +450,25 @@ class Stub:
     def install(self, context) -> None:
         context.route("**/*", self.handle)
 
+    def answer(
+        self, method: str, url: str, body: str | None, headers: dict[str, str]
+    ) -> tuple[int, dict[str, str], str]:
+        url = url.split("#", 1)[0]
+        self.seen.append(f"{method} {url}")
+        if method == "POST":
+            self.posts.append((url, body, headers))
+        status, extra, text = self.pages.get((method, url), self.pages.get(url, NOT_STUBBED))
+        return status, {"Content-Type": "text/html", **extra}, text
+
     def handle(self, route, request) -> None:
-        url = request.url.split("#", 1)[0]
-        self.seen.append(f"{request.method} {url}")
-        if request.method == "POST":
-            self.posts.append((url, request.post_data, request.headers))
-        status, headers, body = self.pages.get(
-            (request.method, url), self.pages.get(url, (404, {}, "not stubbed"))
+        status, headers, body = self.answer(
+            request.method, request.url, request.post_data, request.headers
         )
-        route.fulfill(
-            status=status,
-            headers={"Content-Type": "text/html", **headers},
-            body=body,
-        )
+        route.fulfill(status=status, headers=headers, body=body)
+
+
+NOT_STUBBED = (404, {}, "not stubbed")
+YAHOO_TUNNEL = "basketball.fantasysports.yahoo.com:443"
 
 
 def html(body: str) -> tuple[int, dict[str, str], str]:
@@ -431,11 +479,42 @@ def redirect(location: str) -> tuple[int, dict[str, str], str]:
     return 302, {"Location": location}, ""
 
 
+class YahooOrigin(BaseHTTPRequestHandler):
+    """The Yahoo host behind the proxy's TLS tunnel: a real server answering from the
+    session's ``Stub``, for what reaches the network (redirect hops, ``route.fetch``)."""
+
+    protocol_version = "HTTP/1.1"
+
+    def _answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode() if length else None
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        url = f"https://{self.headers['Host']}{self.path}"
+        LocalProxy.seen.append(f"TLS {self.command} {url}")
+        status, extra, text = LocalProxy.yahoo.answer(self.command, url, body, headers)
+        payload = text.encode()
+        self.send_response(status)
+        for name, value in extra.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = do_POST = do_HEAD = _answer
+
+    def log_message(self, *args):
+        pass
+
+
 class LocalProxy(BaseHTTPRequestHandler):
-    """Chrome's only way out: answers plain-HTTP GETs from ``pages``, refuses CONNECT."""
+    """Chrome's only way out: answers plain-HTTP GETs from ``pages``, tunnels CONNECT
+    to the Yahoo host into ``YahooOrigin`` while a ``yahoo`` stub is set, refuses
+    every other CONNECT."""
 
     pages: ClassVar[dict[str, str]] = {}
     seen: ClassVar[list[str]] = []
+    yahoo: ClassVar[Stub | None] = None
+    tls: ClassVar[ssl.SSLContext | None] = None
 
     def do_GET(self):
         type(self).seen.append(f"GET {self.path}")
@@ -448,31 +527,70 @@ class LocalProxy(BaseHTTPRequestHandler):
 
     def do_CONNECT(self):
         type(self).seen.append(f"CONNECT {self.path}")
-        self.send_response(403)
-        self.send_header("Content-Length", "0")
+        tls = type(self).tls
+        if type(self).yahoo is None or tls is None or self.path != YAHOO_TUNNEL:
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200, "Connection Established")
         self.end_headers()
+        self.close_connection = True
+        try:
+            tunnel = tls.wrap_socket(self.connection, server_side=True)
+        except (ssl.SSLError, OSError):
+            return  # Chrome's own preconnects check the certificate and hang up
+        with tunnel:
+            YahooOrigin(tunnel, self.client_address, self.server)
 
     def log_message(self, *args):
         pass
 
 
+@pytest.fixture(scope="session")
+def yahoo_tls(tmp_path_factory) -> ssl.SSLContext:
+    """A server context with a throwaway self-signed certificate for the Yahoo host."""
+    folder = tmp_path_factory.mktemp("tls")
+    key, cert = folder / "key.pem", folder / "cert.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"]
+        + ["-keyout", str(key), "-out", str(cert)]
+        + ["-subj", "/CN=basketball.fantasysports.yahoo.com"],
+        check=True,
+        capture_output=True,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    return context
+
+
 @pytest.fixture
-def proxy():
+def proxy(yahoo_tls):
     LocalProxy.pages, LocalProxy.seen = {}, []
+    LocalProxy.yahoo, LocalProxy.tls = None, yahoo_tls
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalProxy)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield {"server": f"http://127.0.0.1:{httpd.server_address[1]}"}
     httpd.shutdown()
     httpd.server_close()
+    LocalProxy.yahoo = None
 
 
 def open_session(
-    stub: Stub, proxy: dict, blocks: list | None = None, account: str = "h2h", **kwargs
+    stub: Stub,
+    proxy: dict,
+    blocks: list | None = None,
+    account: str = "h2h",
+    alarms: list | None = None,
+    **kwargs,
 ) -> BrowserSession:
     def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
         if blocks is not None:
             blocks.append((method, url, reason))
+        if alarms is not None:
+            alarms.append(alarming)
 
+    LocalProxy.yahoo = stub  # what reaches the network gets the same answers
     kwargs.setdefault("limits", FAST)
     return BrowserSession(
         account,
@@ -481,6 +599,7 @@ def open_session(
         sleep=lambda s: None,
         proxy=proxy,
         before_guard=stub.install,
+        ignore_https_errors=True,  # the Yahoo tunnel's certificate is self-signed
         **kwargs,
     )
 
@@ -563,19 +682,103 @@ def test_submit_lineup_posts_selected_values(home, proxy):
 
 
 @pytest.mark.browser
-def test_post_redirect_hops_are_checked(home, proxy):
-    # Hops bypass the route hook; the chain is walked after the load. An http hop
-    # (served by the local proxy) is not a safe Yahoo page, so the call fails.
+def test_get_redirect_hops_are_checked_after_the_load(home, proxy):
+    # A GET's hops bypass the route hook; the chain is walked after the load. An
+    # http hop (served by the local proxy) is not a safe Yahoo page, so the call fails.
     hop = "http://basketball.fantasysports.yahoo.com/nba/51006/9"
-    LocalProxy.pages[hop] = "<p>after save</p>"
-    stub = Stub({TEAM_URL: html(TEAM_HTML), ("POST", SAVE_URL): redirect(hop)})
+    LocalProxy.pages[hop] = "<p>after redirect</p>"
+    stub = Stub({TEAM_URL: redirect(hop)})
     with (
         open_session(stub, proxy) as session,
         pytest.raises(FetchFailed, match="unsafe redirect"),
     ):
-        session.submit_lineup(TEAM_URL, [*HIDDEN_FIELDS, ("6057", "BN"), ("5294", "C")])
-    assert len(stub.posts) == 1
+        session.fetch(TEAM_URL)
     assert f"GET {hop}" in LocalProxy.seen
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("status", [307, 308])
+def test_a_redirect_that_would_send_the_lineup_post_again_is_denied_before_it_leaves(
+    home, proxy, status
+):
+    # The save reaches a real server (the TLS origin behind the proxy), which answers
+    # with a redirect that keeps the method: Chrome would POST the body to the target
+    # past the route hook. The route sees the redirect first and stops it.
+    target = f"{BASE}/nba/51006/9/elsewhere"
+    stub = Stub(
+        {
+            TEAM_URL: html(TEAM_HTML),
+            ("POST", SAVE_URL): (status, {"Location": target}, ""),
+            ("POST", target): html("sent again"),
+        }
+    )
+    blocks: list = []
+    alarms: list = []
+    with (
+        open_session(stub, proxy, blocks, alarms=alarms) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert f"TLS POST {SAVE_URL}" in LocalProxy.seen
+    assert [url for url, _, _ in stub.posts] == [SAVE_URL]
+    assert blocks == [("POST", target, f"{status} redirect would send the POST again")]
+    assert alarms == [True]
+
+
+@pytest.mark.browser
+def test_a_302_after_a_lineup_post_loads_the_get_target_the_guard_allows(home, proxy):
+    stub = Stub({TEAM_URL: html(TEAM_HTML), ("POST", SAVE_URL): redirect("/nba/51006/9")})
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        result = session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert blocks == []
+    assert result.final_url == TEAM_URL and 'name="6057"' in result.html
+    # Chrome sent the hop itself, to the real server: the route had checked it.
+    assert f"TLS GET {TEAM_URL}" in LocalProxy.seen
+    assert stub.seen == [f"GET {TEAM_URL}", f"POST {SAVE_URL}", f"GET {TEAM_URL}"]
+
+
+@pytest.mark.browser
+def test_a_302_after_a_lineup_post_to_a_page_the_guard_denies_never_leaves(home, proxy):
+    target = f"{BASE}/nba/51006/9/dropplayer"
+    stub = Stub(
+        {
+            TEAM_URL: html(TEAM_HTML),
+            ("POST", SAVE_URL): redirect(target),
+            target: html("dropped"),
+        }
+    )
+    blocks: list = []
+    alarms: list = []
+    with (
+        open_session(stub, proxy, blocks, alarms=alarms) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert f"GET {target}" not in stub.seen
+    assert blocks == [("GET", target, "redirect after POST: action pattern '/dropplayer'")]
+    assert alarms == [True]
+
+
+@pytest.mark.browser
+def test_the_lineup_post_keeps_the_browsers_body_headers_and_cookies(home, proxy):
+    stub = Stub(
+        {
+            TEAM_URL: (200, {"Set-Cookie": "T=page; Path=/; Secure"}, TEAM_HTML),
+            ("POST", SAVE_URL): (200, {"Set-Cookie": "S=saved; Path=/; Secure"}, "saved"),
+        }
+    )
+    with open_session(stub, proxy) as session:
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+        user_agent = session._run_script("navigator.userAgent")
+        cookies = session._run_script("document.cookie")
+    [(_, body, headers)] = stub.posts
+    assert sorted(parse_qs(body).items()) == sorted((k, [v]) for k, v in FULL_FIELDS)
+    assert headers["content-type"] == FORM_TYPE
+    assert headers["origin"] == BASE and headers["referer"] == TEAM_URL
+    assert headers["user-agent"] == user_agent  # Chrome's, not the driver's
+    assert headers["cookie"] == "T=page"
+    assert sorted(cookies.split("; ")) == ["S=saved", "T=page"]
 
 
 @pytest.mark.browser
@@ -850,3 +1053,125 @@ def test_a_broken_request_observer_never_stops_a_request():
     assert route_once(BrowserSession("roto", OWN, FAST), _FakeRequest(f"{BASE}/nba/51006")) == [
         "fallback"
     ]
+
+
+def sending(route: _FakeRoute, session: BrowserSession | None = None) -> tuple[list, list, list]:
+    """Hand the route an allowed lineup POST: (route calls, sent, blocked)."""
+    sent, blocked = [], []
+    session = session or BrowserSession("h2h", OWN, FAST)
+    session._on_block = lambda *b: blocked.append(b)
+    session._on_request = lambda *r: sent.append(r)
+    session._on_route(route, SAVE_POST)
+    return route.calls, sent, blocked
+
+
+def test_an_allowed_post_is_sent_from_the_route_following_no_redirect():
+    calls, sent, blocked = sending(_FakeRoute())
+    assert calls == [FETCHED, "fulfill"]
+    assert sent == [("POST", SAVE_URL)] and blocked == []
+
+
+@pytest.mark.parametrize(
+    ("status", "location"),
+    [
+        (302, "/nba/51006/9"),  # a GET the guard allows
+        (303, f"{BASE}/nba/51006/9?date=2026-11-25"),
+        (301, None),  # no Location: Chrome shows the page as it is
+        (300, f"{BASE}/nba/51006/9/dropplayer"),  # not a redirect Chrome follows
+        (304, "https://evil.example.com/"),
+    ],
+)
+def test_a_post_answer_chrome_may_follow_or_show_is_handed_back(status, location):
+    headers = {} if location is None else {"location": location}
+    calls, sent, blocked = sending(_FakeRoute(response=_FakeResponse(status, headers)))
+    assert calls == [FETCHED, "fulfill"]
+    assert sent == [("POST", SAVE_URL)] and blocked == []
+
+
+@pytest.mark.parametrize(
+    ("status", "location", "hop", "reason", "alarming"),
+    [
+        (
+            307,
+            "/nba/51006/9/x",
+            ("POST", f"{BASE}/nba/51006/9/x"),
+            "307 redirect would send the POST again",
+            True,
+        ),
+        (308, SAVE_URL, ("POST", SAVE_URL), "308 redirect would send the POST again", True),
+        (
+            302,
+            "/nba/51006/9/dropplayer",
+            ("GET", f"{BASE}/nba/51006/9/dropplayer"),
+            "redirect after POST: action pattern '/dropplayer'",
+            True,
+        ),
+        (
+            301,
+            "https://evil.example.com/x",
+            ("GET", "https://evil.example.com/x"),
+            "redirect after POST: foreign host evil.example.com",
+            True,
+        ),
+        (
+            303,
+            "http://basketball.fantasysports.yahoo.com/nba/51006/9",
+            ("GET", "http://basketball.fantasysports.yahoo.com/nba/51006/9"),
+            "redirect after POST: Yahoo requests must use https",
+            False,  # a plain read: denied, but routine (is_alarming)
+        ),
+    ],
+)
+def test_a_redirect_after_a_post_the_guard_would_not_send_is_stopped_in_the_route(
+    status, location, hop, reason, alarming
+):
+    route = _FakeRoute(response=_FakeResponse(status, {"location": location}))
+    calls, sent, blocked = sending(route)
+    assert calls == [FETCHED, "abort:blockedbyclient"]
+    assert sent == [("POST", SAVE_URL)]
+    assert blocked == [(*hop, reason, alarming)]
+
+
+def test_a_redirect_after_a_post_to_a_login_page_reads_as_needs_login_not_an_alarm():
+    session = BrowserSession("h2h", OWN, FAST)
+    route = _FakeRoute(response=_FakeResponse(302, {"location": "https://login.yahoo.com/?x"}))
+    calls, _, blocked = sending(route, session)
+    assert calls == [FETCHED, "abort:blockedbyclient"]
+    assert blocked == [
+        ("GET", "https://login.yahoo.com/?x", "redirect after POST: login page", False)
+    ]
+    assert session._saw_login_navigation
+
+
+def test_a_post_whose_send_fails_is_reported_sent_once_and_fails_the_navigation():
+    calls, sent, blocked = sending(_FakeRoute(response=RuntimeError("connection reset")))
+    assert calls == [FETCHED, "abort:failed"]  # no retry, nothing handed back
+    assert sent == [("POST", SAVE_URL)] and blocked == []
+
+
+def test_a_post_answer_that_cannot_be_read_is_denied():
+    class Unreadable:
+        status = 302
+
+        @property
+        def headers(self):
+            raise RuntimeError("disposed")
+
+    calls, sent, blocked = sending(_FakeRoute(response=Unreadable()))
+    assert calls == [FETCHED, "abort:blockedbyclient"]
+    assert sent == [("POST", SAVE_URL)]
+    assert blocked == [("POST", SAVE_URL, "redirect check error (RuntimeError)", True)]
+
+
+def test_a_post_whose_page_is_gone_never_raises_from_the_route():
+    class Gone(_FakeRoute):
+        def fulfill(self, response: object) -> None:
+            raise RuntimeError("the page is gone")
+
+        def abort(self, reason: str) -> None:
+            raise RuntimeError("the page is gone")
+
+    _, sent, _ = sending(Gone())
+    _, failed, _ = sending(Gone(response=RuntimeError("closed")))
+    _, redirected, _ = sending(Gone(response=_FakeResponse(307, {"location": "/x"})))
+    assert sent == failed == redirected == [("POST", SAVE_URL)]

@@ -14,7 +14,8 @@ startup (they would load before the route hook exists).
 
 The Playwright page and context stay private. Nothing may use their
 APIRequestContext (``page.request`` / ``context.request``: it sends requests with
-the logged-in cookies and bypasses every route), add its own routes (they would
+the logged-in cookies and bypasses every route; only the route hook's ``route.fetch``
+uses it, for a request the guard allowed), add its own routes (they would
 run before the guard), or navigate directly (that skips pacing, the page budget
 and the redirect checks). All traffic goes through ``fetch``, ``fetch_add_page`` and
 ``submit_lineup``.
@@ -22,11 +23,16 @@ and the redirect checks). All traffic goes through ``fetch``, ``fetch_add_page``
 Logging in happens outside Playwright, in a plain Chrome on the same profile
 (``lineups login <account>``); this session only reuses the saved cookies.
 
-Redirect hops are a known gap: the route hook only sees the first URL of a
-redirect chain, so later hops are *detected after the fact* (by walking the
-chain once the navigation finishes) and the call fails; they are not prevented.
-A page ``request`` listener does see every hop (it can only observe), so a
-redirect to a login page raises NeedsLogin even when that hop itself fails.
+Redirect hops skip the route hook: Chrome sends each hop of a redirect chain
+itself, even after a redirect the hook handed back with ``route.fulfill``. So an
+allowed POST is sent by the hook itself (``route.fetch``, following no redirect),
+and a redirect it gets back is checked before Chrome may follow it: a 307 / 308
+(the POST sent again) is always denied, and the GET a 301 / 302 / 303 leads to
+must pass the guard. Every later hop, and each hop of a GET, is *detected after
+the fact* (by walking the chain once the navigation finishes) and the call fails;
+those are not prevented. A page ``request`` listener does see every hop (it can
+only observe), so a redirect to a login page raises NeedsLogin even when that hop
+itself fails.
 """
 
 from __future__ import annotations
@@ -44,7 +50,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Protocol, Self
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
@@ -121,6 +127,10 @@ DISABLE_FIELDS_JS = """([selector, names]) => {
 }"""
 SUBMIT_JS = "(selector) => document.querySelector(selector).submit()"
 DIGITS = re.compile(r"[0-9]+", re.ASCII)
+# Redirects Chrome follows on its own: these turn a POST into a GET of Location,
+GET_REDIRECTS = frozenset({301, 302, 303})
+# and these send the same POST, body and all, to Location.
+RESEND_REDIRECTS = frozenset({307, 308})
 
 
 class BrowserBusy(Exception):
@@ -309,10 +319,11 @@ def _retryable(status: int) -> bool:
 class BrowserSession:
     """Headless Chrome on ``paths.profile_dir(account)``, every request guarded.
 
-    ``before_guard`` and ``proxy`` are test seams: ``before_guard(context)`` runs
-    before the guard's route is registered, so routes it adds only ever see
-    requests the guard allowed (Playwright runs the newest route first and the
-    guard hands allowed requests on with ``route.fallback()``).
+    ``before_guard``, ``proxy`` and ``ignore_https_errors`` are test seams:
+    ``before_guard(context)`` runs before the guard's route is registered, so routes
+    it adds only ever see reads the guard allowed (Playwright runs the newest route
+    first and the guard hands an allowed read on with ``route.fallback()``; an
+    allowed POST it sends itself with ``route.fetch``, past every other route).
     """
 
     def __init__(
@@ -329,6 +340,7 @@ class BrowserSession:
         proxy: dict[str, str] | None = None,
         before_guard: Callable[[Any], None] | None = None,
         on_request: Callable[[str, str], None] | None = None,
+        ignore_https_errors: bool = False,
     ) -> None:
         self._account: Account = account
         self._own_teams = own_teams
@@ -341,6 +353,7 @@ class BrowserSession:
         self._rng = rng or random.Random()
         self._proxy = proxy
         self._before_guard = before_guard
+        self._ignore_https_errors = ignore_https_errors
         self._stack: ExitStack | None = None
         self._context: Any = None
         self._page: Any = None
@@ -372,6 +385,8 @@ class BrowserSession:
             }
             if self._proxy is not None:
                 options["proxy"] = self._proxy
+            if self._ignore_https_errors:
+                options["ignore_https_errors"] = True
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             # Before any navigation, so it applies to every document from here on.
@@ -421,7 +436,8 @@ class BrowserSession:
     def _on_route(self, route: Any, request: Any) -> None:
         """Never raises: any failure here denies the request."""
         method, url = "?", "?"
-        alarming = False
+        alarming = top_frame = False
+        info: RequestInfo | None = None
         try:
             method, url = request.method, request.url
             is_navigation = request.is_navigation_request()
@@ -453,6 +469,9 @@ class BrowserSession:
         except Exception as exc:  # noqa: BLE001 - fail closed
             allowed = False
             reason = f"route handler error ({type(exc).__name__})"
+        if allowed and info is not None and info.method.strip().upper() not in READ_METHODS:
+            self._send_write(route, info, top_frame)
+            return
         if allowed:
             try:
                 route.fallback()  # no other route in production: goes to the network
@@ -464,6 +483,65 @@ class BrowserSession:
         with suppress(Exception):  # already handled, or the page is gone
             route.abort("blockedbyclient")
         self._report_block(method, url, reason, alarming)
+
+    def _send_write(self, route: Any, info: RequestInfo, top_frame: bool) -> None:
+        """Send an allowed POST from the route itself, following no redirect, and hand
+        Chrome the response only once any redirect in it is safe to follow (Chrome
+        sends the next hop past the route hook). Never raises and never retries: if
+        the send fails, the navigation fails. Reported as sent exactly once, whatever
+        happens, since Yahoo may have had it even when the send raised."""
+        try:
+            response = route.fetch(max_redirects=0)
+        except Exception:  # noqa: BLE001 - the navigation fails; no retry
+            log.warning("sending %s %s (%s) failed", info.method, info.url, self._account)
+            with suppress(Exception):
+                route.abort("failed")
+            return
+        finally:
+            self._report_sent(info.method, info.url)
+        try:
+            denied = self._unsafe_redirect(response, info, top_frame)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            denied = info, f"redirect check error ({type(exc).__name__})", True
+        if denied is None:
+            try:
+                route.fulfill(response=response)
+            except Exception:  # noqa: BLE001 - the page is gone
+                log.debug("route.fulfill failed for %s %s", info.method, info.url)
+            return
+        hop, reason, alarming = denied
+        with suppress(Exception):  # the page is gone
+            route.abort("blockedbyclient")
+        self._report_block(hop.method, hop.url, reason, alarming)
+
+    def _unsafe_redirect(
+        self, response: Any, sent: RequestInfo, top_frame: bool
+    ) -> tuple[RequestInfo, str, bool] | None:
+        """The hop Chrome would send after ``response`` to ``sent``, why it is denied and
+        whether that is alarming; None when ``response`` is no redirect or its GET hop
+        passes the guard. A redirect that would send the POST again is always denied:
+        one save is one POST."""
+        location = response.headers.get("location")
+        if not location or response.status not in GET_REDIRECTS | RESEND_REDIRECTS:
+            return None  # Chrome shows it as it is
+        url = urljoin(sent.url, location)
+        if response.status in RESEND_REDIRECTS:
+            hop = RequestInfo(
+                sent.method, url, sent.resource_type, True, sent.post_data, sent.headers
+            )
+            reason = f"{response.status} redirect would send the {sent.method} again"
+        else:
+            hop = RequestInfo("GET", url, "document", True)
+            # No armed page: a redirect never lands on the add/drop page.
+            verdict = decide(
+                hop, self._rules, self._own_teams, account=self._account, top_frame=top_frame
+            )
+            if verdict.allowed:
+                return None
+            reason = f"redirect after {sent.method}: {verdict.reason}"
+        if top_frame and is_login_url(url, self._rules):
+            self._saw_login_navigation = True
+        return hop, reason, is_alarming(hop, self._rules, top_frame=top_frame)
 
     def _on_page_request(self, request: Any) -> None:
         """Sees every request of the page, redirect hops included (the route hook
@@ -556,7 +634,8 @@ class BrowserSession:
         hops.reverse()  # original request first
         if any(is_login_url(hop.url, self._rules) for hop in hops):
             raise NeedsLogin(self._account, LOGIN_REASON)
-        # The original request went through the route hook; later hops did not.
+        # The original request went through the route hook; later hops did not (after
+        # a POST the hook checked the first hop before Chrome could follow it).
         for hop in hops[1:]:
             if hop.method.upper() not in READ_METHODS:
                 raise FetchFailed(self._account, "unsafe redirect")
