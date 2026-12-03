@@ -884,6 +884,9 @@ def test_six_minutes_short_of_his_usual_by_now_is_enough():
         "may be hurt: off the court with 10 min, 6 min behind his usual by now, now"
     ]
     assert turner(24.0, 10.1) == []
+    # At 4:30 of the 3rd, 31.5 minutes played: 15.75 by now, so 9.8 is 5.95 short.
+    assert turner(24.0, 9.8, clock="PT04M30.00S") == []
+    assert turner(24.0, 9.7, clock="PT04M30.00S")
 
 
 def test_under_seven_tenths_of_his_usual_by_now_is_needed():
