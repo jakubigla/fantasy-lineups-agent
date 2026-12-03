@@ -21,13 +21,15 @@ at startup (they would load before the route hook exists) and not to preload pag
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
 dns-prefetch go from the browser process or a target of their own, unseen by any
 guard). The session does not start unless Chrome reports preloading off by that
-setting, and unless every API the init script removes, and Shared Storage's and
+setting, asked before any page loads (with it on, Chrome would look up and
+preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
 Protected Audience's entry points, is gone from its first page
 (``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
-session. That page is answered by a route of its own, before the guard starts, on an
-https origin that never resolves (an ``about:blank`` page is no secure context, so
-most of those APIs are hidden from it whether removed or not); every other request
-the route refuses. Each session also reports the Chrome version it started
+session. That page is answered by a route of its own, before the hop guard starts,
+on an https origin that never resolves (an ``about:blank`` page is no secure context,
+so most of those APIs are hidden from it whether removed or not); every other request
+the route refuses, and with preloading off Chrome neither looks up nor connects to
+its host. Each session also reports the Chrome version it started
 (``on_chrome``), which ``tested_chrome`` compares with the one the browser tests last
 passed on.
 
@@ -642,7 +644,7 @@ class UnguardedApisPresent(RuntimeError):
 
 def _answer_check(route: Any) -> None:
     """The startup check's only route: its page answered here, every other request
-    refused, so nothing leaves while it runs."""
+    refused. With preloading off (checked first), nothing leaves while it runs."""
     if route.request.url == STARTUP_CHECK_URL:
         route.fulfill(status=200, content_type="text/html", body=STARTUP_CHECK_HTML)
     else:
@@ -652,7 +654,8 @@ def _answer_check(route: Any) -> None:
 def _require_unguarded_apis_gone(context: Any, page: Any, account: Account) -> None:
     """Raise UnguardedApisPresent unless every API the init script removes, and every
     one that must stay absent, is gone from the first page after the init script: one
-    evaluate, on a page ``_answer_check`` answers, run before the guard starts."""
+    evaluate, on a page ``_answer_check`` answers, run before the hop guard starts and
+    after ``_require_no_preloading``."""
     context.route("**/*", _answer_check)
     page.goto(STARTUP_CHECK_URL)
     present = page.evaluate(PRESENT_APIS_JS)
@@ -878,10 +881,14 @@ class BrowserSession:
             page = pages[0] if pages else context.new_page()
             for extra in pages[1:]:
                 extra.close()
-            # Only a page answered locally comes first; nothing leaves while it runs.
+            # Asked before any page loads: with preloading on, even the check page
+            # below would make Chrome look up and preconnect to its host.
+            cdp = context.new_cdp_session(page)
+            _require_no_preloading(cdp, self._account)
+            # Only a page answered locally comes next; nothing leaves while it runs.
             _require_unguarded_apis_gone(context, page, self._account)
             # Before the first request that can leave; if it can't be enabled, no session.
-            self._guard_hops(context, page)
+            self._guard_hops(context, cdp)
             # Anything the first page loaded before the hook existed is dropped.
             page.goto("about:blank")
             self._page = page
@@ -969,14 +976,11 @@ class BrowserSession:
         self._note_refused(method, url, hop=False)
         self._report_block(method, url, reason, alarming)
 
-    def _guard_hops(self, context: Any, page: Any) -> None:
-        """Pause every request of ``page`` in a CDP ``Fetch`` session of its own, so
+    def _guard_hops(self, context: Any, cdp: Any) -> None:
+        """Pause every request of the page ``cdp`` is a session on, in that session, so
         ``_on_paused`` sees each redirect hop before Chrome sends it; the same in every
         target attached under it (``_on_attached``); and, browser-wide, each request
-        that outlives its target (``_on_browser_paused``). Raises, so there is no
-        session, unless Chrome says preloading is off."""
-        cdp = context.new_cdp_session(page)
-        _require_no_preloading(cdp, self._account)
+        that outlives its target (``_on_browser_paused``)."""
         main_frame = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
         cdp.on("Fetch.requestPaused", lambda event: self._on_paused(cdp, main_frame, event))
         cdp.on("Target.attachedToTarget", lambda event: self._on_attached(cdp, main_frame, event))

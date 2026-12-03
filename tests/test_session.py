@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlencode
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import sync_playwright as real_sync_playwright
 
 from lineups_agent import cli, paths, tested_chrome
 from lineups_agent.browser import login as login_mod
@@ -1462,6 +1463,64 @@ def test_a_check_page_that_is_no_secure_context_starts_no_session(home, proxy, m
         open_session(stub, proxy).__enter__()
     assert raised.value.present == ["(the check page is no secure context)"]
     assert stub.seen == [] and not any(CHECK_HOST in seen for seen in LocalProxy.seen)
+
+
+class _NetLoggedPlaywright:
+    """sync_playwright() whose Chrome writes a net log to ``path`` and resolves no host
+    (every lookup fails inside Chrome, so none leaves the machine, while the log still
+    records each one Chrome asks for)."""
+
+    def __init__(self, path: Path) -> None:
+        self.args = [f"--log-net-log={path}", "--host-resolver-rules=MAP * ~NOTFOUND"]
+
+    def start(self):
+        playwright = real_sync_playwright().start()
+        launch = playwright.chromium.launch_persistent_context
+
+        def logged(profile, **options):
+            return launch(profile, **{**options, "args": [*options.get("args", []), *self.args]})
+
+        chromium = SimpleNamespace(launch_persistent_context=logged)
+        return SimpleNamespace(chromium=chromium, stop=playwright.stop)
+
+
+def _looked_up_or_connected(netlog: Path) -> set[str]:
+    """Every host Chrome's net log shows it resolving or connecting to, preconnects
+    included (``host`` params, and the URL of each preconnect)."""
+    text = netlog.read_text()
+    try:
+        log = json.loads(text)
+    except ValueError:  # Chrome may stop before closing the JSON
+        log = json.loads(text.rstrip().rstrip(",") + "]}")
+    assert log["events"]  # Chrome wrote it, and it was read
+    hosts: set[str] = set()
+    for event in log["events"]:
+        params = event.get("params") or {}
+        if isinstance(params.get("host"), str):
+            hosts.add(params["host"].rsplit(":", 1)[0])
+        if params.get("is_preconnect") and isinstance(params.get("url"), str):
+            hosts.add(params["url"].split("/")[2])
+    return hosts
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("preloading", [1, 2], ids=["on", "off"])
+def test_the_check_pages_host_is_never_looked_up_or_connected_to(home, monkeypatch, preloading):
+    # With preloading on, loading the check page made Chrome look up and preconnect to
+    # its host, outside every guard: the setting is now asked before any page loads.
+    netlog = home / "netlog.json"
+    playwright = _NetLoggedPlaywright(netlog)
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: playwright)
+    monkeypatch.setattr(session_mod, "NO_PRELOADING", preloading)
+    session = BrowserSession("h2h", OWN, FAST, sleep=lambda s: None)
+    if preloading == 1:  # the profile's setting left on
+        with pytest.raises(PreloadingOn):
+            session.__enter__()
+        assert CHECK_HOST not in netlog.read_text()  # its page never loaded
+    else:
+        with session:
+            pass
+    assert CHECK_HOST not in _looked_up_or_connected(netlog)
 
 
 # A later Chrome with Shared Storage or Protected Audience, stood in for by a script that
@@ -3132,14 +3191,15 @@ def test_the_hop_guard_pauses_every_request_before_the_first_navigation(home, mo
     chrome = fake_chrome(monkeypatch)
     with BrowserSession("h2h", OWN, FAST):
         pass
-    # Only the startup check's page, answered locally, comes before the hop guard.
+    # Preloading is asked about before any page loads; then only the startup check's
+    # page, answered locally, comes before the hop guard.
     assert chrome.cdp.log == [
+        "Preload.enable",
+        "Preload.disable",
         "route **/* to the check",
         "goto https://lineups-agent.invalid/",
         "evaluate",
         "unroute **/*",
-        "Preload.enable",
-        "Preload.disable",
         "Page.getFrameTree",
         "Fetch.enable",
         "Target.setAutoAttach",
@@ -3189,8 +3249,9 @@ def test_a_session_starts_only_once_chrome_says_preloading_is_off(home, monkeypa
     for words in ("'Preload pages'", "net.network_prediction_options", "h2h profile"):
         assert words in message
     assert "lineups are not being set" in message and "Report this" in message
-    assert navigations(chrome) == []
-    assert chrome.cdp.log[-1] == "close"
+    # Refused before any page loads, the check's own included: with preloading on,
+    # Chrome would look up and preconnect to its host.
+    assert chrome.cdp.log == ["Preload.enable", "Preload.disable", "close"]
     with ProfileLock(paths.profile_dir("h2h")):
         pass
 
@@ -3198,9 +3259,12 @@ def test_a_session_starts_only_once_chrome_says_preloading_is_off(home, monkeypa
 def test_a_session_starts_only_once_its_first_page_reaches_no_unguarded_api(home, monkeypatch):
     chrome = fake_chrome(monkeypatch)
     chrome.present = ["WebTransport", "navigator.runAdAuction"]
+    versions: list[str] = []
     with pytest.raises(UnguardedApisPresent) as raised:
-        BrowserSession("roto", OWN, FAST).__enter__()
+        BrowserSession("roto", OWN, FAST, on_chrome=versions.append).__enter__()
     assert raised.value.present == ["WebTransport", "navigator.runAdAuction"]
+    # The new Chrome is still recorded: status shows the version every session refuses on.
+    assert versions == ["158.0.8127.108"]
     # The crash alert carries this: the names first (the alert keeps 300 characters),
     # what it costs and what to do.
     message = str(raised.value)
@@ -3210,6 +3274,8 @@ def test_a_session_starts_only_once_its_first_page_reaches_no_unguarded_api(home
     assert "lineups are not being set" in message and "Report this" in message
     # Refused before the hop guard and the first page that could reach anything.
     assert chrome.cdp.log == [
+        "Preload.enable",
+        "Preload.disable",
         "route **/* to the check",
         "goto https://lineups-agent.invalid/",
         "evaluate",
