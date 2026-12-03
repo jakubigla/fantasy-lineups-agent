@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlencode
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
-from lineups_agent import cli, paths
+from lineups_agent import cli, paths, tested_chrome
 from lineups_agent.browser import login as login_mod
 from lineups_agent.browser import session as session_mod
 from lineups_agent.browser.guard import AddDrop, GuardRules
@@ -52,6 +52,7 @@ from lineups_agent.browser.session import (
     PageResult,
     PreloadingOn,
     ProfileLock,
+    UnguardedApisPresent,
     add_form_problem,
     detect_auth_problem,
     disable_session_restore,
@@ -1419,6 +1420,85 @@ def test_an_init_script_removal_that_throws_never_stops_the_rest(home, proxy):
     with open_session(stub, proxy) as session:
         session.fetch(TEAM_URL)
         assert session._run_script(script) == "1-undefined-undefined-false"
+
+
+CHECK_HOST = "lineups-agent.invalid"
+# Each removal the init script makes, as it appears there, and the name the startup
+# check gives it: a global, a property, and a getter left on its prototype.
+REMOVALS = {
+    "WebTransport": "'WebTransport', ",
+    "CSS.paintWorklet": "[globalThis.CSS, 'paintWorklet'], ",
+    "BaseAudioContext.prototype.audioWorklet": (
+        "[globalThis.BaseAudioContext?.prototype, 'audioWorklet'], "
+    ),
+}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("left", list(REMOVALS))
+def test_an_init_script_that_leaves_one_api_in_place_starts_no_session(
+    home, proxy, monkeypatch, left
+):
+    script = session_mod.NO_UNGUARDED_APIS_JS
+    assert REMOVALS[left] in script
+    monkeypatch.setattr(session_mod, "NO_UNGUARDED_APIS_JS", script.replace(REMOVALS[left], ""))
+    stub = Stub({TEAM_URL: html(TEAM_HTML)})
+    with pytest.raises(UnguardedApisPresent) as raised:
+        open_session(stub, proxy).__enter__()
+    assert raised.value.present == [left]
+    assert f"can reach {left}, which send" in str(raised.value)
+    # Its page was answered locally, and nothing else went to Yahoo.
+    assert stub.seen == [] and not any(CHECK_HOST in seen for seen in LocalProxy.seen)
+    with ProfileLock(paths.profile_dir("h2h")):  # Chrome is shut and the profile freed
+        pass
+
+
+# A later Chrome with Shared Storage or Protected Audience, stood in for by a script that
+# runs after the session's own init script.
+ADDED = {
+    "sharedStorage": "globalThis.sharedStorage = {};",
+    "navigator.runAdAuction": (
+        "Object.defineProperty(Navigator.prototype, 'runAdAuction', {get: () => () => 0});"
+    ),
+}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("added", list(ADDED))
+def test_a_chrome_with_shared_storage_or_protected_audience_starts_no_session(home, proxy, added):
+    stub = Stub({TEAM_URL: html(TEAM_HTML)})
+
+    def before_guard(context) -> None:
+        context.add_init_script(ADDED[added])
+        stub.install(context)
+
+    session = BrowserSession(
+        "roto",
+        OWN,
+        FAST,
+        sleep=lambda s: None,
+        proxy=proxy,
+        before_guard=before_guard,
+        ignore_https_errors=True,
+    )
+    with pytest.raises(UnguardedApisPresent) as raised:
+        session.__enter__()
+    assert raised.value.present == [added]
+
+
+@pytest.mark.browser
+def test_the_pin_is_the_chrome_the_browser_tests_run_on(home, proxy):
+    # Once every browser test passes on a new Chrome, move TESTED_CHROME_MAJOR to it.
+    versions: list[str] = []
+    stub = Stub({TEAM_URL: html(TEAM_HTML)})
+    with open_session(stub, proxy, on_chrome=versions.append) as session:
+        session.fetch(TEAM_URL)
+    (version,) = versions
+    assert not any(CHECK_HOST in seen for seen in LocalProxy.seen + stub.seen)
+    assert tested_chrome.major(version) == tested_chrome.TESTED_CHROME_MAJOR, (
+        f"the browser tests ran on Chrome {version}: once they all pass on it, set"
+        f" TESTED_CHROME_MAJOR = {tested_chrome.major(version)} in tested_chrome.py"
+    )
 
 
 @pytest.fixture
@@ -2953,16 +3033,38 @@ class _FakeChrome:
         self.cdp = cdp
         log = cdp.log
         self.browser_cdp = _FakeCdp(log=log, prefix="browser ")
+        # What the startup check finds still reachable on the first page.
+        self.present: list[str] = []
+
+        def evaluate(script: str) -> list[str]:
+            log.append("evaluate" if script == session_mod.PRESENT_APIS_JS else script)
+            return self.present
+
         page = SimpleNamespace(
-            goto=lambda url: log.append(f"goto {url}"), on=lambda *a: None, close=lambda: None
+            goto=lambda url: log.append(f"goto {url}"),
+            on=lambda *a: None,
+            close=lambda: None,
+            evaluate=evaluate,
         )
+
+        def route(pattern: str, handler) -> None:
+            if handler is session_mod._answer_check:
+                log.append(f"route {pattern} to the check")
+
+        def unroute(pattern: str, handler) -> None:
+            assert handler is session_mod._answer_check
+            log.append(f"unroute {pattern}")
+
         self.context = SimpleNamespace(
             add_init_script=lambda js: None,
-            route=lambda *a: None,
+            route=route,
+            unroute=unroute,
             route_web_socket=lambda *a: None,
             pages=[page],
             new_cdp_session=lambda p: cdp if p is page else None,
-            browser=SimpleNamespace(new_browser_cdp_session=lambda: self.browser_cdp),
+            browser=SimpleNamespace(
+                new_browser_cdp_session=lambda: self.browser_cdp, version="158.0.8127.108"
+            ),
             on=lambda *a: None,
             close=lambda: log.append("close"),
         )
@@ -2974,6 +3076,12 @@ class _FakeChrome:
     def start(self):
         chromium = SimpleNamespace(launch_persistent_context=self.launch)
         return SimpleNamespace(chromium=chromium, stop=lambda: None)
+
+
+def navigations(chrome: _FakeChrome) -> list[str]:
+    """Every page the session loaded but the startup check's, which is answered locally."""
+    check = f"goto {session_mod.STARTUP_CHECK_URL}"
+    return [step for step in chrome.cdp.log if step.startswith("goto") and step != check]
 
 
 def fake_chrome(monkeypatch, cdp: _FakeCdp | None = None) -> _FakeChrome:
@@ -3013,7 +3121,12 @@ def test_the_hop_guard_pauses_every_request_before_the_first_navigation(home, mo
     chrome = fake_chrome(monkeypatch)
     with BrowserSession("h2h", OWN, FAST):
         pass
-    assert chrome.cdp.log[:8] == [
+    # Only the startup check's page, answered locally, comes before the hop guard.
+    assert chrome.cdp.log == [
+        "route **/* to the check",
+        "goto https://lineups-agent.invalid/",
+        "evaluate",
+        "unroute **/*",
         "Preload.enable",
         "Preload.disable",
         "Page.getFrameTree",
@@ -3065,9 +3178,95 @@ def test_a_session_starts_only_once_chrome_says_preloading_is_off(home, monkeypa
     for words in ("'Preload pages'", "net.network_prediction_options", "h2h profile"):
         assert words in message
     assert "lineups are not being set" in message and "Report this" in message
-    assert not any(step.startswith("goto") for step in chrome.cdp.log)
+    assert navigations(chrome) == []
     assert chrome.cdp.log[-1] == "close"
     with ProfileLock(paths.profile_dir("h2h")):
+        pass
+
+
+def test_a_session_starts_only_once_its_first_page_reaches_no_unguarded_api(home, monkeypatch):
+    chrome = fake_chrome(monkeypatch)
+    chrome.present = ["WebTransport", "navigator.runAdAuction"]
+    with pytest.raises(UnguardedApisPresent) as raised:
+        BrowserSession("roto", OWN, FAST).__enter__()
+    assert raised.value.present == ["WebTransport", "navigator.runAdAuction"]
+    # The crash alert carries this: the names first (the alert keeps 300 characters),
+    # what it costs and what to do.
+    message = str(raised.value)
+    assert message.startswith(
+        "Page scripts in the roto profile's Chrome can reach WebTransport, navigator.runAdAuction, "
+    )
+    assert "lineups are not being set" in message and "Report this" in message
+    # Refused before the hop guard and the first page that could reach anything.
+    assert chrome.cdp.log == [
+        "route **/* to the check",
+        "goto https://lineups-agent.invalid/",
+        "evaluate",
+        "close",
+    ]
+    with ProfileLock(paths.profile_dir("roto")):
+        pass
+
+
+def test_the_startup_checks_route_answers_its_page_and_refuses_everything_else():
+    def answered(url: str) -> list:
+        calls: list = []
+        route = SimpleNamespace(
+            request=_FakeRequest(url),
+            fulfill=lambda **response: calls.append(response),
+            abort=lambda reason: calls.append(f"abort:{reason}"),
+        )
+        session_mod._answer_check(route)
+        return calls
+
+    assert answered("https://lineups-agent.invalid/") == [
+        {
+            "status": 200,
+            "content_type": "text/html",
+            "body": "<!doctype html><title>startup check</title>",
+        }
+    ]
+    others = (
+        "https://lineups-agent.invalid/x",
+        f"{BASE}/nba/51006/9",
+        "http://lineups-agent.invalid/",
+    )
+    for url in others:
+        assert answered(url) == ["abort:blockedbyclient"]
+
+
+def test_the_startup_check_reads_every_removed_api_and_every_absent_one():
+    script = session_mod.PRESENT_APIS_JS
+    names = [*session_mod.UNGUARDED_APIS, *session_mod.ABSENT_APIS]
+    properties = [*session_mod.UNGUARDED_PROPERTIES, *session_mod.ABSENT_PROPERTIES]
+    for name in names:
+        assert json.dumps([name, [], name]) in script
+    for holder, name in properties:
+        assert json.dumps([f"{holder}.{name}", holder.split("."), name]) in script
+    assert session_mod.ABSENT_APIS == ("sharedStorage",)
+    assert session_mod.ABSENT_PROPERTIES == (
+        ("navigator", "runAdAuction"),
+        ("navigator", "joinAdInterestGroup"),
+    )
+
+
+def test_each_session_tells_on_chrome_its_version_and_a_broken_one_never_stops_it(
+    home, monkeypatch
+):
+    fake_chrome(monkeypatch)
+    versions: list[str] = []
+    with BrowserSession("h2h", OWN, FAST, on_chrome=versions.append):
+        pass
+    assert versions == ["158.0.8127.108"]
+
+    def broken(version: str) -> None:
+        raise ValueError("state locked")
+
+    chrome = fake_chrome(monkeypatch)
+    with BrowserSession("h2h", OWN, FAST, on_chrome=broken):
+        pass
+    assert "evaluate" in chrome.cdp.log  # it started all the same
+    with BrowserSession("h2h", OWN, FAST):  # no observer: nothing asked
         pass
 
 
@@ -3075,7 +3274,7 @@ def test_a_session_whose_hop_guard_cannot_start_never_navigates(home, monkeypatc
     chrome = fake_chrome(monkeypatch, _FakeCdp(broken=frozenset({"Fetch.enable"})))
     with pytest.raises(RuntimeError, match="target closed"):
         BrowserSession("h2h", OWN, FAST).__enter__()
-    assert not any(step.startswith("goto") for step in chrome.cdp.log)
+    assert navigations(chrome) == []
     assert chrome.cdp.log[-1] == "close"  # Chrome is shut and the profile freed
     with ProfileLock(paths.profile_dir("h2h")):
         pass

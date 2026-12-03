@@ -1629,6 +1629,31 @@ def test_every_session_reports_to_the_guard_record_and_the_request_log(tmp_path,
     store.close()
 
 
+def test_every_session_records_its_chrome_and_alerts_quietly_on_an_untested_one(
+    tmp_path, monkeypatch
+):
+    from lineups_agent import tested_chrome
+
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    monkeypatch.setattr(tested_chrome, "TESTED_CHROME_MAJOR", 158)
+    store = StateStore(tmp_path / "state.sqlite3")
+    sessions = make_session_factory(lambda: CFG.limits, store, GuardBlocks)
+    since = datetime.now(UTC) - timedelta(minutes=1)
+    sessions("h2h")._on_chrome("158.0.8127.108")
+    assert store.value("chrome:version") == "158.0.8127.108"
+    assert store.events(since, ["alert"]) == []
+    for _ in range(2):  # the second is throttled
+        sessions("roto")._on_chrome("159.0.1.2")
+    assert store.value("chrome:version") == "159.0.1.2"
+    alerts = [e["payload"] for e in store.events(since, ["alert"])]
+    assert [(a["key"], a["sent"], a["notified"]) for a in alerts] == [
+        ("chrome:untested", True, False),  # quiet: status shows it
+        ("chrome:untested", False, False),
+    ]
+    assert alerts[0]["body"] == tested_chrome.untested("159.0.1.2")
+    store.close()
+
+
 def test_a_watch_pass_waits_for_a_check_due_within_the_add_calls_timeout_and_slack(make):
     h = make(dt(2026, 11, 26, 0, 50), cfg=SHADOW_CFG)
     now = dt(2026, 11, 26, 0, 50)

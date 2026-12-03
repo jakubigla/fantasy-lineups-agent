@@ -98,7 +98,8 @@ Claude to *"go live"*.
 cap (20 calls) and the 6-hour alert de-dupe with the daemon, so a manual run uses up part of the
 day's budget.
 
-`uv run lineups status` shows the mode, daemon heartbeat, logins and recent alerts.
+`uv run lineups status` shows the mode, daemon heartbeat, logins, the Chrome the sessions run
+(and whether the browser tests passed on it) and recent alerts.
 
 ## Talk to it
 
@@ -117,7 +118,7 @@ touch only local files, never Yahoo.
 | `add_note` | Store a `bench`, `start` or `guidance` note, for one league or all, until a date |
 | `list_notes` | The notes that still count today |
 | `remove_note` | Forget one note |
-| `status` | Mode, daemon heartbeat, last login per account, Claude calls today, alerts (24 h) |
+| `status` | Mode, daemon heartbeat, last login per account, Claude calls today, the sessions' Chrome against the tested one, alerts (24 h) |
 | `last_night` | The latest nightly summary |
 | `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 
