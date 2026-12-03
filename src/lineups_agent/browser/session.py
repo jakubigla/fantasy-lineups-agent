@@ -10,7 +10,10 @@ can't change or stop a request. Traffic the route hook cannot see is shut off: s
 blocked at launch, SharedWorker is removed from every frame by an init script
 (its requests skip context routes; dedicated workers' requests do not), WebSockets
 are closed, popups are closed, and Chrome is told not to restore old tabs at
-startup (they would load before the route hook exists).
+startup (they would load before the route hook exists) and not to preload pages
+(speculation-rules prefetch and prerender go from the browser process or a target
+of their own, unseen by any guard). The session does not start unless Chrome
+reports preloading off by that setting.
 
 The Playwright page and context stay private. Nothing may use their
 APIRequestContext (``page.request`` / ``context.request``: it sends requests with
@@ -39,19 +42,34 @@ finishes, as a second line of defence. A page ``request`` listener sees every ho
 too (it can only observe), so a redirect to a login page raises NeedsLogin even
 when that hop itself fails.
 
+A cross-process frame (an s.yimg.com frame, and any frame nested in one) is a CDP
+target of its own, whose requests never pause in the page's session. Chrome
+attaches the hop guard to each such target, and to its workers, and holds it
+before it runs until the guard pauses its requests too (``_on_attached``,
+``_on_held``). A target can still go before its session answers (a frame the
+page removes, its keepalive fetches and beacons), and a frame can leave its target
+(an s.yimg.com frame sent to a fantasy page moves back into the page's process,
+where only a browser-wide session pauses its requests). So a browser-wide
+``Fetch`` session pauses every request of every target too and judges each with
+the full guard, without memory (``_on_browser_paused``). Chrome sends a request
+only once every client that paused it lets it go: a deny from any is final.
+
 Its limits:
 
-- It holds the page's own target only. A cross-process iframe (an s.yimg.com
-  frame) pauses only its own navigation and that navigation's hops here. Its
-  subresource hops, its keepalive fetches and beacons, and its requests from after
-  it is gone are judged by neither guard; nor are a popup's hops before it is
-  closed.
-- Speculative preloading (speculation-rules prefetch and prerender) is sent by the
-  browser or from a target of its own, and is judged by neither guard. This and
-  the cross-process frame's requests are issue #39.
+- A popup is a page of its own, not a target under this one: before it is closed,
+  only the browser-wide session holds its hops.
+- The browser-wide session has no hop memory: a CORS restart is judged there as a
+  first request (the page's session still judges it as a hop), and it grants the
+  armed add page for as long as that load runs, as a top-frame document only; the
+  route hook still lets that page out once.
 - An allowed read from a frame already gone is sent but never logged: the route
-  hook never sees it, and the hop guard leaves logging first requests to it.
-  Every block is still logged.
+  hook never sees it, and the hop guard leaves logging first requests to it; nor
+  is one the browser-wide session lets out. Every block is still logged, and one
+  that both a target's session and the browser-wide one deny may be logged twice.
+- A cross-process frame Chrome won't let the hop guard hold (pause its requests,
+  attach its children) never runs: it stays held, and is reported as a block. So
+  does one whose attach the guard can't read, or that it can't resume once held,
+  but silently (logged at debug level only).
 - A restart is recognised only by a ``networkId`` among the last HOP_MEMORY
   paused, which a restart, coming right after its own request, always is in
   practice.
@@ -109,8 +127,14 @@ LINEUP_FORM = "form#roster-edit-form"
 # Playwright passes this by default; it makes Chrome encrypt cookies with a fake
 # key, so cookies the plain-Chrome login saved (real macOS keychain) would not decrypt.
 MOCK_KEYCHAIN_ARG = "--use-mock-keychain"
+# Test seam only (``ignore_https_errors``): a local TLS server stands in for Yahoo.
+IGNORE_CERTIFICATE_ERRORS_ARG = "--ignore-certificate-errors"
 # Chrome's "open the New Tab page" startup setting: never restore previous tabs.
 RESTORE_NEW_TAB_PAGE = 5
+# Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender.
+# Those requests go from the browser process or a target of their own, unseen by the
+# route hook and by the hop guard.
+NO_PRELOADING = 2
 # Removes SharedWorker before any page script runs: a SharedWorker's requests
 # never reach context.route, so it could send anything past the guard.
 NO_SHARED_WORKER_JS = (
@@ -158,6 +182,13 @@ HOP_GUARD_PATTERNS = [{"urlPattern": "*", "requestStage": "Request"}]
 # How many recent requests the hop guard remembers by networkId. A restarted hop
 # comes right after its request, so the oldest can go.
 HOP_MEMORY = 4096
+# Chrome attaches the hop guard to each target under the page (a cross-process
+# frame, a worker) and holds it before it runs, so the guard pauses its requests
+# too. Not flattened: Playwright's CDP session drops a flattened child's messages,
+# so they come wrapped in Target.receivedMessageFromTarget instead.
+CHILD_TARGETS = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False}
+# A dedicated worker's target has no Fetch domain: its requests pause in its frame's.
+WORKER_TARGET = "worker"
 
 
 class BrowserBusy(Exception):
@@ -325,10 +356,39 @@ def disable_session_restore(profile_dir: Path) -> None:
     session["restore_on_startup"] = RESTORE_NEW_TAB_PAGE
     session["startup_urls"] = []
     prefs["session"] = session
+    net = prefs.get("net")
+    if not isinstance(net, dict):
+        net = {}
+    net["network_prediction_options"] = NO_PRELOADING
+    prefs["net"] = net
     prefs_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = prefs_path.with_name(prefs_path.name + ".lineups-tmp")
     tmp.write_text(json.dumps(prefs), encoding="utf-8")
     tmp.replace(prefs_path)
+
+
+class PreloadingOn(RuntimeError):
+    def __init__(self, account: Account) -> None:
+        super().__init__(
+            "Chrome does not report its 'Preload pages' setting"
+            f" (net.network_prediction_options) off in the {account} profile, so no"
+            " browser session starts and lineups are not being set. Report this, or"
+            " update the agent: Chrome may have renamed the setting."
+        )
+        self.account = account
+
+
+def _require_no_preloading(cdp: Any, account: Account) -> None:
+    """Raise PreloadingOn unless Chrome, asked on ``cdp``, says the profile's setting
+    turned preloading off (``disable_session_restore`` writes it). Chrome reports
+    the state as the Preload domain is enabled; a renamed setting or a missing
+    report is no session, never preloading nothing judges."""
+    states: list[dict[str, Any]] = []
+    cdp.on("Preload.preloadEnabledStateUpdated", lambda state: states.append(state))
+    cdp.send("Preload.enable")
+    cdp.send("Preload.disable")
+    if not states or states[-1].get("disabledByPreference") is not True:
+        raise PreloadingOn(account)
 
 
 def _strip_fragment(url: str) -> str:
@@ -352,6 +412,15 @@ def _is_preflight(request: dict[str, Any]) -> bool:
     )
 
 
+def _kind_without_memory(event: dict[str, Any]) -> str:
+    """``_pause_kind`` for the browser-wide session, which keeps no memory:
+    ``redirect`` with ``redirectedRequestId``, ``unrouted`` without ``networkId``,
+    else ``first``."""
+    if "redirectedRequestId" in event:
+        return "redirect"
+    return "unrouted" if event.get("networkId") is None else "first"
+
+
 def _post_data(request: dict[str, Any]) -> str | None:
     """The body of a paused request as Playwright reads it: its entries, decoded."""
     entries = request.get("postDataEntries")
@@ -359,6 +428,48 @@ def _post_data(request: dict[str, Any]) -> str | None:
         body = b"".join(base64.b64decode(entry.get("bytes", "")) for entry in entries)
         return body.decode("utf-8", errors="replace")
     return request.get("postData")
+
+
+class _ChildTarget:
+    """A target attached under the page, reached through its parent's session:
+    each command goes out wrapped in ``Target.sendMessageToTarget``, and its answer
+    comes back in a ``Target.receivedMessageFromTarget`` message."""
+
+    def __init__(self, parent: Any, session_id: str, kind: str) -> None:
+        if not isinstance(session_id, str):
+            raise TypeError("session id")
+        self._parent = parent
+        self.session_id = session_id
+        self.kind = kind
+        self._last_id = 0
+        # The commands that hold it, by id, until Chrome answers each: it runs once
+        # none is left and none was refused.
+        self.awaiting: dict[int, str] = {}
+        self.refused = False
+
+    def send(self, method: str, params: dict[str, Any] | None = None) -> None:
+        self._last_id += 1
+        message = {"id": self._last_id, "method": method, "params": params or {}}
+        self._parent.send(
+            "Target.sendMessageToTarget",
+            {"sessionId": self.session_id, "message": json.dumps(message)},
+        )
+
+    def hold(self) -> None:
+        """Pause its requests in the hop guard and attach its own children the same
+        way. Both ids are known before either goes out: an answer can arrive before
+        the send returns."""
+        first = self._last_id + 1
+        self.awaiting = {first: "Fetch.enable", first + 1: "Target.setAutoAttach"}
+        self.send("Fetch.enable", {"patterns": HOP_GUARD_PATTERNS})
+        self.send("Target.setAutoAttach", CHILD_TARGETS)
+
+    def resume(self) -> None:
+        """Let the target run. Never raises (it may be gone)."""
+        try:
+            self.send("Runtime.runIfWaitingForDebugger")
+        except Exception:  # noqa: BLE001 - the target is gone
+            log.debug("hop guard could not resume a child target", exc_info=True)
 
 
 class BrowserSession:
@@ -410,8 +521,13 @@ class BrowserSession:
         # The add/drop page URL fetch_add_page is loading: the guard lets out that
         # one top-frame request, then it is cleared.
         self._armed_add_page: str | None = None
+        # The same URL for as long as that load runs: the browser-wide session's
+        # grant, which it never clears (only the route hook disarms).
+        self._loading_add_page: str | None = None
         # networkIds the hop guard has paused, oldest first (at most HOP_MEMORY).
         self._paused_ids: OrderedDict[Any, None] = OrderedDict()
+        # Targets attached under the page, by their session id.
+        self._child_targets: dict[str, _ChildTarget] = {}
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -434,6 +550,9 @@ class BrowserSession:
                 options["proxy"] = self._proxy
             if self._ignore_https_errors:
                 options["ignore_https_errors"] = True
+                # Playwright's setting misses a cross-site frame's own network
+                # partition: there only Chrome's flag accepts the test certificate.
+                options["args"] = [IGNORE_CERTIFICATE_ERRORS_ARG]
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             # Before any navigation, so it applies to every document from here on.
@@ -531,13 +650,99 @@ class BrowserSession:
 
     def _guard_hops(self, context: Any, page: Any) -> None:
         """Pause every request of ``page`` in a CDP ``Fetch`` session of its own, so
-        ``_on_paused`` sees each redirect hop before Chrome sends it."""
+        ``_on_paused`` sees each redirect hop before Chrome sends it; the same in every
+        target attached under it (``_on_attached``); and, browser-wide, each request
+        that outlives its target (``_on_browser_paused``). Raises, so there is no
+        session, unless Chrome says preloading is off."""
         cdp = context.new_cdp_session(page)
+        _require_no_preloading(cdp, self._account)
         main_frame = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
         cdp.on("Fetch.requestPaused", lambda event: self._on_paused(cdp, main_frame, event))
+        cdp.on("Target.attachedToTarget", lambda event: self._on_attached(cdp, main_frame, event))
+        cdp.on(
+            "Target.receivedMessageFromTarget",
+            lambda event: self._on_child_message(main_frame, event),
+        )
+        cdp.on("Target.detachedFromTarget", self._on_detached)
         cdp.send("Fetch.enable", {"patterns": HOP_GUARD_PATTERNS})
+        cdp.send("Target.setAutoAttach", CHILD_TARGETS)
+        browser = context.browser.new_browser_cdp_session()
+        browser.on(
+            "Fetch.requestPaused",
+            lambda event: self._on_browser_paused(browser, main_frame, event),
+        )
+        browser.send("Fetch.enable", {"patterns": HOP_GUARD_PATTERNS})
 
-    def _on_paused(self, cdp: Any, main_frame: str, event: dict[str, Any]) -> None:
+    def _on_browser_paused(self, cdp: Any, main_frame: str, event: dict[str, Any]) -> None:
+        """A request paused browser-wide: every request of every target, judged here
+        too, whatever a target's own session decides, since a target can go before
+        its answer counts and a frame can leave its target. Judged without the hop
+        memory and never logged as sent here. Never raises and never leaves it paused."""
+        self._on_paused(cdp, main_frame, event, browser_wide=True)
+
+    def _on_attached(self, parent: Any, main_frame: str, event: dict[str, Any]) -> None:
+        """A target Chrome attached under ``parent`` (a cross-process frame, a worker),
+        held before it runs: pause its requests too and attach its own children the
+        same way. It runs once Chrome answers (``_on_held``). Never raises."""
+        try:
+            child = _ChildTarget(parent, event["sessionId"], event["targetInfo"]["type"])
+        except Exception:  # noqa: BLE001 - nothing to talk to
+            log.debug("hop guard got a target it cannot reach", exc_info=True)
+            return
+        self._child_targets[child.session_id] = child
+        try:
+            child.hold()
+        except Exception as exc:  # noqa: BLE001 - it runs nothing: never resumed
+            child.refused = True
+            self._report_block("TARGET", child.kind, f"hop guard could not hold it: {exc}")
+
+    def _on_held(self, child: _ChildTarget, answer: dict[str, Any]) -> None:
+        """Chrome answered a command that holds ``child``. It runs once both are
+        answered: its requests pause here (a worker has no Fetch domain: its
+        requests pause in its frame's session) and its own children are held the
+        same way. One refused leaves it held, never running, and is a block."""
+        command = child.awaiting.pop(answer["id"])
+        worker_fetch = command == "Fetch.enable" and child.kind == WORKER_TARGET
+        if "error" in answer and not worker_fetch:
+            child.refused = True
+            self._report_block(
+                "TARGET",
+                child.kind,
+                f"hop guard cannot hold it: {command}: {answer['error']}",
+                True,
+            )
+        if not child.awaiting and not child.refused:
+            child.resume()
+
+    def _on_child_message(self, main_frame: str, event: dict[str, Any]) -> None:
+        """A message from a child target, for the child it came from. Never raises."""
+        try:
+            child = self._child_targets.get(event["sessionId"])
+            message = json.loads(event["message"])
+            method, params = message.get("method"), message.get("params") or {}
+        except Exception:  # noqa: BLE001 - not a message the guard reads
+            log.debug("hop guard could not read a child message", exc_info=True)
+            return
+        if child is None:
+            return
+        if message.get("id") in child.awaiting:
+            self._on_held(child, message)
+        elif method == "Fetch.requestPaused":
+            self._on_paused(child, main_frame, params)
+        elif method == "Target.attachedToTarget":
+            self._on_attached(child, main_frame, params)
+        elif method == "Target.receivedMessageFromTarget":
+            self._on_child_message(main_frame, params)
+        elif method == "Target.detachedFromTarget":
+            self._on_detached(params)
+
+    def _on_detached(self, event: dict[str, Any]) -> None:
+        """A child target is gone: forget it."""
+        self._child_targets.pop(event.get("sessionId"), None)
+
+    def _on_paused(
+        self, cdp: Any, main_frame: str, event: dict[str, Any], *, browser_wide: bool = False
+    ) -> None:
         """A request paused in the hop guard. Never raises and never leaves it paused.
 
         Every pause is judged here, on what Chrome built (``_pause_kind``):
@@ -552,13 +757,19 @@ class BrowserSession:
           sending the POST again, or an unrouted POST); a read must pass the guard,
           as ``_check_redirects`` asks, and is logged here.
 
+        ``browser_wide``: the browser-wide session's pause. Judged the same way, but
+        on ``_kind_without_memory`` (the hop memory is the target sessions'), with the
+        add page granted for the whole load (``_loading_add_page``) and nothing
+        logged as sent.
+
         Any failure while judging denies the request.
         """
         request_id = event.get("requestId")
         try:
-            kind_of = self._pause_kind(event)
+            kind_of = _kind_without_memory(event) if browser_wide else self._pause_kind(event)
         except Exception:  # noqa: BLE001 - fail closed: judge it as a hop
             kind_of = "redirect"
+        armed = self._loading_add_page if browser_wide else self._armed_add_page
         method, url = "?", "?"
         alarming = False
         try:
@@ -586,7 +797,7 @@ class BrowserSession:
                     self._il_players,
                     account=self._account,
                     top_frame=top_frame,
-                    armed_add_page=self._armed_add_page,  # the route hook disarms it
+                    armed_add_page=armed,  # only the route hook disarms it
                 )
                 allowed, reason = verdict.allowed, verdict.reason
             elif method.upper() in READ_METHODS:
@@ -608,7 +819,7 @@ class BrowserSession:
         if not allowed:
             self._resolve(cdp, request_id, allow=False)
             self._report_block(method, url, reason, alarming)
-        elif self._resolve(cdp, request_id, allow=True) and kind_of != "first":
+        elif self._resolve(cdp, request_id, allow=True) and kind_of != "first" and not browser_wide:
             self._report_sent(method, url)  # a first request is the route hook's to log
 
     def _pause_kind(self, event: dict[str, Any]) -> str:
@@ -793,13 +1004,13 @@ class BrowserSession:
         url = urls.add_player(league, yahoo_id)
 
         def navigate() -> Any:
-            self._armed_add_page = url
+            self._armed_add_page = self._loading_add_page = url
             return self._page.goto(url, wait_until="domcontentloaded")
 
         try:
             status, result = self._load(url, navigate)
         finally:
-            self._armed_add_page = None
+            self._armed_add_page = self._loading_add_page = None
         if status >= 400:
             raise FetchFailed(self._account, status)
         return result
