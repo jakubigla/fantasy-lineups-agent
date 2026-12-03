@@ -878,9 +878,13 @@ def test_at_the_final_the_margin_is_the_one_after_the_3rd():
 def test_a_blowout_is_the_margin_or_more():
     # Philadelphia up 24 at :00.7 of the 3rd, its starters and Denver's on the bench.
     q3 = at(DEN_PHI, "Q3 :00.7")
+    assert (q3.home_periods, q3.away_periods) == ((36, 34, 29, 0), (27, 21, 27, 0))
     benched = {"Aaron Gordon", "VJ Edgecombe"}
     assert benched <= set(dict(outs(q3, LOOSE)))
     assert not benched & set(dict(outs(q3, replace(LOOSE, blowout_margin=24))))
+    # SYNTHETIC: one more point for Philadelphia is 25, a blowout.
+    q3_25 = replace(q3, home_periods=(36, 34, 30, 0))
+    assert not benched & set(dict(outs(q3_25, LOOSE)))
 
 
 def test_without_both_teams_scores_a_game_is_never_a_blowout():
