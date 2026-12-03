@@ -7,11 +7,13 @@ marks the agent itself trying something forbidden, while routine blocks
 (foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Anything allowed is
 reported, once handed on, to ``on_request(method, url)``: an observer, for a request log; it
 can't change or stop a request. Traffic the route hook cannot see is shut off: service workers are
-blocked at launch, Worker and SharedWorker are removed from every frame by an
-init script (a SharedWorker's requests skip context routes; a dedicated worker's
-WebSockets reach neither the route hook nor the hop guard, and Playwright lets a
-worker run before the hop guard can hold it), WebSockets from a frame are closed,
-popups are closed, and Chrome is told not to restore old tabs at
+blocked at launch, Worker, SharedWorker, WebSocketStream and WebTransport are
+removed from every frame by an init script (a SharedWorker's requests skip
+context routes; a dedicated worker's WebSockets reach neither the route hook nor
+the hop guard, and Playwright lets a worker run before the hop guard can hold it;
+the route hook's WebSocket replacement doesn't cover WebSocketStream or
+WebTransport), a frame's WebSockets are closed, popups are closed, and Chrome is
+told not to restore old tabs at
 startup (they would load before the route hook exists) and not to preload pages
 (speculation-rules prefetch and prerender go from the browser process or a target
 of their own, unseen by any guard). The session does not start unless Chrome
@@ -60,10 +62,11 @@ sends), which is why the browser-wide session judges every request itself.
 
 Its limits:
 
-- No worker is ever held: a dedicated worker runs whether or not the hop guard
-  releases it. Its absence rests on the init script running in every frame before
-  that frame's scripts, a fresh blank frame's and a popup's included, as Playwright
-  does for every init script.
+- Holding a worker doesn't stop it: a dedicated worker runs whether or not the
+  hop guard releases it. That no frame can start one, or open a WebSocketStream or
+  WebTransport, rests on the init script running in every frame before its
+  scripts, as Playwright runs every init script; the tests show it for the page,
+  an s.yimg.com frame, a fresh blank frame and a popup.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -143,12 +146,14 @@ RESTORE_NEW_TAB_PAGE = 5
 # Those requests go from the browser process or a target of their own, unseen by the
 # route hook and by the hop guard.
 NO_PRELOADING = 2
-# Removes Worker and SharedWorker before any page script runs. A SharedWorker's
-# requests never reach context.route; a dedicated worker's WebSockets (and
-# WebSocketStream, WebTransport) reach neither Fetch nor route_web_socket, and
-# Playwright lets a worker run before the hop guard can hold it.
-NO_WORKERS_JS = (
-    "for (const name of ['Worker', 'SharedWorker']) Object.defineProperty(globalThis,"
+# Removed from every frame before any page script runs: what opens a connection
+# no guard sees. A SharedWorker's requests never reach context.route; a dedicated
+# worker's WebSockets reach neither Fetch nor route_web_socket, and Playwright lets
+# a worker run before the hop guard can hold it; route_web_socket only replaces
+# WebSocket, so a WebSocketStream (or WebTransport) goes out unseen.
+UNGUARDED_APIS = ("Worker", "SharedWorker", "WebSocketStream", "WebTransport")
+NO_UNGUARDED_APIS_JS = (
+    f"for (const name of {list(UNGUARDED_APIS)!r}) Object.defineProperty(globalThis,"
     " name, {value: undefined, configurable: false, writable: false});"
 )
 # Sets one <select> of the lineup form by name without dispatching any events, so
@@ -566,7 +571,7 @@ class BrowserSession:
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             # Before any navigation, so it applies to every document from here on.
-            context.add_init_script(NO_WORKERS_JS)
+            context.add_init_script(NO_UNGUARDED_APIS_JS)
             if self._before_guard is not None:
                 self._before_guard(context)
             context.route("**/*", self._on_route)

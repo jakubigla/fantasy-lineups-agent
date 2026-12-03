@@ -1217,12 +1217,18 @@ def test_no_dedicated_worker_runs_so_none_opens_a_websocket(home, proxy, started
     if started_by == "yimg-frame":
         url = YIMG_WORKER_URL
     elif started_by == "worker":
+        # With no Worker in the page this is the page's case; on main, where the
+        # page has one, it shows a worker's worker opening sockets too.
         url = f"{BASE}/nba/51006/9/outer.js"
         pages[url] = js(f"new Worker('{WORKER_URL}');")
     elif started_by == "blank-iframe":
         constructor = BLANK_FRAMES_WORKER
     elif started_by == "popup":
-        constructor = "window.open().Worker"
+        # A popup that didn't open is a RangeError, never the TypeError expected.
+        constructor = (
+            "(() => { const w = window.open();"
+            " if (!w) throw new RangeError('no popup'); return w.Worker; })()"
+        )
     script = start_worker(constructor, url)
     if started_by == "yimg-frame":
         stub = page_with_yimg_frame(script, pages)
@@ -1236,6 +1242,40 @@ def test_no_dedicated_worker_runs_so_none_opens_a_websocket(home, proxy, started
     assert [seen for seen in LocalProxy.seen if "/ws" in seen or "evil.example" in seen] == []
     assert worker_ran(stub) == []
     assert [seen for seen in stub.seen if STARTER_RAN in seen] == [f"GET {STARTER_RAN}?TypeError"]
+
+
+STREAMS_RAN = f"{BASE}/nba/51006/9/streams-ran"
+# Opens a WebSocketStream and a WebTransport to the fantasy host and off Yahoo, then
+# says through an allowed read what each constructor was and what each attempt did.
+OPEN_STREAMS = (
+    "const got = [typeof WebSocketStream, typeof WebTransport];"
+    f" try {{ new WebSocketStream('{WS_FANTASY}'); got.push('made'); }}"
+    " catch (e) { got.push(e.name); }"
+    f" try {{ new WebSocketStream('{WS_OFF_YAHOO}'); }} catch (e) {{}}"
+    f" try {{ new WebTransport('{BASE}/nba/51006/9/wt'); got.push('made'); }}"
+    " catch (e) { got.push(e.name); }"
+    " try { new WebTransport('https://evil.example/wt'); } catch (e) {}"
+    f" fetch('{STREAMS_RAN}?' + got.join('-'));"
+)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("where", ["page", "yimg-frame"])
+def test_no_frame_opens_a_websocket_stream_or_web_transport(home, proxy, where):
+    # route_web_socket replaces only WebSocket: on main a WebSocketStream handshake
+    # reached the fantasy host and Chrome tried an off-Yahoo one. Real servers.
+    if where == "page":
+        page = TEAM_HTML.replace("</body>", f"<script>{OPEN_STREAMS}</script></body>")
+        stub = Stub({TEAM_URL: html(page)}, real=True)
+    else:
+        stub = page_with_yimg_frame(OPEN_STREAMS)
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(STREAMS_RAN in seen for seen in stub.seen))
+        session._wait(1500)  # a handshake would have come by now
+    assert [seen for seen in LocalProxy.seen if "/ws" in seen or "evil.example" in seen] == []
+    reports = [seen for seen in stub.seen if STREAMS_RAN in seen]
+    assert reports == [f"GET {STREAMS_RAN}?undefined-undefined-TypeError-TypeError"]
 
 
 @pytest.mark.browser
