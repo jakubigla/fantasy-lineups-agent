@@ -48,25 +48,26 @@ when that hop itself fails.
 
 A cross-process frame (an s.yimg.com frame, and any frame nested in one) is a CDP
 target of its own, whose requests never pause in the page's session. Chrome
-attaches the hop guard to each such target and holds it before it runs until the
-guard pauses its requests too (``_on_attached``, ``_on_held``). A target can still
-go before its session answers (a frame the
-page removes, its keepalive fetches and beacons), and a frame can leave its target
-(an s.yimg.com frame sent to a fantasy page moves back into the page's process,
-where only a browser-wide session pauses its requests). So a browser-wide
+attaches the hop guard to each such target (and to any worker, though no frame can
+start one) and holds it before it runs until the guard pauses its requests too
+(``_on_attached``, ``_on_held``). A target can still go before its session
+answers (a frame the page removes, its keepalive fetches and beacons), and a frame
+can leave its target (an s.yimg.com frame sent to a fantasy page moves back into
+the page's process, where only a browser-wide session pauses its requests). So a browser-wide
 ``Fetch`` session pauses every request of every target too and judges each with
-the full guard, without memory (``_on_browser_paused``). A request pauses in its
-target's session first and then browser-wide. The browser-wide deny is final; a
-target's own deny is lost if the target goes first (a frame removed while it
-sends), which is why the browser-wide session judges every request itself.
+the full guard, without memory (``_on_browser_paused``). Its deny is final; a
+target's own deny is lost if the target goes before Chrome takes it (a frame
+removed while it sends), which is why the browser-wide session judges every
+request itself.
 
 Its limits:
 
 - Holding a worker doesn't stop it: a dedicated worker runs whether or not the
   hop guard releases it. That no frame can start one, or open a WebSocketStream or
   WebTransport, rests on the init script running in every frame before its
-  scripts, as Playwright runs every init script; the tests show it for the page,
-  an s.yimg.com frame, a fresh blank frame and a popup.
+  scripts, as Playwright runs every init script. The tests show Worker gone from
+  the page, an s.yimg.com frame, a fresh blank frame and a popup, and the two
+  stream APIs from the page and an s.yimg.com frame.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a

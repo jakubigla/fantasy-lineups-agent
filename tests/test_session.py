@@ -1273,7 +1273,8 @@ def test_no_frame_opens_a_websocket_stream_or_web_transport(home, proxy, where):
         session.fetch(TEAM_URL)
         pump_until(session, lambda: any(STREAMS_RAN in seen for seen in stub.seen))
         session._wait(1500)  # a handshake would have come by now
-    assert [seen for seen in LocalProxy.seen if "/ws" in seen or "evil.example" in seen] == []
+    leaks = ("/ws", "/wt", "evil.example")
+    assert [seen for seen in LocalProxy.seen if any(leak in seen for leak in leaks)] == []
     reports = [seen for seen in stub.seen if STREAMS_RAN in seen]
     assert reports == [f"GET {STREAMS_RAN}?undefined-undefined-TypeError-TypeError"]
 
