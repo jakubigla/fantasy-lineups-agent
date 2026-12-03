@@ -1271,11 +1271,14 @@ def test_a_hop_the_guard_denies_is_failed_before_it_leaves(event, reason, alarmi
     assert blocked == [(request["method"], request["url"], reason, alarming)]
 
 
-@pytest.mark.parametrize(("frame", "login"), [("MAIN", True), ("IFRAME", False)])
-def test_a_hop_to_a_login_page_reads_as_needs_login_only_for_the_page_itself(frame, login):
+@pytest.mark.parametrize(
+    ("frame", "kind", "login"),
+    [("MAIN", "Document", True), ("IFRAME", "Document", False), ("MAIN", "Image", False)],
+)
+def test_a_hop_to_a_login_page_reads_as_needs_login_only_for_the_page_itself(frame, kind, login):
     session = BrowserSession("h2h", OWN, FAST)
     url = "https://login.yahoo.com/?done=x"
-    methods, _, blocked = pause(paused(url, frame=frame), session=session)
+    methods, _, blocked = pause(paused(url, frame=frame, kind=kind), session=session)
     assert methods == [FAIL]
     assert blocked == [("GET", url, "redirect: login page", False)]
     assert session._saw_login_navigation is login
