@@ -119,7 +119,7 @@ touch only local files, never Yahoo.
 | `remove_note` | Forget one note |
 | `status` | Mode, daemon heartbeat, last login per account, Claude calls today, alerts (24 h) |
 | `last_night` | The latest nightly summary |
-| `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off` or `shadow` |
+| `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 
 Notes work from the terminal too:
 
@@ -218,8 +218,8 @@ yahoo_daily_pages = 400
 skip = true                           # leave this league alone
 
 [adds]                                # overnight roto free-agent adds (ADR 0002)
-mode = "off"                          # "shadow" decides and records, writes nothing
-adds_per_league_day = 2
+mode = "off"                          # "shadow" decides and records, writes nothing; "live" saves
+adds_per_league_day = 2               # set 1 for your first week of live
 # adds_per_night = 3                  # across leagues; unset: no cap
 claude_daily_cap = 10                 # the add call's own Claude cap
 x_source = "api"                      # X through the official X API, GET only
@@ -236,7 +236,7 @@ social_daily_calls = 50
 An unknown key in a table makes loading fail with an error.
 
 **Overnight adds** have their own mode, `off` by default, changed only on your word:
-`uv run lineups adds-mode shadow` (or `off`), or ask Claude for it. `live` is refused for now.
+`uv run lineups adds-mode shadow` (or `off` or `live`), or ask Claude for it.
 While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
 reads NBA.com's scoreboard and box scores and the posts of the sources above; only when a player
@@ -246,10 +246,20 @@ list). In shadow, nothing is added or dropped: the night summary lists each "wou
 with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
 shows the last watch pass. With `off`, none of these sources is read.
 
+In `live` the pass saves each add it decided: the add is checked against the pages just read,
+registered with the guard, posted once (a rejected save once more at most), and re-read on
+Yahoo. Each outcome raises a `roster:` notification. A kept add puts the new player on that
+league's droppable list (`added_by: agent`) and runs the league's lineup pass, so he starts if he
+plays. Every save that reached Yahoo counts against `adds_per_league_day` and `adds_per_night`,
+as `lineups adds-once` saves do. A lineup check that falls due comes first: the save waits for
+the next pass. The summary's "Overnight adds (live)" section lists what was added and dropped,
+and why. For your first week of live, set `adds_per_league_day = 1` in `[adds]`.
+
 Each pass is recorded under `<data>/nights/<fantasy date>/` for 30 days (Yahoo pages sanitized
 as fixtures are). Its `requests.json` lists every request of the pass as
 `[method, url, "sent" | "blocked: <reason>"]`, Yahoo's as the guarded browser handed them on or
-blocked them. `uv run lineups adds-replay 2026-12-02` decides
+blocked them; in live the add/drop POST shows as `sent`, and `result.json` holds what each save
+did (`outcome`, `sent`, `saved`). `uv run lineups adds-replay 2026-12-02` decides
 that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
 `claude_daily_cap`).
 

@@ -25,8 +25,8 @@ talk to it:
 | Path | What lives there |
 |---|---|
 | `cli.py`, `adds_once.py` | `lineups` entry point: login, discover, chat-serve, run-once, adds-once (the supervised roto add/drop, never run by the daemon), daemon, status, mode, adds-mode, adds-replay, notes, droppable, install. |
-| `daemon.py`, `scheduler.py` | The always-on loop and when to run: day passes, pre-game checks, adds watch passes (`next_watch`), the night summary, `caffeinate`. |
-| `adds_runner.py` | One adds watch pass for the roto account (ADR 0002): signals, events, FA lists, `decide_add`, the night's recording and `replay`. Shadow only: its `writer` seam stays `None` until #20. |
+| `daemon.py`, `scheduler.py` | The always-on loop and when to run: day passes, pre-game checks, adds watch passes (`next_watch`), the lineup pass of a league a live add changed, the night summary, `caffeinate`. Only a live watch pass's roto session carries adds mode `live`; every other session is `off`. |
+| `adds_runner.py` | One adds watch pass for the roto account (ADR 0002): signals, events, FA lists, `decide_add`, the night's recording and `replay`. In `live` it hands each validated decision to `adds_writer.LiveWriter` (`expect_add_drop` + `submit_add_drop`, the `adds:<league>` counter, `added_by: agent`), unless a lineup check is due. |
 | `runner.py` | One pass for one account: fetch, plan, ask Claude once, validate, write, verify. |
 | `engine/` | Pure logic: `matching` (players to slots), `h2h` and `roto` planners, `eligibility`, `manual` (kept user changes), `notes`, `droppable` (players the roto adds may drop, ADR 0002; retired once they leave the team), `events` (NBA box scores to events, posts linked to players), `impact` (who gains when a player is out, from the season's box scores), `adds` (candidates and droppable rows for an add), `validate` (last check before a save, `validate_add` for an add). |
 | `adviser/` | The packet Claude sees and the headless `claude -p` call. Any failure returns `None` and the rules decide. `adds.decide_add`: one roto league's add decision (Claude with web search, then `validate_add`). |
