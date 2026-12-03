@@ -25,14 +25,18 @@ Logging in happens outside Playwright, in a plain Chrome on the same profile
 Redirect hops skip the route hook (Playwright lets them through unrouted), so a
 second guard holds them: a CDP ``Fetch`` session on the page pauses every request,
 lets each first request on to the route hook, and judges each hop of a redirect
-chain, as Chrome resolved it, before Chrome sends it (``_on_paused``). A hop
-that would send a body again (a 307 / 308 after the lineup POST) is always
-denied; any other hop must pass the guard as a read. It holds the page's own
-target only: hops of a cross-process iframe, a dedicated worker or a popup (closed
-at once) are not paused. Every chain is still walked once the navigation
-finishes, as a second line of defence. A page ``request``
-listener sees every hop too (it can only observe), so a redirect to a login page
-raises NeedsLogin even when that hop itself fails.
+chain, as Chrome resolved it, before Chrome sends it (``_on_paused``). A hop is a
+pause with ``redirectedRequestId``, or one whose ``networkId`` paused before: a
+CORS-mode request (fetch, XHR, fonts, module scripts) that a redirect takes to
+another origin is restarted without ``redirectedRequestId``. A hop that would send
+a body again (a 307 / 308 after the lineup POST) is always denied; any other hop
+must pass the guard as a read. It holds the page's own target only: a dedicated
+worker's hops, and the subresource hops inside a cross-process iframe (an
+s.yimg.com frame), are not paused; that iframe's own navigation hops are. A popup
+is closed at once. Every navigation's chain is still walked once it finishes, as
+a second line of defence. A page ``request`` listener sees every hop too (it can
+only observe), so a redirect to a login page raises NeedsLogin even when that hop
+itself fails.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ import os
 import random
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
@@ -130,6 +135,9 @@ DIGITS = re.compile(r"[0-9]+", re.ASCII)
 # Every request of the page pauses here first: hops are judged, the rest go on to
 # the route hook. Request stage only, so nothing is ever held at the response.
 HOP_GUARD_PATTERNS = [{"urlPattern": "*", "requestStage": "Request"}]
+# How many recent requests the hop guard remembers by networkId. A restarted hop
+# comes right after its request, so the oldest can go.
+HOP_MEMORY = 4096
 
 
 class BrowserBusy(Exception):
@@ -364,6 +372,8 @@ class BrowserSession:
         # The add/drop page URL fetch_add_page is loading: the guard lets out that
         # one top-frame request, then it is cleared.
         self._armed_add_page: str | None = None
+        # networkIds the hop guard has paused, oldest first (at most HOP_MEMORY).
+        self._paused_ids: OrderedDict[Any, None] = OrderedDict()
 
     # -- lifecycle -------------------------------------------------------------
 
@@ -493,13 +503,17 @@ class BrowserSession:
         """A request paused in the hop guard. Never raises and never leaves it paused.
 
         A first request goes straight on: the route hook judges it. A redirect hop
-        (``redirectedRequestId``) is judged here on the method and URL Chrome built
-        for it: a method other than GET / HEAD (a 307 / 308 sending the POST again)
-        is always denied; a read must pass the guard, as ``_check_redirects`` asks.
-        Any failure while judging denies the hop.
+        (``_is_hop``) is judged here on the method and URL Chrome built for it: a
+        method other than GET / HEAD (a 307 / 308 sending the POST again) is always
+        denied; a read must pass the guard, as ``_check_redirects`` asks. Any
+        failure while judging denies the hop.
         """
         request_id = event.get("requestId")
-        if "redirectedRequestId" not in event:
+        try:
+            hop = self._is_hop(event)
+        except Exception:  # noqa: BLE001 - fail closed: judge it as a hop
+            hop = True
+        if not hop:
             self._resolve(cdp, request_id, allow=True)
             return
         method, url = "?", "?"
@@ -527,6 +541,19 @@ class BrowserSession:
             self._report_block(method, url, reason, alarming)
         elif self._resolve(cdp, request_id, allow=True):
             self._report_sent(method, url)
+
+    def _is_hop(self, event: dict[str, Any]) -> bool:
+        """A redirect hop: ``redirectedRequestId`` is set, or its ``networkId`` (the
+        same for every hop of one request) paused before. Remembers the networkId."""
+        network_id = event.get("networkId")
+        if network_id is None:
+            return "redirectedRequestId" in event
+        seen = network_id in self._paused_ids
+        self._paused_ids[network_id] = None
+        self._paused_ids.move_to_end(network_id)
+        while len(self._paused_ids) > HOP_MEMORY:
+            self._paused_ids.popitem(last=False)
+        return seen or "redirectedRequestId" in event
 
     @staticmethod
     def _resolve(cdp: Any, request_id: Any, *, allow: bool) -> bool:

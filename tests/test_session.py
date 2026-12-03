@@ -4,7 +4,7 @@ Browser tests (marked ``browser``) drive a real headless Chrome. The Yahoo origi
 is stubbed with ``context.route`` (registered before the guard, so the guard
 always runs first). Redirect hops bypass every route, so Chrome is pointed at a
 local proxy: it serves plain-HTTP hops from a canned table, answers ``CONNECT`` to
-the Yahoo host with a real TLS server (a throwaway self-signed certificate) that
+the Yahoo hosts with a real TLS server (a throwaway self-signed certificate) that
 serves the same stub, and refuses every other ``CONNECT``, so nothing the guard
 and the stub do not handle reaches the internet. A ``Stub(real=True)`` sends
 everything to that server, so its redirects are a real server's, not fulfilled ones.
@@ -438,7 +438,7 @@ class Stub:
 
 
 NOT_STUBBED = (404, {}, "not stubbed")
-YAHOO_TUNNEL = "basketball.fantasysports.yahoo.com:443"
+YAHOO_TUNNELS = frozenset({"basketball.fantasysports.yahoo.com:443", "s.yimg.com:443"})
 
 
 def html(body: str) -> tuple[int, dict[str, str], str]:
@@ -478,7 +478,7 @@ class YahooOrigin(BaseHTTPRequestHandler):
 
 class LocalProxy(BaseHTTPRequestHandler):
     """Chrome's only way out: answers plain-HTTP GETs from ``pages``, tunnels CONNECT
-    to the Yahoo host into ``YahooOrigin`` while a ``yahoo`` stub is set, refuses
+    to the Yahoo hosts into ``YahooOrigin`` while a ``yahoo`` stub is set, refuses
     every other CONNECT."""
 
     pages: ClassVar[dict[str, str]] = {}
@@ -498,7 +498,7 @@ class LocalProxy(BaseHTTPRequestHandler):
     def do_CONNECT(self):
         type(self).seen.append(f"CONNECT {self.path}")
         tls = type(self).tls
-        if type(self).yahoo is None or tls is None or self.path != YAHOO_TUNNEL:
+        if type(self).yahoo is None or tls is None or self.path not in YAHOO_TUNNELS:
             self.send_response(403)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -801,6 +801,71 @@ def test_the_second_hop_of_a_redirect_chain_after_the_save_is_judged_too(home, p
     assert f"TLS GET {first}" in LocalProxy.seen
     assert blocks == [("GET", f"{EVIL}/second", "redirect: foreign host evil.example")]
     assert no_trace_of("evil.example")
+
+
+API_URL = f"{BASE}/nba/51006/9/api"
+YIMG_URL = "https://s.yimg.com/lib/data.txt"
+
+
+def page_fetching(credentials: str) -> str:
+    """A team page whose script fetches API_URL (CORS mode) and writes the outcome
+    to the title."""
+    return (
+        "<!doctype html><html><body><script>"
+        f"fetch('/nba/51006/9/api', {{credentials: '{credentials}'}})"
+        ".then((r) => r.text()).then((t) => { document.title = 'ok:' + t; },"
+        " () => { document.title = 'failed'; });"
+        "</script></body></html>"
+    )
+
+
+def run_page_fetch(stub: Stub, proxy: dict, **kwargs) -> tuple[str, list, list]:
+    blocks: list = []
+    sent: list = []
+    with open_session(stub, proxy, blocks, on_request=lambda *r: sent.append(r)) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: session._run_script("document.title") != "")
+        title = session._run_script("document.title")
+    return title, blocks, sent
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        ("https://login.yahoo.com/?done=x", "redirect: login page"),
+        (f"{EVIL}/api", "redirect: foreign host evil.example"),
+    ],
+)
+def test_a_page_scripts_credentialed_fetch_redirected_off_the_fantasy_host_never_leaves(
+    home, proxy, target, reason
+):
+    # Leaving its origin, Chrome restarts a CORS-mode request without
+    # redirectedRequestId, and Playwright never routes it: only the hop guard's
+    # networkId memory sees that this is a hop.
+    stub = Stub({TEAM_URL: html(page_fetching("include")), API_URL: redirect(target)}, real=True)
+    title, blocks, _ = run_page_fetch(stub, proxy)
+    assert title == "failed"
+    assert f"TLS GET {API_URL}" in LocalProxy.seen  # a real server's redirect
+    assert ("GET", target, reason) in blocks
+    assert no_trace_of(target.split("/")[2])
+
+
+@pytest.mark.browser
+def test_a_page_scripts_fetch_redirected_to_an_allowed_yahoo_host_still_loads(home, proxy):
+    stub = Stub(
+        {
+            TEAM_URL: html(page_fetching("same-origin")),
+            API_URL: redirect(YIMG_URL),
+            YIMG_URL: (200, {"Access-Control-Allow-Origin": "*"}, "fine"),
+        },
+        real=True,
+    )
+    title, blocks, sent = run_page_fetch(stub, proxy)
+    assert title == "ok:fine"
+    assert blocks == []
+    assert f"TLS GET {YIMG_URL}" in LocalProxy.seen
+    assert sent.count(("GET", YIMG_URL)) == 1  # let out by the hop guard, once
 
 
 @pytest.mark.browser
@@ -1202,7 +1267,13 @@ def test_a_session_whose_hop_guard_cannot_start_never_navigates(home, monkeypatc
 
 
 def paused(
-    url: str, method: str = "GET", *, hop: bool = True, kind: str = "Document", frame="MAIN"
+    url: str,
+    method: str = "GET",
+    *,
+    hop: bool = True,
+    kind: str = "Document",
+    frame="MAIN",
+    network_id=None,
 ) -> dict:
     event = {
         "requestId": "r2",
@@ -1210,6 +1281,8 @@ def paused(
         "resourceType": kind,
         "frameId": frame,
     }
+    if network_id is not None:
+        event["networkId"] = network_id
     if hop:
         event["redirectedRequestId"] = "r1"
     return event
@@ -1282,6 +1355,37 @@ def test_a_hop_to_a_login_page_reads_as_needs_login_only_for_the_page_itself(fra
     assert methods == [FAIL]
     assert blocked == [("GET", url, "redirect: login page", False)]
     assert session._saw_login_navigation is login
+
+
+def test_a_request_paused_again_without_redirected_request_id_is_judged_as_a_hop():
+    # Chrome restarts a CORS-mode request that a redirect takes to another origin:
+    # same networkId, no redirectedRequestId.
+    session = BrowserSession("h2h", OWN, FAST)
+    first = pause(paused(API_URL, hop=False, kind="Fetch", network_id="n1"), session=session)
+    again = pause(paused(f"{EVIL}/api", hop=False, kind="Fetch", network_id="n1"), session=session)
+    other = pause(paused(f"{EVIL}/x", hop=False, kind="Fetch", network_id="n2"), session=session)
+    assert first == ([CONTINUE], [], [])
+    assert again == (
+        [FAIL],
+        [],
+        [("GET", f"{EVIL}/api", "redirect: foreign host evil.example", False)],
+    )
+    assert other == ([CONTINUE], [], [])  # a new request: the route hook judges it
+
+
+def test_the_hop_guard_remembers_only_the_most_recent_requests(monkeypatch):
+    monkeypatch.setattr(session_mod, "HOP_MEMORY", 2)
+    session = BrowserSession("h2h", OWN, FAST)
+    for network_id in ("n1", "n2", "n1", "n3"):  # n1 paused again: the newest but one
+        pause(paused(TEAM_URL, hop=False, network_id=network_id), session=session)
+    assert list(session._paused_ids) == ["n1", "n3"]
+    assert pause(paused(f"{EVIL}/x", hop=False, network_id="n2"), session=session)[0] == [CONTINUE]
+
+
+def test_a_pause_whose_network_id_cannot_be_remembered_is_judged_as_a_hop():
+    methods, _, blocked = pause(paused(f"{EVIL}/x", hop=False, network_id=["unhashable"]))
+    assert methods == [FAIL]
+    assert blocked == [("GET", f"{EVIL}/x", "redirect: foreign host evil.example", True)]
 
 
 def test_a_hop_that_cannot_be_judged_is_failed():
