@@ -331,3 +331,58 @@ def test_status_prints_the_adds_mode(capsys):
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[:2] == ["mode:    shadow", "adds:    off"]
+
+
+def test_adds_mode_switches_off_and_shadow_and_refuses_live(capsys):
+    assert cli.main(["adds-mode", "shadow"]) == 0
+    assert load_config().adds.mode == "shadow"
+    assert cli.main(["adds-mode", "live"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("adds mode is now shadow.")
+    assert out[1] == "error: adds mode live is refused: live arrives with #20"
+    assert load_config().adds.mode == "shadow"
+    assert cli.main(["adds-mode", "off"]) == 0 and load_config().adds.mode == "off"
+
+
+def test_status_prints_the_last_watch_pass(capsys):
+    from lineups_agent.state import StateStore
+
+    assert cli.main(["status"]) == 0
+    assert "adds watch: no pass yet" in capsys.readouterr().out
+    st = StateStore(paths.state_db())
+    st.set_value(
+        "adds:last_pass",
+        '{"at": "2026-12-03T02:14:00+01:00", "result": "ok", "events": 2, "leagues": 1, "adds": 1}',
+    )
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert (
+        "adds watch: last pass 2026-12-03T02:14:00+01:00 (ok): 2 events, 1 leagues read, "
+        "1 adds decided; Claude 0/10 add calls today"
+    ) in capsys.readouterr().out
+
+
+def test_adds_replay_with_no_recorded_night_says_so(capsys):
+    assert cli.main(["adds-replay", "2026-11-28"]) == 1
+    assert capsys.readouterr().out == "no recorded watch passes for 2026-11-28\n"
+
+
+def test_adds_replay_prints_each_pass_and_asks_claude_only_with_the_flag(monkeypatch, capsys):
+    from lineups_agent import adds_runner
+    from lineups_agent.adviser.claude import AddAdviser
+
+    asked = []
+
+    def fake_replay(nights, fdate, history, adviser, *, timeout_s):
+        asked.append((nights, fdate, history, adviser, timeout_s))
+        return ["pass"]
+
+    monkeypatch.setattr(adds_runner, "replay", fake_replay)
+    monkeypatch.setattr(adds_runner, "replay_lines", lambda passes: ["02:14 line"])
+    assert cli.main(["adds-replay", "2026-11-28"]) == 0
+    assert capsys.readouterr().out == "02:14 line\n"
+    nights, fdate, history, adviser, timeout_s = asked[0]
+    assert nights == paths.data_dir() / "nights" and fdate == date(2026, 11, 28)
+    assert history == () and adviser is None and timeout_s == 180
+    assert cli.main(["adds-replay", "2026-11-28", "--claude"]) == 0
+    assert isinstance(asked[1][3], AddAdviser) and asked[1][3]._cap == 10

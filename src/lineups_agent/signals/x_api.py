@@ -107,7 +107,9 @@ class XApi:
         self._now = now
 
     @classmethod
-    def from_config(cls, adds: AddsConfig, store: StateStore) -> "XApi":
+    def from_config(
+        cls, adds: AddsConfig, store: StateStore, transport: Transport | None = None
+    ) -> "XApi":
         settings = XSettings(
             timeline_accounts=tuple(adds.x_accounts),
             filtered_accounts=tuple(adds.x_filtered_accounts),
@@ -117,7 +119,7 @@ class XApi:
             post_price_usd=adds.x_post_price_usd,
             user_price_usd=adds.x_user_price_usd,
         )
-        return cls(settings, store)
+        return cls(settings, store, transport=transport)
 
     def latest(self, since: datetime) -> tuple[SocialPost, ...]:
         """Posts at or after ``since`` from the configured accounts, newest first."""

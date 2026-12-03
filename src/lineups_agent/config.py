@@ -111,10 +111,12 @@ class AddsConfig:
     # Bluesky handles, read from the public AppView with no key (signals/bluesky.py).
     bluesky_accounts: list[str] = field(default_factory=list)
     # Reddit through ScrapeCreators (signals/social.py).
-    subreddits: list[str] = field(default_factory=list)
+    subreddits: list[str] = field(default_factory=lambda: ["fantasybball"])
     # Path of a local file holding the ScrapeCreators key; unset means no social signal.
     scrapecreators_key_file: str | None = None
     social_daily_calls: int = 50
+    # The add decision's own daily cap of Claude calls, apart from [claude] daily_cap.
+    claude_daily_cap: int = 10
 
 
 @dataclass(frozen=True)
@@ -158,6 +160,7 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
     caps = {
         "adds_per_league_day": adds.adds_per_league_day,
         "social_daily_calls": adds.social_daily_calls,
+        "claude_daily_cap": adds.claude_daily_cap,
     }
     if adds.adds_per_night is not None:
         caps["adds_per_night"] = adds.adds_per_night
@@ -175,6 +178,11 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
     if adds.x_source not in get_args(XSourceName):
         raise ValueError(
             f"[adds] x_source must be 'api' ('chrome' is not built), got {adds.x_source!r}"
+        )
+    key_file = adds.scrapecreators_key_file
+    if key_file is not None and not (isinstance(key_file, str) and key_file.strip()):
+        raise ValueError(
+            f"[adds] scrapecreators_key_file must be a path or left out, got {key_file!r}"
         )
     if not isinstance(adds.x_bearer_token_file, str):
         raise ValueError(
@@ -224,6 +232,11 @@ def load_config(path: Path | None = None) -> Config:
 
 
 _MODE_LINE = re.compile(r"^mode\s*=.*$", re.MULTILINE)
+_TABLE = re.compile(r"^\s*\[", re.MULTILINE)
+_ADDS_TABLE = re.compile(r"^\s*\[\s*adds\s*\]\s*(?:#.*)?$", re.MULTILINE)
+# What ``lineups adds-mode`` and the plugin may set. "live" arrives with #20's write path.
+SETTABLE_ADDS_MODES = ("off", "shadow")
+LIVE_REFUSED = "adds mode live is refused: live arrives with #20"
 
 
 def set_mode(mode: Mode, path: Path | None = None) -> None:
@@ -242,4 +255,36 @@ def set_mode(mode: Mode, path: Path | None = None) -> None:
     else:
         # Must precede any table so it stays a top-level key.
         text = line + "\n" + text
+    path.write_text(text)
+
+
+def set_adds_mode(mode: str, path: Path | None = None) -> None:
+    """Set ``[adds] mode``: rewrite its line, add it under ``[adds]``, or add the table.
+
+    Only ``SETTABLE_ADDS_MODES``. The new text must load with that mode, or nothing is
+    written."""
+    if mode == "live":
+        raise ValueError(LIVE_REFUSED)
+    if mode not in SETTABLE_ADDS_MODES:
+        raise ValueError(f"adds mode must be 'off' or 'shadow', got {mode!r}")
+    path = path or paths.config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text() if path.exists() else ""
+    line = f'mode = "{mode}"'
+    table = _ADDS_TABLE.search(text)
+    if table is None:
+        text = text + ("\n" if text and not text.endswith("\n") else "") + f"\n[adds]\n{line}\n"
+    else:
+        start = table.end()
+        following = _TABLE.search(text, start + 1)
+        end = following.start() if following else len(text)
+        body = text[start:end]
+        if _MODE_LINE.search(body):
+            body = _MODE_LINE.sub(line, body, count=1)
+        else:
+            body = "\n" + line + body
+        text = text[:start] + body + text[end:]
+    checked = tomllib.loads(text).get("adds", {}).get("mode")
+    if checked != mode:
+        raise ValueError(f"could not set [adds] mode in {path}")
     path.write_text(text)

@@ -5,8 +5,8 @@ Endpoint, checked against ScrapeCreators' docs and a recorded response
 &trim=true``, one credit per call, the key in the ``x-api-key`` header. X is not read here:
 ScrapeCreators' X endpoints run hours to days behind (#24), so X comes from ``x_api``.
 
-The key is read from ``key_file`` (a bare key, or a ``SCRAPECREATORS_API_KEY=`` line as in a
-``.env`` file) and is never logged. Calls are capped per day by the ``scrapecreators``
+The key is read from ``scrapecreators_key_file`` (a bare key, or a ``SCRAPECREATORS_API_KEY=``
+line as in a ``.env`` file) and is never logged. Calls are capped per day by the ``scrapecreators``
 counter in the state DB, which counts successful calls only. Any failure logs one line and
 gives no posts: this source never raises and never alerts.
 """
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from lineups_agent.config import AddsConfig
 from lineups_agent.models import SocialPost
 from lineups_agent.signals.http import SourceError, Transport, get_json
 from lineups_agent.state import StateStore
@@ -46,11 +47,21 @@ _SUBREDDIT = re.compile(r"[A-Za-z0-9_]{2,21}")
 
 @dataclass(frozen=True)
 class SocialSettings:
-    """What to read and the credit cap; ``[adds]`` in config.toml fills it."""
+    """What to read and the credit cap, under ``[adds]``'s names. Its defaults are
+    ``AddsConfig``'s: build it with ``from_config``."""
 
-    subreddits: tuple[str, ...] = ("fantasybball",)
-    key_file: Path | None = None
-    daily_calls: int = 200
+    subreddits: tuple[str, ...]
+    scrapecreators_key_file: Path | None
+    social_daily_calls: int
+
+    @classmethod
+    def from_config(cls, adds: AddsConfig) -> "SocialSettings":
+        key_file = adds.scrapecreators_key_file
+        return cls(
+            subreddits=tuple(adds.subreddits),
+            scrapecreators_key_file=Path(key_file).expanduser() if key_file else None,
+            social_daily_calls=adds.social_daily_calls,
+        )
 
 
 class _Capped(Exception):
@@ -73,11 +84,17 @@ class Social:
         self._transport = transport
         self._today = today  # the day the credit cap counts against
 
+    @classmethod
+    def from_config(
+        cls, adds: AddsConfig, store: StateStore, transport: Transport | None = None
+    ) -> "Social":
+        return cls(SocialSettings.from_config(adds), store, transport=transport)
+
     def latest(self, since: datetime) -> tuple[SocialPost, ...]:
         """Posts in the configured subreddits at or after ``since``, newest first."""
         if not self._settings.subreddits:
             return ()
-        key = read_key(self._settings.key_file)
+        key = read_key(self._settings.scrapecreators_key_file)
         if key is None:
             log.warning("scrapecreators: no API key in the configured key file")
             return ()
@@ -90,7 +107,9 @@ class Social:
                 except SourceError as e:
                     log.warning("scrapecreators: could not read r/%s: %s", name, e)
         except _Capped:
-            log.warning("scrapecreators: daily cap of %d calls reached", self._settings.daily_calls)
+            log.warning(
+                "scrapecreators: daily cap of %d calls reached", self._settings.social_daily_calls
+            )
         fresh = [p for p in posts if p.posted_at >= since]
         return tuple(sorted(fresh, key=lambda p: p.posted_at, reverse=True))
 
@@ -99,7 +118,7 @@ class Social:
             raise SourceError("not a subreddit name")
         params = {"subreddit": name, "sort": "new", "trim": "true"}
         # One paid call. Only a call that parses counts against the daily cap.
-        if self._store.count(COUNTER, today) >= self._settings.daily_calls:
+        if self._store.count(COUNTER, today) >= self._settings.social_daily_calls:
             raise _Capped
         data = get_json(
             f"https://{HOST}{REDDIT_PATH}?{urlencode(params)}",

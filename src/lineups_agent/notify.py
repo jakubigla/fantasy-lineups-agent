@@ -82,7 +82,15 @@ def _league_section(item: dict) -> list[str]:
     return lines
 
 
-def write_summary(outcomes_by_league: list[dict], night: date, out_dir: Path) -> Path:
+def write_summary(
+    outcomes_by_league: list[dict],
+    night: date,
+    out_dir: Path,
+    adds: list[str] | None = None,
+    adds_mode: str = "shadow",
+) -> Path:
+    """The night's Markdown summary; ``adds`` are the overnight adds' lines
+    (``adds_runner.summary_lines``), shown under their own heading when there are any."""
     items = outcomes_by_league
     saved = sum(1 for i in items if not i.get("shadow") and (i.get("moves") or i.get("late_swaps")))
     unsaved = sum(1 for i in items if i.get("not_saved"))
@@ -99,6 +107,12 @@ def write_summary(outcomes_by_league: list[dict], night: date, out_dir: Path) ->
     ]
     for item in outcomes_by_league:
         lines += _league_section(item)
+    if adds:
+        lines += [f"## Overnight adds ({adds_mode})", ""]
+        if adds_mode == "shadow":
+            lines += ["Shadow mode: nothing was added or dropped.", ""]
+        lines += [f"- {line}" for line in adds]
+        lines.append("")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{night.isoformat()}.md"

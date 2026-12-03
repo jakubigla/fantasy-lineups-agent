@@ -68,7 +68,7 @@ def test_the_config_names_the_x_api_by_default(store):
 
 def test_a_stub_replaces_the_x_api_by_config_alone_and_links_the_same(store, tmp_path):
     api_posts = recorded_x(store, tmp_path).latest(SINCE)
-    sources = {**X_SOURCES, "stub": lambda adds, store: Stub(api_posts)}
+    sources = {**X_SOURCES, "stub": lambda adds, store, transport=None: Stub(api_posts)}
     swapped = x_source(replace(AddsConfig(), x_source="stub"), store, sources)
     assert isinstance(swapped, Stub)
     assert swapped.latest(SINCE) == api_posts
@@ -81,7 +81,7 @@ def test_collect_reads_every_kind_of_source_newest_first(store, tmp_path):
     reddit_key = tmp_path / ".env"
     reddit_key.write_text("fake-key\n")
     reddit = Social(
-        SocialSettings(key_file=reddit_key),
+        SocialSettings(("fantasybball",), reddit_key, 50),
         store,
         transport=Replay((FIX / "scrapecreators" / "reddit_fantasybball_new.json").read_bytes()),
         today=lambda: date(2026, 12, 2),

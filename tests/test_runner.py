@@ -1413,3 +1413,34 @@ def test_shadow_records_no_fills(store, notes, alerts, synthetic):
     session = FakeSession({url(league): synthetic.add(fill_page("PG", "BN", None))})
     o = only(run(session, [league], store, notes, alerts, SHADOW), "L1")
     assert o.moves and store.latest_fills("L1", FDATE) is None
+
+
+# --- the roster hook (droppable upkeep) ------------------------------------------------------
+
+
+def test_each_team_page_read_is_shown_to_the_roster_hook(store, notes, alerts):
+    seen = []
+    session = FakeSession({url(ROTO_83009): roto_83009_html()})
+    run(
+        session,
+        [ROTO_83009],
+        store,
+        notes,
+        alerts,
+        cfg=SHADOW,
+        on_roster=lambda lg, page: seen.append((lg.league_id, len(page.rows))),
+    )
+    assert seen and seen[0][0] == "83009" and seen[0][1] > 0
+
+
+def test_a_failing_roster_hook_costs_no_lineup(store, notes, alerts):
+    def broken(lg, page):
+        raise ValueError("droppable file is broken")
+
+    session = FakeSession({url(ROTO_83009): roto_83009_html()})
+    o = only(
+        run(session, [ROTO_83009], store, notes, alerts, cfg=SHADOW, on_roster=broken), "83009"
+    )
+    assert o.moves and o.problems == []
+    (failed,) = events(store, "roster_hook_failed")
+    assert failed["league"] == "83009" and "droppable file is broken" in failed["error"]

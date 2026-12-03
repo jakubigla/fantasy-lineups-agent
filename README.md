@@ -119,7 +119,7 @@ touch only local files, never Yahoo.
 | `remove_note` | Forget one note |
 | `status` | Mode, daemon heartbeat, last login per account, Claude calls today, alerts (24 h) |
 | `last_night` | The latest nightly summary |
-| `set_mode` | Switch between `shadow` and `live`, only when you ask |
+| `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off` or `shadow` |
 
 Notes work from the terminal too:
 
@@ -216,9 +216,42 @@ yahoo_daily_pages = 400
 
 [league."12345"]
 skip = true                           # leave this league alone
+
+[adds]                                # overnight roto free-agent adds (ADR 0002)
+mode = "off"                          # "shadow" decides and records, writes nothing
+adds_per_league_day = 2
+# adds_per_night = 3                  # across leagues; unset: no cap
+claude_daily_cap = 10                 # the add call's own Claude cap
+x_source = "api"                      # X through the official X API, GET only
+x_accounts = ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]  # whole timelines
+x_filtered_accounts = ["ShamsCharania", "UnderdogNBA"]          # only posts with a keyword
+x_bearer_token_file = "~/.local/share/fantasy-lineups-agent/x-token.txt"
+x_monthly_budget_usd = 20.0           # also set this limit in X's console
+bluesky_accounts = []                 # public, no key
+subreddits = ["fantasybball"]         # Reddit through ScrapeCreators
+# scrapecreators_key_file = "~/.config/last30days/.env"  # unset: Reddit is not read
+social_daily_calls = 50
 ```
 
 An unknown key in a table makes loading fail with an error.
+
+**Overnight adds** have their own mode, `off` by default, changed only on your word:
+`uv run lineups adds-mode shadow` (or `off`), or ask Claude for it. `live` is refused for now.
+While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
+every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
+reads NBA.com's scoreboard and box scores and the posts of the sources above; only when a player
+is out, back, newly starting or breaking out does it read each roto league's team page and
+free-agent list, and ask Claude for at most one add (and one drop from that league's droppable
+list). In shadow, nothing is added or dropped: the night summary lists each "would add X for Y"
+with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
+shows the last watch pass. With `off`, none of these sources is read.
+
+Each pass is recorded under `<data>/nights/<fantasy date>/` for 30 days (Yahoo pages sanitized
+as fixtures are). Its `requests.json` lists every request of the pass as
+`[method, url, "sent" | "blocked: <reason>"]`, Yahoo's as the guarded browser handed them on or
+blocked them. `uv run lineups adds-replay 2026-12-02` decides
+that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
+`claude_daily_cap`).
 
 </details>
 
@@ -228,6 +261,7 @@ An unknown key in a table makes loading fail with an error.
 - `<data>/agent.log`: the agent's own log (rotating).
 - `<data>/daemon.log`: stdout and stderr of the LaunchAgent.
 - `<data>/summaries/`: one Markdown summary per night.
+- `<data>/nights/`: each adds watch pass's inputs, decisions and request log (30 days).
 
 `lineups install` writes `~/Library/LaunchAgents/com.fantasy-lineups-agent.plist` and loads it;
 running it again reloads it. `--dry-run` prints the plist without installing.

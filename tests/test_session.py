@@ -816,3 +816,37 @@ def test_submit_lineup_fails_closed_without_roster(home, proxy, page):
     with open_session(stub, proxy) as session, pytest.raises(FetchFailed):
         session.submit_lineup(TEAM_URL, FULL_FIELDS)
     assert stub.posts == []
+
+
+def test_each_request_the_guard_lets_out_is_reported_as_sent_and_no_other():
+    sent, blocked = [], []
+    session = BrowserSession(
+        "roto", OWN, FAST, lambda *b: blocked.append(b[:2]), on_request=lambda *r: sent.append(r)
+    )
+    page = f"{BASE}/nba/51006/players"
+    assert route_once(session, _FakeRequest(page)) == ["fallback"]
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == ["abort:blockedbyclient"]
+    assert sent == [("GET", page)] and blocked == [("GET", ADD_PAGE_URL)]
+
+
+def test_a_request_whose_handing_on_fails_is_not_reported_as_sent():
+    sent = []
+    session = BrowserSession("roto", OWN, FAST, on_request=lambda *r: sent.append(r))
+
+    class Gone(_FakeRoute):
+        def fallback(self) -> None:
+            raise RuntimeError("the page is gone")
+
+    session._on_route(Gone(), _FakeRequest(f"{BASE}/nba/51006/players"))
+    assert sent == []
+
+
+def test_a_broken_request_observer_never_stops_a_request():
+    def broken(method, url):
+        raise ValueError("log full")
+
+    session = BrowserSession("roto", OWN, FAST, on_request=broken)
+    assert route_once(session, _FakeRequest(f"{BASE}/nba/51006/players")) == ["fallback"]
+    assert route_once(BrowserSession("roto", OWN, FAST), _FakeRequest(f"{BASE}/nba/51006")) == [
+        "fallback"
+    ]
