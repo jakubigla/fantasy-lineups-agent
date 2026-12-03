@@ -1145,6 +1145,23 @@ def test_a_redirect_after_a_post_to_a_login_page_reads_as_needs_login_not_an_ala
     assert session._saw_login_navigation
 
 
+@pytest.mark.parametrize(
+    ("location", "alarming"),
+    [("https://login.yahoo.com/?x", False), ("https://evil.example.com/", False)],
+)
+def test_a_redirect_after_an_iframe_post_is_stopped_but_is_not_the_page_going_anywhere(
+    location, alarming
+):
+    session = BrowserSession("h2h", OWN, FAST)
+    blocked = []
+    session._on_block = lambda *b: blocked.append(b)
+    route = _FakeRoute(response=_FakeResponse(302, {"location": location}))
+    session._on_route(route, dataclasses.replace(SAVE_POST, frame=SUBFRAME))
+    assert route.calls == [FETCHED, "abort:blockedbyclient"]
+    assert [b[3] for b in blocked] == [alarming]
+    assert not session._saw_login_navigation
+
+
 def test_a_post_whose_send_fails_is_reported_sent_once_and_fails_the_navigation():
     calls, sent, blocked = sending(_FakeRoute(response=RuntimeError("connection reset")))
     assert calls == [FETCHED, "abort:failed"]  # no retry, nothing handed back

@@ -532,10 +532,8 @@ class BrowserSession:
             reason = f"{response.status} redirect would send the {sent.method} again"
         else:
             hop = RequestInfo("GET", url, "document", True)
-            # No armed page: a redirect never lands on the add/drop page.
-            verdict = decide(
-                hop, self._rules, self._own_teams, account=self._account, top_frame=top_frame
-            )
+            # No account: a redirect never lands on the add/drop page.
+            verdict = decide(hop, self._rules, self._own_teams)
             if verdict.allowed:
                 return None
             reason = f"redirect after {sent.method}: {verdict.reason}"
