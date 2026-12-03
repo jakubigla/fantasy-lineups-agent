@@ -7,9 +7,15 @@ them, his usual minutes and points (with fewer, he has no usual line):
 - ``starter_out``: a player who started his team's previous game is out tonight, or a
   starter left early: his game is final, he neither fouled out nor was ejected, and he
   played under ``left_early_share`` of his usual minutes, or under ``left_early_minutes``
-  with no usual line. A game still on never counts, since a starter on the bench in the
-  4th may be resting. His backups stand to gain: those who gained minutes in the games he
-  (with any other regular out tonight) missed this season, by ``impact.beneficiaries`` over
+  with no usual line. Before the final, a starter with a usual line left hurt when, up to
+  ``hurt_last_period`` (the 3rd), he is off the court, neither in foul trouble
+  (``hurt_foul_trouble``), fouled out nor ejected, and behind his usual minutes scaled by
+  the game clock played: under ``hurt_share`` of them and ``hurt_behind_minutes`` or more
+  short, more rest than any healthy starter took on the recorded night. Later in a game
+  still on he never counts, since a starter on the bench in the 4th may be resting. Either
+  way the event has the same key, so a pass that saw it in-game sees it again at the
+  final, not a second one. His backups stand to gain: those who gained minutes in the
+  games he (with any other regular out tonight) missed this season, by ``impact.beneficiaries`` over
   ``history``, if they are available tonight. Without such games, teammates who came off the
   bench tonight, whose position overlaps his, then those whose position is unknown, most
   minutes first. The event's ``gains`` says which it was.
@@ -19,8 +25,8 @@ them, his usual minutes and points (with fewer, he has no usual line):
 - ``breakout``: minutes or points far above his usual line. With no usual line only a bench
   player counts, and he needs both ``breakout_minutes`` and ``breakout_points``.
 
-Without history only the in-game kinds are seen: a starter leaving early, and a bench
-breakout.
+Without history only the in-game kinds are seen: a starter leaving early, once his game is
+final, and a bench breakout.
 """
 
 import re
@@ -45,9 +51,12 @@ from lineups_agent.names import fold, normalize_name
 __all__ = ["EventThresholds", "detect", "link_posts"]
 
 FINAL = 3
+LIVE = 2
 SCHEDULED = 1
 FOUL_OUT = 6
 EJECTED = 2  # technical fouls
+PERIOD_MINUTES = 12
+_CLOCK = re.compile(r"PT(\d+)M(\d+(?:\.\d+)?)S")
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,16 @@ class EventThresholds:
     # With no usual line. Recorded starters under 15 minutes who didn't foul out were mostly
     # out the next game; the healthy short nights ran 15.1 to 16.3.
     left_early_minutes: float = 15.0
+    # In-game, against his usual minutes scaled by the game clock played (#26). On 2 Dec
+    # 2026 (11 games, a box score every 5 minutes) the healthy starters off the court
+    # through Q3 were at most 3.9 minutes behind, and those 5 or more behind were in foul
+    # trouble; Matisse Thybulle, out with a rib injury, was 5.5 behind at 0.67 in Q3.
+    hurt_share: float = 0.7
+    hurt_behind_minutes: float = 5.0
+    hurt_last_period: int = 3
+    # Fouls that keep a starter on the bench, by period, the last for every later one: 2 in
+    # the 1st, 3 after it.
+    hurt_foul_trouble: tuple[int, ...] = (2, 3)
     breakout_minutes: float = 30.0
     breakout_points: int = 25
     breakout_minutes_gain: float = 10.0  # over his usual minutes
@@ -250,6 +269,8 @@ def _player_events(
         if p.minutes < limit:
             usual_note = f" (usually {mine.minutes:.0f})" if mine else ""
             out_reason = f"left early: {p.minutes:.0f} min{usual_note}, {g.status_text}"
+    elif p.starter and p.played and g.status == LIVE and mine is not None:
+        out_reason = _hurt_in_game(p, g, mine, t)
     if out_reason is not None:
         gains = _learned(p, players, learn(p), t)
         backups = [x.name for x in gains.gains] or _backups(
@@ -276,6 +297,32 @@ def _player_events(
         usual_note = f" (usually {mine.minutes:.0f} min, {mine.points:.0f} pts)" if mine else ""
         events.append(event("breakout", _line(p) + usual_note))
     return events
+
+
+def _played(g: NbaGame) -> float | None:
+    """Minutes of game clock played, through regulation; None with no readable clock."""
+    clock = _CLOCK.fullmatch(g.clock)
+    if clock is None:
+        return None
+    return g.period * PERIOD_MINUTES - (int(clock[1]) + float(clock[2]) / 60)
+
+
+def _hurt_in_game(p: NbaPlayerLine, g: NbaGame, mine: _Usual, t: EventThresholds) -> str | None:
+    """Why a starter on the bench in a game still on looks hurt, or None if he may be
+    resting."""
+    played = _played(g)
+    if played is None or g.period > t.hurt_last_period or p.on_court:
+        return None
+    trouble = t.hurt_foul_trouble[min(g.period, len(t.hurt_foul_trouble)) - 1]
+    if p.fouls >= trouble or p.technicals >= EJECTED:  # foul trouble, fouled out, ejected
+        return None
+    by_now = mine.minutes * played / (PERIOD_MINUTES * 4)
+    if p.minutes >= t.hurt_share * by_now or by_now - p.minutes < t.hurt_behind_minutes:
+        return None
+    return (
+        f"hurt in-game: off the court with {p.minutes:.0f} min "
+        f"(usually {by_now:.0f} by now), {g.status_text}"
+    )
 
 
 def _learned(

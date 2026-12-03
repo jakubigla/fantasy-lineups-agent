@@ -8,7 +8,7 @@ out on 28 Nov; Herro and Kuzma were back on 30 Nov.
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -609,3 +609,185 @@ def test_a_learned_gainer_missing_from_tonights_box_score_is_left_out():
     tonight = replace(tonight, players=tuple(q for q in tonight.players if q.name != "Jamal Cain"))
     suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
     assert suggs.beneficiaries == ("Jase Richardson", "Alex Morales", "Franz Wagner")
+
+
+# --- in-game: a starter hurt before the final (#26) --------------------------------------
+#
+# NBA.com's live box scores of 2 Dec 2026 (US time), recorded every 5 minutes during all 11
+# games and trimmed to the snapshots below, against every earlier box score of the season
+# holding one of their starters. What happened, by the public reports of that night:
+# Matisse Thybulle (LAL) hurt his ribs early in the 2nd, went to the locker room, started
+# the 2nd half, came out at 9:41 of the 3rd and was ruled out; Darius Garland (LAC) was
+# pulled with a sore groin after 5 minutes of the 3rd. Derrick Jones Jr. (LAC, ankle) and
+# Wendell Carter Jr. (ORL, hip) left and came back (Jones was never behind his usual
+# minutes). Nobody else left hurt before the 4th.
+
+NIGHT = json.loads((FIXTURES / "nba" / "live_2026-12-02.json").read_text())
+SEASON = tuple(
+    parse_boxscore(b)
+    for b in json.loads((FIXTURES / "nba" / "boxscores_before_2026-12-02.json").read_text())
+)
+LAL_NOP, MEM_DET, CHA_BOS, IND_ATL = "0022600332", "0022600327", "0022600329", "0022600336"
+MIN_LAC, TOR_SAS, DEN_PHI, ORL_DAL = "0022600335", "0022600339", "0022600328", "0022600330"
+THYBULLE = "Matisse Thybulle"
+THYBULLE_AT_3_09 = "hurt in-game: off the court with 11 min (usually 17 by now), Q3 3:09"
+# Every rule's threshold opened up: any starter on the bench behind his usual minutes.
+LOOSE = EventThresholds(hurt_share=1.0, hurt_behind_minutes=0.0, hurt_foul_trouble=(6,))
+
+
+def recorded(game_id: str, status: str) -> dict:
+    return next(
+        s for s in NIGHT if s["game"]["gameId"] == game_id and s["game"]["gameStatusText"] == status
+    )
+
+
+def at(game_id: str, status: str) -> NbaBoxScore:
+    return parse_boxscore(recorded(game_id, status))
+
+
+def outs(box: NbaBoxScore, thresholds=None) -> list[tuple[str, str]]:
+    events = detect([box], SEASON, thresholds=thresholds)
+    return [(e.player, e.reason) for e in of(events, "starter_out")]
+
+
+def test_a_starter_hurt_in_the_2nd_is_starter_out_once_he_has_sat_well_past_a_rest():
+    # He came out at 9:41 of the 3rd with 11.3 minutes; at 3:09 he is 5.5 short of the 16.8
+    # he usually has by then, at 0.67 of them.
+    assert outs(at(LAL_NOP, "Q3 3:09")) == [(THYBULLE, THYBULLE_AT_3_09)]
+    # Recorded 48 minutes before the final box score.
+    first, final = recorded(LAL_NOP, "Q3 3:09"), recorded(LAL_NOP, "Final")
+    stamps = [datetime.strptime(s["recorded"], "%Y%m%dT%H%M%SZ") for s in (first, final)]
+    assert stamps[1] - stamps[0] >= timedelta(minutes=45)
+
+
+def test_the_in_game_starter_out_and_the_final_one_are_the_same_event():
+    [live_event] = of(detect([at(LAL_NOP, "Q3 3:09")], SEASON), "starter_out")
+    [final_event] = of(detect([at(LAL_NOP, "Final")], SEASON), "starter_out")
+    assert live_event.key == final_event.key == "starter_out:1629680:0022600332"
+    assert final_event.reason == "left early: 11 min (usually 25), Final"  # as before #26
+    assert live_event.beneficiaries and THYBULLE not in live_event.beneficiaries
+
+
+@pytest.mark.parametrize("status", ["Q2 2:20", "Half", "Q3 8:34"])
+def test_a_starter_hurt_in_the_2nd_who_came_back_is_not_out_before_he_sits_long(status):
+    # Off since early in the 2nd, 3.4 short at the half; back for the 3rd, out at 9:41.
+    assert outs(at(LAL_NOP, status)) == []
+
+
+@pytest.mark.parametrize("status", ["Q2 4:40", "Q2 1:04"])
+def test_synthetic_a_starter_hurt_in_the_1st_is_starter_out_in_the_2nd(status):
+    # SYNTHETIC: the night had no starter who left hurt in the 1st. Jaylen Wells (MEM, usually
+    # 26.3 minutes) went to the bench in the 1st with 5.8 minutes and rested into the 2nd;
+    # here his line on the bench at 7:56 of the 2nd is carried into two later recorded box
+    # scores, as if he never came back.
+    sat = next(p for p in at(MEM_DET, "Q2 7:56").players if p.name == "Jaylen Wells")
+    assert not sat.on_court
+    box = at(MEM_DET, status)
+    box = replace(box, players=tuple(sat if p.name == "Jaylen Wells" else p for p in box.players))
+    found = outs(box)
+    if status == "Q2 4:40":  # 4.8 short of the 10.6 he usually has by then: not yet
+        assert found == []
+    else:  # 6.8 short of 12.6
+        assert found == [
+            (
+                "Jaylen Wells",
+                "hurt in-game: off the court with 6 min (usually 13 by now), Q2 1:04",
+            )
+        ]
+
+
+RESTS = [
+    # (game, box score, starter, what kept him on the bench)
+    (MEM_DET, "Q2 7:56", "Jaylen Wells", "rest, 3.1 short at 0.65 of his usual"),
+    (MEM_DET, "Q2 1:04", "Ty Jerome", "rest, 3.9 short: the most of any healthy starter"),
+    (IND_ATL, "Q2 7:44", "Onyeka Okongwu", "rest, at 0.64 of his usual"),
+    (CHA_BOS, "Q2 4:50", "Jordan Walsh", "the coach: 14 minutes on the bench from the 1st"),
+    (MEM_DET, "Q3 :20.6", "Zach Edey", "rest in the 3rd"),
+    (MIN_LAC, "Half", "Ayo Dosunmu", "foul trouble: 3 fouls in the 2nd"),
+    (MIN_LAC, "END Q3", "Ayo Dosunmu", "foul trouble: 3 fouls, 7.7 short"),
+    (TOR_SAS, "END Q3", "Ja'Kobe Walter", "foul trouble: 5 fouls, 8.7 short"),
+    (ORL_DAL, "Half", "Zaccharie Risacher", "foul trouble: 3 fouls in the 2nd"),
+    (ORL_DAL, "Q3 6:43", "Wendell Carter Jr.", "hurt (hip) and came back"),
+    (DEN_PHI, "Q3 :00.7", "Aaron Gordon", "a blowout: down 24 after three"),
+    (DEN_PHI, "Q3 :00.7", "VJ Edgecombe", "a blowout: up 24 after three"),
+]
+
+
+@pytest.mark.parametrize(("game", "status", "name", "why"), RESTS)
+def test_rest_foul_trouble_and_blowouts_through_the_3rd_are_not_starter_out(
+    game, status, name, why
+):
+    box = at(game, status)
+    [p] = [p for p in box.players if p.name == name]
+    assert p.starter and not p.on_court
+    assert name not in dict(outs(box))
+    # He has a usual line and is behind it: only the rule's thresholds keep him out.
+    assert name in dict(outs(box, LOOSE))
+
+
+def test_a_starter_on_the_bench_in_the_4th_never_counts():
+    blowout = at(DEN_PHI, "Q4 4:30")  # Philadelphia up 26 after three; starters sat
+    assert outs(blowout, LOOSE) == []
+    assert outs(blowout, replace(LOOSE, hurt_last_period=4))
+    assert outs(at(LAL_NOP, "Q4 6:46")) == []
+
+
+def test_every_recorded_box_score_but_thybulles_after_he_left_gives_no_in_game_starter_out():
+    found = {
+        (s["game"]["gameId"], s["game"]["gameStatusText"]): outs(parse_boxscore(s))
+        for s in NIGHT
+        if s["game"]["gameStatus"] == 2
+    }
+    assert {k: v for k, v in found.items() if v} == {
+        (LAL_NOP, "Q3 3:09"): [(THYBULLE, THYBULLE_AT_3_09)],
+        (LAL_NOP, "Q3 :43.4"): [
+            (THYBULLE, "hurt in-game: off the court with 11 min (usually 18 by now), Q3 :43.4")
+        ],
+    }
+
+
+def test_a_starter_hurt_in_the_3rd_and_close_to_a_rest_is_left_to_the_final():
+    # Garland, pulled with a sore groin 5 minutes into the 3rd: at its end he is 4.5 short
+    # of his usual, at 0.82 of it, as near a rest as Jerome's 3.9 (and still 20 minutes at
+    # the final, over the left-early line): neither rule calls it.
+    end_q3 = at(MIN_LAC, "END Q3")
+    assert "Darius Garland" not in dict(outs(end_q3))
+    # 4 minutes short would do, but he has 0.82 of his usual minutes: over the share.
+    assert "Darius Garland" not in dict(outs(end_q3, EventThresholds(hurt_behind_minutes=4.0)))
+    closer = EventThresholds(hurt_behind_minutes=4.0, hurt_share=0.85)
+    assert "Darius Garland" in dict(outs(end_q3, closer))
+    assert "Darius Garland" not in dict(outs(at(MIN_LAC, "Final")))
+
+
+def thybulle(box: NbaBoxScore, **changes) -> NbaBoxScore:
+    return with_player(box, THYBULLE, **changes)
+
+
+def test_foul_trouble_is_two_fouls_in_the_1st_and_three_after_it():
+    q3 = at(LAL_NOP, "Q3 3:09")
+    assert outs(thybulle(q3, fouls=2))
+    assert not outs(thybulle(q3, fouls=3))
+    # SYNTHETIC: the same box score at the end of the 1st, Thybulle with half a minute.
+    q1 = replace(q3, game=replace(q3.game, period=1, clock="PT00M00.00S", status_text="END Q1"))
+    assert outs(thybulle(q1, minutes=0.5, fouls=1))
+    assert not outs(thybulle(q1, minutes=0.5, fouls=2))
+
+
+def test_on_the_court_ejected_or_with_no_readable_clock_he_is_not_hurt():
+    q3 = at(LAL_NOP, "Q3 3:09")
+    assert not outs(thybulle(q3, on_court=True))
+    assert not outs(thybulle(q3, technicals=2))
+    assert outs(thybulle(q3, technicals=1))
+    assert not outs(replace(q3, game=replace(q3.game, clock="")))
+    assert not outs(replace(q3, game=replace(q3.game, clock="5:12")))
+
+
+def test_a_starter_scratched_before_the_tip_is_not_hurt_in_game():
+    q3 = at(LAL_NOP, "Q3 3:09")
+    assert not outs(thybulle(q3, played=False, minutes=0.0))
+
+
+def test_without_his_usual_line_a_starter_is_never_hurt_in_game():
+    assert outs(at(LAL_NOP, "Q3 3:09")) and not of(
+        detect([at(LAL_NOP, "Q3 3:09")]), "starter_out", THYBULLE
+    )

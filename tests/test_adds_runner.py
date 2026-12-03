@@ -100,6 +100,7 @@ class Transport:
     def __init__(self, cdn_refuses: bool = False) -> None:
         self.requests: list[urllib.request.Request] = []
         self.cdn_refuses = cdn_refuses
+        self.box = BOX  # the box score NBA.com serves
 
     def __call__(self, req: urllib.request.Request, timeout_s: float) -> bytes:
         self.requests.append(req)
@@ -109,7 +110,7 @@ class Transport:
         if url.endswith("todaysScoreboard_00.json"):
             return json.dumps(BOARD).encode()
         if url.endswith("boxscore_0022600300.json"):
-            return json.dumps(BOX).encode()
+            return json.dumps(self.box).encode()
         if "bsky" in url:
             return BLUESKY
         raise urllib.error.HTTPError(url, 404, "not recorded", Message(), BytesIO())
@@ -697,6 +698,61 @@ def test_the_history_is_read_for_tonights_teams(home, monkeypatch):
     monkeypatch.setattr(w.history, "season", lambda teams: asked.append(teams) or ())
     w.run()
     assert asked == [{"MIL", "OKC"}]
+
+
+def benched(box: dict, name: str, minutes: str, **game: object) -> dict:
+    """``box`` (a raw box score) with ``name`` off the court after ``minutes``, and the game's
+    fields changed as given."""
+    out = json.loads(json.dumps(box))
+    out["game"] |= game
+    for side in ("homeTeam", "awayTeam"):
+        for p in out["game"][side]["players"]:
+            if p["name"] == name:
+                p["oncourt"] = "0"
+                p["statistics"]["minutes"] = minutes
+    return out
+
+
+def test_a_starter_out_in_game_then_at_the_final_is_one_event_and_one_add(home):
+    # SYNTHETIC: Nate Ament (PF, usually 18.2 minutes) leaves hurt after 5 minutes. The
+    # recorded final box score with his line cut to 5 minutes, then set back to 5:00 of the
+    # 3rd. His usual line needs three earlier games: the two recorded ones and a copy of
+    # 25 Nov two days before it. Kuzma (the renamed bench forward) is his backup.
+    w = World(home)
+    nov25, nov27 = (
+        parse_boxscore(json.loads((FIX / "nba" / f"boxscore_{g}.json").read_text()))
+        for g in ("0022600060", "0022600065")
+    )
+    copy = replace(
+        nov25, game=replace(nov25.game, game_id="0022600001", tip=nov25.game.tip - timedelta(2))
+    )
+    for box in (copy, nov25, nov27):
+        w.history.add(box)
+    final_box = benched(BOX, "Nate Ament", "PT05M00.00S")
+    q3 = {"gameStatus": 2, "gameStatusText": "Q3 5:00", "period": 3, "gameClock": "PT05M00.00S"}
+    w.transport.box = benched(final_box, "Nate Ament", "PT05M00.00S", **q3)
+    in_game = w.run(now=NOW - timedelta(hours=1))
+    w.transport.box = final_box
+    final = w.run()
+
+    ament = [
+        [e for e in result.events if e.kind == "starter_out" and e.player == "Nate Ament"]
+        for result in (in_game, final)
+    ]
+    assert [len(a) for a in ament] == [1, 1]
+    assert ament[0][0].reason == (
+        "hurt in-game: off the court with 5 min (usually 12 by now), Q3 5:00"
+    )
+    assert ament[1][0].reason == "left early: 5 min (usually 18), Final"
+    assert ament[0][0].key == ament[1][0].key
+    # The in-game pass would add Kuzma for him; at the final he is no longer a free agent,
+    # so the same event adds nobody again and Claude is not asked.
+    (d,) = in_game.decisions
+    assert d.decision.add.yahoo_id == KUZMA
+    assert "Nate Ament: " + ament[0][0].reason in d.evidence
+    assert final.decisions[0].decision.add is None
+    assert final.decisions[0].decision.reason.startswith("no add: no free agent stands to gain")
+    assert len(w.adviser.packets) == 1
 
 
 def test_a_pass_that_cannot_record_still_decides(home, monkeypatch):
