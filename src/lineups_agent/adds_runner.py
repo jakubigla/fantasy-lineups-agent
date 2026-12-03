@@ -945,7 +945,7 @@ class AddsWatcher:
             out.result = YIELDED_RESULT
             return replace(base, trend_rule=None)
         try:
-            rows = tuple(parse_trends(_as_fixture(reader.fetch(urls.trends()).html)))
+            rows = tuple(parse_trends(reader.fetch(urls.trends()).html))  # rows kept, no page
         except (FetchFailed, ParseError) as e:
             out.unread.append((TRENDS, f"could not read Yahoo: {e}"))
             return replace(base, trend_rule=None)

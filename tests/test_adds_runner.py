@@ -1775,6 +1775,22 @@ def test_a_trending_free_agent_is_a_candidate_with_no_event_and_a_rostered_one_i
     assert "trending" in {e.kind for e in result.events}
 
 
+def test_a_free_agent_lists_daily_rise_counts_where_there_is_no_previous_read(home, no_event):
+    """Kyle Kuzma's 995 adds are short of the rule; the league's free-agent list says his %
+    rostered rose by 12 today, which, with no previous read, is the rise (15% → 27%)."""
+    yahoo = Yahoo()
+    page = urls.free_agents(LID)
+    old = '<div>25% (<span class="F-negative">-1</span>)</div>'
+    assert old in yahoo.pages[page]
+    yahoo.pages[page] = yahoo.pages[page].replace(old, "<div>25% (+12)</div>", 1)
+    w = trending(home)
+    w.run(yahoo=yahoo, now=EARLY)
+    (packet,) = w.adviser.packets
+    kuzma = next(e for e in packet["events"] if e["key"] == f"trending:{KUZMA}:")
+    assert kuzma["reason"] == "+995 adds today, 15% → 27% rostered"
+    assert KUZMA in {c["id"] for c in packet["candidates"]}
+
+
 def test_nothing_trending_and_no_event_reads_only_the_trends_page(home, no_event):
     w = trending(home, rule=TrendRule(min_adds=100_000, min_rise=101))
     result = w.run(now=EARLY)

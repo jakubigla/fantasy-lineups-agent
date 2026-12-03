@@ -48,7 +48,8 @@ def test_a_rise_needs_both_its_points_and_its_ratio():
     now = [row("1", rostered=15), row("2", rostered=49), row("3", rostered=3)]
     # 12 → 15: +3, ×1.25 both pass; 40 → 49: +9 but ×1.225; 0 → 3: +3, from nothing.
     assert ids(RULE.trends(now, before)) == ["1", "3"]
-    assert RULE.trends([row("1", rostered=14)], before[:1]) == ()  # +2 points only
+    assert RULE.trends([row("1", rostered=14)], before[:1]) == ()  # +2 points, ×1.17
+    assert RULE.trends([row("1", rostered=4)], [row("1", rostered=2)]) == ()  # ×2, +2 only
 
 
 def test_a_surge_of_adds_trends_once_against_the_previous_read():
@@ -76,6 +77,7 @@ def test_a_free_agent_off_the_trends_page_trends_on_his_rostered_change_alone():
         agent("7", rostered=12, change=7, name="Sidy Cissoko", team="POR"),
         agent("8", rostered=40, change=2),  # a small rise
         agent("9", rostered=None, change=None),  # a view without % rostered
+        agent("11", rostered=None, change=9),  # a change without its % (never seen): skipped
         agent("10", rostered=20, change=None),  # no change shown
     ]
     (t,) = RULE.trends((), (), fas + fas[:1])  # the same player in two leagues: once
