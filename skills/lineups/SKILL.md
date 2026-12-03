@@ -1,6 +1,6 @@
 ---
 name: lineups
-description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live and the overnight adds mode (off/shadow). It never adds, drops or trades players (that is h2h-advisor).
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "adds live", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live and the overnight adds mode (off/shadow/live). This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
 ---
 
 # Lineups agent chat
@@ -10,7 +10,10 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 
 ## Boundaries
 
-- This agent never adds, drops or trades players. Send those requests to h2h-advisor.
+- You can't add, drop or trade players from this chat. The agent itself may add a free agent
+  and drop a player from the droppable list overnight, only in the roto account with adds mode
+  `live` (set only on the owner's explicit word). Send add, drop and trade requests to
+  h2h-advisor.
 - League ids are optional. Leave `league` out and the note applies to all leagues; pass an id
   only when the user names one league.
 
@@ -35,7 +38,7 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 ## Droppable list
 
 The players the agent may drop to add a free agent overnight, kept per league. The droppable
-tools write a local file only: they never add, drop or touch anything on Yahoo. Overnight adds
+tools write a local file only: they never touch Yahoo themselves. Overnight adds
 have their own mode (`adds_mode` in `status()`), off unless the owner sets it (below). A listed
 player who leaves the team (traded, dropped by hand) comes off the list at the next roster read,
 so re-acquiring him never makes him droppable again: list him again if he should be.
@@ -54,21 +57,31 @@ so re-acquiring him never makes him droppable again: list him again if he should
   adds not off, also `adds.last_watch_pass` (when, result, events, leagues read, adds decided)
   and the add call's Claude use against its own cap.
 - Last night's summary has an "Overnight adds" section when adds were on: in shadow each line is
-  what the agent *would* have added, for whom and why; nothing was added or dropped.
+  what the agent *would* have added, for whom and why; nothing was added or dropped. In live
+  ("Overnight adds (live)") each line is what it added and dropped and why, or why a save did not
+  hold, with the outcome in brackets; each roster change also raised a `roster:` notification.
 - "what did the lineup agent do last night" -> `last_night()`. Summarise its Markdown and give the path.
 
 ## Going live
 
-`set_mode` only when the user explicitly asks to go live or back to shadow. Before calling,
-repeat what changes: "live: the agent will save lineups on Yahoo" or "shadow: the agent plans
-and logs only, nothing is saved". Relay the reply: the daemon picks it up at its next day pass
-(12:00 or 20:00) or on restart.
+`set_mode` only when the user explicitly asks to go live or back to shadow. This is the
+lineups mode: it governs lineup saves only. Overnight adds have their own mode (`adds_mode` in
+`status()`, below), which this does not change. Before calling, repeat what changes: "live: the
+agent will save lineups on Yahoo" or "shadow: the agent plans and logs lineups only, no lineup
+is saved". If the adds mode is `live`, add: "overnight adds stay live: the agent still adds and
+drops in the roto account until you set the adds mode to shadow or off". Relay the reply (it
+names a live or shadow adds mode too): the daemon picks it up at its next day pass (12:00 or
+20:00) or on restart.
 
 ## Overnight adds mode
 
 Only when the user explicitly asks: `set_mode(mode="shadow", target="adds")` to have the agent
-decide overnight roto adds and record them without writing anything, `set_mode(mode="off",
-target="adds")` to stop. `live` is refused until the add/drop write exists: say so if asked.
-Before calling, repeat what changes: "shadow: each night the agent decides adds and lists them
-in the summary, nothing is added or dropped" or "off: no watch passes, nothing read". Relay the
-reply: the daemon picks it up at its next day pass or on restart.
+decide overnight roto adds and record them without writing anything, `set_mode(mode="live",
+target="adds")` to have it save them, `set_mode(mode="off", target="adds")` to stop. Never go
+live on a vague request ("make adds better"): only on an explicit "adds live". Before calling,
+repeat what changes: "shadow: each night the agent decides adds and lists them in the summary,
+nothing is added or dropped", "live: in the roto account the agent adds free agents on Yahoo and
+drops only players on your droppable list, within the caps, each change a notification" or
+"off: no watch passes, nothing read". Relay the reply: the daemon picks it up at its next day
+pass or on restart. For live, relay the first-week note too: keep `adds_per_league_day = 1` in
+`config.toml` for the first week (the owner edits it; this chat does not).

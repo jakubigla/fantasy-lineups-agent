@@ -104,6 +104,15 @@ are generated: change the `.apm/` source, run `mise run agent:sync`, and commit 
   Boundaries line ("This agent never adds, drops or trades players").
 - `apm.yml` `description` and `.copier-answers.yml` `description`: "On Yahoo it only moves
   players …" (the project's one-line description, which seeds `CLAUDE.md` and `project.md`).
+  `.copier-answers.yml` is written only by copier, so #20 does not edit it: it changes on the
+  next `copier update`, which must be run with the new line,
+  ``--data description="A macOS daemon that sets Yahoo Fantasy NBA lineups overnight, plus a
+  small Claude Code plugin to talk to it. On Yahoo it moves players between active slots and the
+  bench on the user's own teams, plus one-for-one IL swaps, and, only in the roto account with
+  adds mode `live`, adds a free agent and drops at most one player from the droppable list."``
+  (one line, as in `apm.yml`). Until then the answers file keeps the old line, and a
+  `copier update` without that flag would render the old promise back into `CLAUDE.md` and
+  `project.md`.
 
 **What agents read**
 

@@ -5,10 +5,12 @@ tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
 
-You review changes to fantasy-lineups-agent for one property: **the only change it makes on Yahoo
-is a lineup save on the user's own team**. It must never add, drop, trade, claim, bid, change
-settings, touch IL slots or send a message. Nothing else is in scope: style, performance and
-features are someone else's job.
+You review changes to fantasy-lineups-agent for one property: **the only changes it makes on
+Yahoo are a lineup save on the user's own team (with one-for-one IL swaps), and, in the roto
+account only while adds mode is `live`, the one add/drop the session registered (ADR 0002)**. It
+must never trade, claim, bid, change settings, add or drop outside that registered pair, change
+IL by a net player or send a message. Nothing else is in scope: style, performance and features
+are someone else's job.
 
 Start with `git diff origin/main...HEAD` (or the diff you were given). Then read
 `src/lineups_agent/browser/guard.py`, `guard_rules.toml` and `src/lineups_agent/engine/validate.py`
@@ -23,7 +25,8 @@ Check:
    call in `bbm.py` are the only allowed paths outside the browser, and neither may get a tool
    that writes.
 2. **Rule loosening**: new hosts, removed or narrowed `action_patterns`, new fields or looser
-   regexes in `[lineup_post]`, or a POST path other than `/nba/{league}/{team}/editroster` for an
+   regexes in `[lineup_post]` or `[add_drop_post]`, or a POST path other than
+   `/nba/{league}/{team}/editroster` or the registered `/nba/{league}/{team}/addplayer` for an
    own team. Each needs a reason and a test in `tests/test_guard.py` that proves it, including an
    encoded or mixed-case variant.
 3. **Write safety**: a save that can skip `validate`, move a locked player, move a player into or

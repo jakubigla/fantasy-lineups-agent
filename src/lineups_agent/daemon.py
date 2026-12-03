@@ -24,7 +24,11 @@ holds ``caffeinate`` and checks the power source.
 Adds watch passes (``adds_runner``, only while ``[adds] mode`` is not ``off``) run
 with each full day pass and then on their own clock (``scheduler.next_watch``):
 every 15 minutes from an hour before the scoreboard's first tip until an hour
-after its last final. Pre-game checks due at the same time run first.
+after its last final. Pre-game checks due at the same time run first. In
+``live`` the watch pass's roto session alone carries adds mode ``live`` (every
+other session is ``off``), and a league where it kept an add gets its lineup
+pass next (``_after_adds``), once no lineup check is due soon, so the new player
+starts if he plays.
 """
 
 import contextlib
@@ -45,6 +49,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from lineups_agent import adds_runner, paths, runner
+from lineups_agent.adds_writer import LiveWriter
 from lineups_agent.adviser.claude import Adviser
 from lineups_agent.browser.session import (
     BrowserBusy,
@@ -53,7 +58,7 @@ from lineups_agent.browser.session import (
     NeedsLogin,
     PageBudgetExceeded,
 )
-from lineups_agent.config import Config, load_config
+from lineups_agent.config import AddsMode, Config, load_config
 from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.models import LeagueInfo, TeamPage
@@ -102,7 +107,8 @@ _TB_TAIL = 2000
 _ORDER = {"day_pass": 0, "pregame": 1, "summary": 2}
 _RAN_KEEP = timedelta(days=1)
 
-SessionFactory = Callable[[Account], AbstractContextManager[Any]]
+# ``factory(account)``, or ``factory("roto", adds_mode="live")`` for a live watch pass.
+SessionFactory = Callable[..., AbstractContextManager[Any]]
 BlockSink = Callable[[str, str, str, bool], None]
 
 
@@ -216,11 +222,13 @@ def make_session_factory(
     requests: Callable[[], RequestLog] = RequestLog,
 ) -> SessionFactory:
     """The one way a BrowserSession is built: persistent page counter, guard recorder and
-    request log. ``limits`` is called per session so a reloaded config applies."""
+    request log. ``limits`` is called per session so a reloaded config applies. Adds mode
+    is ``off`` for every session but the roto account's asked for ``live`` (a live watch
+    pass's): the guard lets the add/drop POST out of no other."""
     tz = ZoneInfo(load_config().local_tz)
     page_counter = store.page_counter(lambda: datetime.now(tz).date())
 
-    def sessions(account: Account) -> BrowserSession:
+    def sessions(account: Account, adds_mode: AddsMode = "off") -> BrowserSession:
         guard = blocks().recorder(account)
         logged = requests().blocked(account)
 
@@ -235,6 +243,7 @@ def make_session_factory(
             on_block,
             page_counter=page_counter,
             on_request=requests().sent(account),
+            adds_mode="live" if account == "roto" and adds_mode == "live" else "off",
         )
 
     return sessions
@@ -286,6 +295,7 @@ class Daemon:
         self.requests = RequestLog()  # a watch pass's Yahoo requests, as sent or blocked
         self._watch_at: datetime | None = None
         self._watch_backfill = False  # a day pass's backfill still to run
+        self._after_adds: set[str] = set()  # roto leagues a live add changed: lineups next
         self._slate: Slate | None = None
 
         self._stop = False
@@ -375,6 +385,7 @@ class Daemon:
         if self._cfg.schedule.day_passes and not any(e.kind == "day_pass" for e in self._events):
             self._replan(self._now(), full=True)  # e.g. a crash before the re-plan
         self._run_due()
+        self._guard("after adds", self._after_adds_pass)
         if self._watch_at is not None and not self._stop and self._now() >= self._watch_at:
             self._watch(backfill=False)
 
@@ -715,6 +726,9 @@ class Daemon:
             alert=adds_runner.CRASH_ALERT,
             payload={"fdate": fantasy_date(now, self._cfg.fantasy_day_tz).isoformat()},
         )
+        if result is not None:
+            self._after_adds |= set(result.added)
+            self._guard("after adds", self._after_adds_pass)
         if result is not None and result.slate is not None:
             self._slate = result.slate.after(self._slate)
         if result is not None and result.backfill_left:
@@ -752,12 +766,33 @@ class Daemon:
             r.due <= horizon for r in self._retries
         )
 
+    def _after_adds_pass(self) -> None:
+        """The lineup pass of each roto league a live add changed, as a day pass runs it
+        for one league, so the new player starts if he plays: only once no lineup check is
+        due soon (``_must_yield``), else at a later tick."""
+        if not self._after_adds or self._stop or self._must_yield():
+            return
+        leagues, self._after_adds = frozenset(self._after_adds), set()
+        now = self._now()
+        fdates = self._fdates(now)
+        event = Event(now, "day_pass", "roto", leagues, fdates[0])
+        self._log("after_adds", {"account": "roto", "leagues": sorted(leagues)})
+        outcomes = self._account_pass(
+            "roto", fdates, pregame=False, only=set(leagues), event=event, attempt=0
+        )
+        if outcomes is not None:
+            self._collect([("roto", o, False) for o in outcomes])
+
     @contextmanager
     def _adds_yahoo(self) -> Iterator[tuple[Any, list[LeagueInfo], list[tuple[str, str, str]]]]:
         """The roto session, its leagues and the session's request log (every request as
-        sent or blocked), for a watch pass that needs Yahoo."""
+        sent or blocked), for a watch pass that needs Yahoo. In adds mode ``live`` the
+        session carries it, so the guard can let the registered add/drop out; in any other
+        mode the session is the lineup passes' (adds ``off``)."""
+        live = self._cfg.adds.mode == "live"
         try:
-            with self.requests.collect("roto") as sent, self._sessions("roto") as session:
+            opened = self._sessions("roto", adds_mode="live") if live else self._sessions("roto")
+            with self.requests.collect("roto") as sent, opened as session:
                 leagues = self._leagues_for(session, "roto", self._now(), refresh=False)
                 yield session, leagues, sent
         finally:
@@ -964,7 +999,11 @@ def main() -> int:
     )
     droppable = DroppableStore(paths.droppable_file())
     watcher = adds_runner.AddsWatcher(
-        store, droppable=droppable, history=BoxScoreStore(), alert=alerts.alert
+        store,
+        droppable=droppable,
+        history=BoxScoreStore(),
+        alert=alerts.alert,
+        writer=LiveWriter(store, droppable, alerts.alert),
     )
 
     daemon = Daemon(

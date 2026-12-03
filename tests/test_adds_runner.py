@@ -37,8 +37,12 @@ from lineups_agent.adds_runner import (
     replay_lines,
     summary_lines,
 )
+from lineups_agent.adds_writer import LiveWriter, Written
 from lineups_agent.adviser.claude import NoAnswer
+from lineups_agent.browser.guard import AddDrop
 from lineups_agent.browser.session import (
+    AddDropResult,
+    AddDropUnconfirmed,
     BrowserBusy,
     FetchFailed,
     NeedsLogin,
@@ -310,21 +314,22 @@ def test_live_is_refused_without_a_writer_and_reads_nothing(home):
     assert result.result == "refused" and result.slate is None
     assert w.transport.requests == [] and w.opener.opened == 0
     status = json.loads(w.store.value(adds_runner.LAST_PASS))
-    assert status["result"] == "refused" and "live arrives with #20" in status["reason"]
+    assert status["result"] == "refused" and "this watcher has no writer" in status["reason"]
 
 
 def test_a_writer_gets_each_validated_decision_in_live_and_never_in_shadow(home):
     handed = []
 
-    def writer(session, league, decision):
-        handed.append((session, league.league_id, decision.add.yahoo_id))
-        return "saved"
+    def writer(session, league, decision, at, fdate):
+        handed.append((session, league.league_id, decision.add.yahoo_id, at, fdate))
+        return Written("saved", sent=True, saved=True)
 
     w = World(home, writer=writer)
     assert w.run().decisions[0].outcome == "shadow" and handed == []
     live = replace(SHADOW, adds=replace(SHADOW.adds, mode="live"))
     d = World(home / "b", writer=writer).run(cfg=live).decisions[0]
-    assert d.outcome == "saved" and handed[0][1:] == (LID, KUZMA)
+    assert d.outcome == "saved" and handed[0][1:] == (LID, KUZMA, NOW, FDATE)
+    assert (d.sent, d.saved) == (True, True)
     assert decision_line("04:30", adds_runner._decision_json(d)).endswith(" (saved)")
     assert " added Kyle Kuzma" in decision_line("04:30", adds_runner._decision_json(d))
 
@@ -1200,3 +1205,257 @@ def test_a_session_that_fails_mid_pass_still_logs_what_it_sent(home):
         urls.team(LID, "5", FDATE),
         urls.free_agents(LID),
     ]
+
+
+# --- live: the save (#20) ----------------------------------------------------------------------
+
+LIVE = replace(SHADOW, adds=replace(SHADOW.adds, mode="live"))
+ADD_PAGE = urls.add_player(LID, KUZMA)
+ADD_POST = f"{urls.BASE}/nba/{LID}/5/addplayer"
+KEPT = AddDropResult(True, 1, None, ())
+
+
+class LiveYahoo(Yahoo):
+    """The roto session in adds mode live: the save as ``submit_add_drop`` makes it, its
+    requests logged as the session's own hook would (the add page, the POST, the re-read)."""
+
+    def __init__(self, result=KEPT, error: Exception | None = None, **kw) -> None:
+        super().__init__(**kw)
+        self.result, self.error = result, error
+        self.registered: AddDrop | None = None
+
+    def expect_add_drop(self, league, add_id, drop_id):
+        self.log.append(("EXPECT", f"{league} {add_id} {drop_id}"))
+        self.registered = AddDrop(league, add_id, drop_id)
+
+    def submit_add_drop(self, league, team, verify_date, *, alert):
+        self.log.append(("SUBMIT", f"{league}/{team} {verify_date}"))
+        assert self.registered is not None and self.registered.league == league
+        self.registered = None
+        if self.error is not None and not isinstance(self.error, AddDropUnconfirmed):
+            raise self.error  # before any POST
+        self.sent.append(("GET", ADD_PAGE, "sent"))
+        self.sent.append(("POST", ADD_POST, "sent"))
+        self.sent.append(("GET", urls.team(league, team, verify_date), "sent"))
+        if isinstance(self.error, AddDropUnconfirmed):
+            alert(f"roster:{league}", "Add/drop not confirmed", "check")
+            raise self.error
+        if self.result.saved:
+            alert(f"roster:{league}:{KUZMA}", "Roster changed", "League: add Kuzma")
+        elif self.result.posts:
+            alert(f"roster:{league}", "Add/drop not saved", self.result.problem)
+        return self.result
+
+
+def live_world(tmp: Path, **kw) -> World:
+    w = World(tmp, **kw)
+    w.watcher = w.make(writer=LiveWriter(w.store, w.droppable, lambda *a: w.alerts.append(a)))
+    return w
+
+
+def test_a_live_pass_saves_the_validated_add_and_counts_lists_and_names_it(home):
+    w = live_world(home, posts=(post(30),))
+    yahoo = LiveYahoo()
+    result = w.run(yahoo, cfg=LIVE)
+
+    (d,) = result.decisions
+    assert (d.outcome, d.sent, d.saved) == ("saved", True, True)
+    assert result.added == (LID,)  # the daemon runs this league's lineup pass next
+    # Registered with the validated pair, saved on the own team for the day it shows.
+    assert yahoo.log[-2:] == [
+        ("EXPECT", f"{LID} {KUZMA} {NESMITH}"),
+        ("SUBMIT", f"{LID}/5 {FDATE}"),
+    ]
+    assert w.store.count(f"adds:{LID}", FDATE) == 1
+    listed = [e for e in w.droppable.droppable(LID, FDATE) if e.player == "Kyle Kuzma"]
+    assert [e.added_by for e in listed] == ["agent"]
+    assert [a[0] for a in w.alerts] == [f"roster:{LID}:{KUZMA}"]
+
+    # The night's recording: the POST as sent, and what it did.
+    (night,) = list((home / "nights" / FDATE.isoformat()).iterdir())
+    requests = json.loads((night / "requests.json").read_text())
+    assert ["POST", ADD_POST, "sent"] in requests
+    assert [r for r in requests if r[0] != "GET"] == [["POST", ADD_POST, "sent"]]
+    (recorded,) = json.loads((night / "result.json").read_text())["decisions"]
+    assert (recorded["outcome"], recorded["sent"], recorded["saved"]) == ("saved", True, True)
+    assert (recorded["add"]["name"], recorded["drop"]["name"]) == ("Kyle Kuzma", "Aaron Nesmith")
+
+    # The morning summary: what was added and dropped, and why.
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    assert lines[0].startswith("04:30 added Kyle Kuzma for Aaron Nesmith in League 7 — ")
+    assert "Turner is out; Kuzma starts" in lines[0] and lines[0].endswith(" (saved)")
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert (status["mode"], status["posts_sent"], status["saved"]) == ("live", 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("yahoo", "outcome", "sent"),
+    [
+        (
+            LiveYahoo(AddDropResult(False, 2, "Yahoo did not keep the add/drop", ())),
+            "not saved: Yahoo did not keep the add/drop",
+            True,
+        ),
+        (
+            LiveYahoo(error=AddDropUnconfirmed(LID, AddDrop(LID, KUZMA, NESMITH), 1, "timeout")),
+            "unconfirmed: timeout; Yahoo may have kept it: check the team page",
+            True,
+        ),
+        (
+            LiveYahoo(AddDropResult(False, 0, "Yahoo won't let Aaron Nesmith be dropped", ())),
+            "not sent: Yahoo won't let Aaron Nesmith be dropped",
+            False,
+        ),
+        (
+            LiveYahoo(error=FetchFailed("roto", 503)),
+            "not sent: roto fetch failed: 503",
+            False,
+        ),
+    ],
+    ids=["rejected", "unconfirmed", "refused-on-the-add-page", "failed-before-the-post"],
+)
+def test_a_live_save_that_did_not_hold_says_why_and_counts_only_if_it_left(
+    home, yahoo, outcome, sent
+):
+    w = live_world(home)
+    result = w.run(yahoo, cfg=LIVE)
+    (d,) = result.decisions
+    assert (d.outcome, d.sent, d.saved) == (outcome, sent, False)
+    assert result.added == ()
+    assert w.store.count(f"adds:{LID}", FDATE) == int(sent)
+    assert not [e for e in w.droppable.droppable(LID, FDATE) if e.player == "Kyle Kuzma"]
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    # One that left but could not be checked may be on Yahoo: the summary says so.
+    verb = "may have added" if outcome.startswith("unconfirmed") else "did not add"
+    assert lines[0].startswith(f"04:30 {verb} Kyle Kuzma for Aaron Nesmith in League 7")
+    assert lines[0].endswith(f" ({outcome})")
+    # A save that left counts for the rest of the day, its player and drop off the table;
+    # one that never left is decided again.
+    again = w.run(LiveYahoo(), cfg=LIVE, now=NOW + timedelta(minutes=15))
+    assert (again.decisions[0].decision.add is None) is sent
+    assert again.added == (() if sent else (LID,))
+
+
+def test_the_live_cap_counts_the_saves_of_the_day_and_adds_once(home):
+    one = replace(LIVE, adds=replace(LIVE.adds, adds_per_league_day=1))
+    w = live_world(home)
+    assert w.run(LiveYahoo(), cfg=one).added == (LID,)
+    later = w.run(LiveYahoo(), cfg=one, now=NOW + timedelta(minutes=15))
+    assert later.decisions[0].decision.reason.startswith("no add: 1 adds in this league today")
+    assert ("SUBMIT", f"{LID}/5 {FDATE}") not in w.yahoo.log
+    # A supervised adds-once save counts too, by the same counter.
+    w2 = live_world(home / "b")
+    w2.store.bump(f"adds:{LID}", FDATE)
+    first = w2.run(LiveYahoo(), cfg=one)
+    assert first.decisions[0].decision.reason.startswith("no add: 1 adds in this league today")
+
+
+def test_the_night_cap_counts_saves_in_every_roto_league(home):
+    night = replace(LIVE, adds=replace(LIVE.adds, adds_per_night=1))
+    other = replace(LEAGUE, league_id="9001", team_id="3")
+    w = live_world(home)
+    w.store.bump("adds:9001", FDATE)
+    yahoo = LiveYahoo()
+    result = w.run(yahoo, cfg=night, opener=Opener(yahoo, leagues=(LEAGUE, other)))
+    (d,) = [x for x in result.decisions if x.league.league_id == LID]
+    assert d.decision.reason.startswith("no add: 1 adds tonight, cap 1")
+    assert not any(m == "SUBMIT" for m, _ in yahoo.log)
+
+
+def test_a_save_that_left_counts_once_even_if_the_counter_failed(home):
+    w = live_world(home)
+    w.run(LiveYahoo(), cfg=LIVE)
+    w.store.bump(f"adds:{LID}", FDATE, by=-1)  # as if the writer's bump had failed
+    later = w.run(
+        LiveYahoo(),
+        cfg=replace(LIVE, adds=replace(LIVE.adds, adds_per_league_day=1)),
+        now=NOW + timedelta(minutes=15),
+    )
+    assert later.decisions[0].decision.reason.startswith("no add: 1 adds in this league today")
+    (_, second) = load_night(home / "nights", FDATE)
+    assert second.inputs.leagues[0].adds_today == 1 and second.inputs.adds_tonight == 1
+
+
+def test_a_lineup_check_due_before_the_save_comes_first(home):
+    w = live_world(home)
+    yahoo = LiveYahoo()
+    # Due once Claude has answered: after the decision, before the save.
+    result = w.run(yahoo, cfg=LIVE, must_yield=lambda: bool(w.adviser.packets))
+    (d,) = result.decisions
+    assert (d.outcome, d.sent) == (adds_runner.NOT_SENT_YIELDED, False)
+    assert result.result == adds_runner.YIELDED_RESULT and result.added == ()
+    assert not any(m in ("EXPECT", "SUBMIT") for m, _ in yahoo.log)
+    assert w.store.count(f"adds:{LID}", FDATE) == 0
+    # The next pass, once the check ran, decides again and saves.
+    again = w.run(LiveYahoo(), cfg=LIVE, now=NOW + timedelta(minutes=1))
+    assert again.added == (LID,)
+
+
+def test_a_weekly_league_is_never_saved(home):
+    weekly = replace(LEAGUE, deadline="weekly")
+    w = live_world(home)
+    yahoo = LiveYahoo()
+    result = w.run(yahoo, cfg=LIVE, opener=Opener(yahoo, leagues=(weekly,)))
+    (d,) = result.decisions
+    assert (d.outcome, d.sent) == ("not sent: the league changes rosters weekly", False)
+    assert not any(m == "SUBMIT" for m, _ in yahoo.log)
+
+
+def test_a_kept_save_stands_when_the_droppable_list_or_the_counter_fails(home, monkeypatch):
+    w = live_world(home)
+
+    def broken(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(w.droppable, "mark_agent_added", broken)
+    monkeypatch.setattr(w.store, "bump", broken)
+    result = w.run(LiveYahoo(), cfg=LIVE)
+    assert (result.decisions[0].outcome, result.added) == ("saved", (LID,))
+
+
+def test_the_writer_saves_nothing_without_an_add(home):
+    w = live_world(home)
+    writer = LiveWriter(w.store, w.droppable, lambda *a: None)
+    nothing = adds_runner._none(LID, "no add")
+    assert writer(LiveYahoo(), LEAGUE, nothing, NOW, FDATE) == Written("not sent: nothing to add")
+
+
+def test_shadow_never_reaches_the_writer_even_with_one(home):
+    w = live_world(home)
+    yahoo = LiveYahoo()
+    result = w.run(yahoo, cfg=SHADOW)
+    assert result.decisions[0].outcome == "shadow" and result.added == ()
+    assert not any(m in ("EXPECT", "SUBMIT") for m, _ in yahoo.log)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "sent", "saved", "verb"),
+    [
+        ("shadow", False, False, "would add"),
+        ("saved", True, True, "added"),
+        ("not saved: Yahoo did not keep the add/drop", True, False, "did not add"),
+        ("not sent: yielded to a lineup check", False, False, "did not add"),
+        (
+            "unconfirmed: timeout; Yahoo may have kept it: check the team page",
+            True,
+            False,
+            "may have added",
+        ),
+    ],
+)
+def test_the_summary_says_what_each_live_save_did(outcome, sent, saved, verb):
+    """Verifier V12 (PR #36 pass 3): a save that left but could not be checked is never
+    "did not add": Yahoo may have kept it, and the line says to check the team page."""
+    d = {
+        "league": LID,
+        "league_name": "League 7",
+        "add": {"id": KUZMA, "name": "Kyle Kuzma"},
+        "drop": {"id": NESMITH, "name": "Aaron Nesmith"},
+        "reason": "Turner is out",
+        "outcome": outcome,
+        "sent": sent,
+        "saved": saved,
+    }
+    line = decision_line("02:15", d)
+    assert line.startswith(f"02:15 {verb} Kyle Kuzma for Aaron Nesmith in League 7 — ")
+    assert line.endswith(")" if outcome != "shadow" else "Turner is out")

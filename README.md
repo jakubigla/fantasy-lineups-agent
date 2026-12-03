@@ -9,14 +9,14 @@
   <img alt="version 0.4.1" src="https://img.shields.io/badge/version-0.4.1-0f766e?style=flat-square">
   <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude_Code-plugin-d97757?style=flat-square&logo=claude&logoColor=white">
   <img alt="macOS LaunchAgent" src="https://img.shields.io/badge/macOS-LaunchAgent-555555?style=flat-square&logo=apple&logoColor=white">
-  <img alt="lineup moves only" src="https://img.shields.io/badge/Yahoo-lineup_moves_only-15803d?style=flat-square">
+  <img alt="lineup moves, opt-in roto adds" src="https://img.shields.io/badge/Yahoo-lineup_moves_%2B_opt--in_roto_adds-15803d?style=flat-square">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-3776ab?style=flat-square&logo=python&logoColor=white">
 </p>
 
 <p align="center">
   A small daemon for your Mac that keeps your Yahoo Fantasy NBA lineups set while you sleep.<br>
   It reads your teams, starts every player who has a game, swaps out late scratches before tip-off,<br>
-  and asks Claude only for the judgment calls. <b>It only ever moves players between active slots and the bench, and swaps an out player into IL for one coming back.</b>
+  and asks Claude only for the judgment calls. <b>It only ever moves players between active slots and the bench, and swaps an out player into IL for one coming back. In your roto account, and only if you turn adds on, it may also add a free agent for a player you marked droppable.</b>
 </p>
 
 <p align="center">
@@ -119,7 +119,7 @@ touch only local files, never Yahoo.
 | `remove_note` | Forget one note |
 | `status` | Mode, daemon heartbeat, last login per account, Claude calls today, alerts (24 h) |
 | `last_night` | The latest nightly summary |
-| `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off` or `shadow` |
+| `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 
 Notes work from the terminal too:
 
@@ -138,7 +138,7 @@ a 03:00 tip in Europe still belongs to the previous day.
 
 <table>
   <tr>
-    <td width="33%" valign="top"><b>🛡️ Lineup moves only</b><br><sub>A request guard allows Yahoo reads and exactly one write: the roster form for your own team, with every field checked. Adds, drops, trades and claims are blocked before they leave the browser.</sub></td>
+    <td width="33%" valign="top"><b>🛡️ Lineup moves, opt-in adds</b><br><sub>A request guard allows Yahoo reads and two writes: the roster form for your own team, with every field checked, and, only with roto adds set to live, the one add/drop the agent just validated. Trades, claims, FAB bids and any other add or drop are blocked before they leave the browser.</sub></td>
     <td width="33%" valign="top"><b>🌙 Late-scratch swaps</b><br><sub>Checks each game 60, 25 and 5 minutes before tip-off and swaps a ruled-out starter for a bench player whose game has not started.</sub></td>
     <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more bench players can play than there are open slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
   </tr>
@@ -218,8 +218,8 @@ yahoo_daily_pages = 400
 skip = true                           # leave this league alone
 
 [adds]                                # overnight roto free-agent adds (ADR 0002)
-mode = "off"                          # "shadow" decides and records, writes nothing
-adds_per_league_day = 2
+mode = "off"                          # "shadow" decides and records, writes nothing; "live" saves
+adds_per_league_day = 2               # set 1 for your first week of live
 # adds_per_night = 3                  # across leagues; unset: no cap
 claude_daily_cap = 10                 # the add call's own Claude cap
 x_source = "api"                      # X through the official X API, GET only
@@ -236,7 +236,7 @@ social_daily_calls = 50
 An unknown key in a table makes loading fail with an error.
 
 **Overnight adds** have their own mode, `off` by default, changed only on your word:
-`uv run lineups adds-mode shadow` (or `off`), or ask Claude for it. `live` is refused for now.
+`uv run lineups adds-mode shadow` (or `off` or `live`), or ask Claude for it.
 While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
 reads NBA.com's scoreboard and box scores and the posts of the sources above; only when a player
@@ -246,10 +246,20 @@ list). In shadow, nothing is added or dropped: the night summary lists each "wou
 with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
 shows the last watch pass. With `off`, none of these sources is read.
 
+In `live` the pass saves each add it decided: the add is checked against the pages just read,
+registered with the guard, posted once (a rejected save once more at most), and re-read on
+Yahoo. Each outcome raises a `roster:` notification. A kept add puts the new player on that
+league's droppable list (`added_by: agent`) and runs the league's lineup pass, so he starts if he
+plays. Every save that reached Yahoo counts against `adds_per_league_day` and `adds_per_night`,
+as `lineups adds-once` saves do. A lineup check that falls due comes first: the save waits for
+the next pass. The summary's "Overnight adds (live)" section lists what was added and dropped,
+and why. For your first week of live, set `adds_per_league_day = 1` in `[adds]`.
+
 Each pass is recorded under `<data>/nights/<fantasy date>/` for 30 days (Yahoo pages sanitized
 as fixtures are). Its `requests.json` lists every request of the pass as
 `[method, url, "sent" | "blocked: <reason>"]`, Yahoo's as the guarded browser handed them on or
-blocked them. `uv run lineups adds-replay 2026-12-02` decides
+blocked them; in live the add/drop POST shows as `sent`, and `result.json` holds what each save
+did (`outcome`, `sent`, `saved`). `uv run lineups adds-replay 2026-12-02` decides
 that night again with the answers Claude gave; `--claude` asks Claude again (it counts against
 `claude_daily_cap`).
 
@@ -277,7 +287,7 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 | **needs login** | The Yahoo session expired or Yahoo asked for a check. Run `uv run lineups login <account>`, log in, then quit Chrome with Cmd+Q. |
 | **browser busy** | A login window (or another session) still holds that account's browser. Quit it; the next pass retries. |
 | **ad-block / broken page** | Yahoo served a page the agent could not read, often because of an ad blocker or a changed layout. Open the account's Chrome profile, allow yahoo.com, and check the page loads. |
-| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). If an out player can take his IL slot, the agent swaps them; otherwise only an add or drop fixes it, and that is yours to make. |
+| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). If an out player can take his IL slot, the agent swaps them; otherwise only an add or drop fixes it: make it yourself on Yahoo. |
 | **on battery** | The Mac is unplugged on a game night, so the overnight checks may not run. Plug it in. |
 | The plugin's tools do not show up | Run `/mcp` in Claude Code to see the server's error. |
 
@@ -286,20 +296,31 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 ## What it will never do
 
 > [!IMPORTANT]
-> fantasy-lineups only moves players between active slots and the bench, on your own teams. The
+> fantasy-lineups moves players between active slots and the bench, on your own teams. The
 > one IL change it makes is a swap: an out player whom Yahoo lets go to IL takes the slot of a
-> player there who is no longer out, in the same save, so IL never gains or loses a player. It
-> will never:
+> player there who is no longer out, in the same save, so IL never gains or loses a player.
 >
-> - add, drop, trade or claim players, place a waiver claim or FAB bid, or change settings;
+> One more change is opt-in: in your **roto** account, with adds mode set to `live` (it is `off`
+> by default, and only you change it), it may add a free agent and drop at most one player, and
+> only a player you marked droppable for that league (or one it added itself). Each add is
+> checked against the pages just read, capped per league per day, re-read on Yahoo afterwards,
+> and announced with a notification. Before you turn it on, one add/drop you choose is run with
+> you watching: `lineups adds-once <league> <add id> <drop id> --live-ok`. It will never:
+>
+> - trade or claim players, place a waiver claim or FAB bid, or change settings;
+> - add or drop in your H2H account, add a player on waivers, drop a player off your droppable
+>   list, or add or drop anything while adds mode is `off` or `shadow`, except the one
+>   `lineups adds-once --live-ok` save you run yourself;
 > - move anyone into or out of IL or IL+ except in that one-for-one swap;
 > - move a player whose game has started, or retry a rejected save in a loop;
 > - hide that it is automated or try to get around bot detection: on a login page or captcha it
 >   stops and asks you to log in;
-> - write anything while in shadow mode.
+> - save a lineup while the lineup mode is `shadow`. The two modes are separate:
+>   `lineups mode shadow` stops lineup saves only, and with adds mode `live` the overnight adds
+>   go on until you set `lineups adds-mode off` or `shadow`.
 >
 > For add and drop advice, see [h2h-advisor](https://github.com/jakubigla/h2h-advisor). It only
-> recommends; the moves stay yours.
+> recommends; outside the opt-in roto adds above, you make the moves.
 
 ## Development
 

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from mcp.server.mcpserver import MCPServer
 
 from lineups_agent import paths
-from lineups_agent.config import LIVE_REFUSED, SETTABLE_ADDS_MODES, load_config
+from lineups_agent.config import SETTABLE_ADDS_MODES, load_config
 from lineups_agent.config import set_adds_mode as _set_adds_mode
 from lineups_agent.config import set_mode as _set_mode
 from lineups_agent.engine.droppable import Droppable, DroppableStore
@@ -26,6 +26,15 @@ from lineups_agent.state import StateStore
 
 HEARTBEAT_MAX_AGE_S = 300
 _PICKUP = "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart."
+ADDS_OWN_MODE = (
+    "This mode governs lineup saves only: overnight roto adds keep their own mode, {adds}"
+    ' (set_mode with target="adds" changes it).'
+)
+ADDS_LIVE_NOTE = (
+    "In live the agent adds free agents in the roto account and drops only players on your"
+    " droppable list, at most [adds] adds_per_league_day per league a day: keep it at 1 in"
+    " config.toml for the first week."
+)
 KINDS = ("bench", "start", "guidance")
 ACCOUNTS = ("h2h", "roto")
 
@@ -225,27 +234,32 @@ def last_night() -> dict:
 @mcp.tool()
 def set_mode(mode: str, target: str = "lineups") -> dict:
     """Switch a mode, only when the user explicitly asks. target "lineups" (the default):
-    "live" or "shadow". target "adds" (overnight roto adds): "off" or "shadow"; "live" is
-    refused until it arrives with #20."""
+    "live" or "shadow". target "adds" (overnight roto adds): "off", "shadow" or "live";
+    "live" lets the agent add free agents and drop players from the droppable list on
+    Yahoo, so set it only on the user's explicit word for adds."""
     if target == "adds":
-        if mode == "live":
-            return {"error": LIVE_REFUSED}
         if mode not in SETTABLE_ADDS_MODES:
-            return {"error": f"adds mode must be 'off' or 'shadow', got {mode!r}"}
+            return {"error": f"adds mode must be 'off', 'shadow' or 'live', got {mode!r}"}
         try:
             _set_adds_mode(mode)
         except Exception as exc:  # noqa: BLE001
             return {"error": str(exc)}
-        return {"target": "adds", "mode": mode, "message": _PICKUP}
+        message = f"{_PICKUP} {ADDS_LIVE_NOTE}" if mode == "live" else _PICKUP
+        return {"target": "adds", "mode": mode, "message": message}
     if target != "lineups":
         return {"error": f"target must be 'lineups' or 'adds', got {target!r}"}
     if mode not in ("live", "shadow"):
         return {"error": f"mode must be 'live' or 'shadow', got {mode!r}"}
     try:
         _set_mode(mode)  # type: ignore[arg-type]
+        adds = load_config().adds.mode
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc)}
-    return {"target": "lineups", "mode": mode, "message": _PICKUP}
+    message = _PICKUP
+    if adds != "off":
+        # The lineups mode governs lineup saves only: say what the adds keep doing.
+        message += f" {ADDS_OWN_MODE.format(adds=adds)}"
+    return {"target": "lineups", "mode": mode, "message": message}
 
 
 def serve() -> None:

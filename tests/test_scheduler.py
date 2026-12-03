@@ -13,6 +13,7 @@ import pytest
 
 from lineups_agent import notify as notify_module
 from lineups_agent.adds_runner import WatchResult
+from lineups_agent.adds_writer import LiveWriter
 from lineups_agent.browser.session import (
     BrowserBusy,
     FetchFailed,
@@ -326,6 +327,7 @@ class H:
         self.calls: list[Call] = []
         self.loads: list[tuple[str, datetime]] = []
         self.sessions: list[tuple[str, str]] = []  # (account, "open"/"close")
+        self.adds_modes: list[tuple[str, str]] = []  # (account, adds mode) per session asked
         self.busy: dict[str, int] = {}
         self.enter_exc: dict[str, BaseException] = {}
         self.pass_exc: list[BaseException] = []  # raised by the next run_pass calls
@@ -377,7 +379,8 @@ class H:
         return self.ac
 
     @contextlib.contextmanager
-    def factory(self, account):
+    def factory(self, account, adds_mode="off"):
+        self.adds_modes.append((account, adds_mode))
         if self.busy.get(account, 0) > 0:
             self.busy[account] -= 1
             raise BrowserBusy()
@@ -1117,6 +1120,8 @@ def test_main_smoke_builds_the_real_wiring_without_a_browser(tmp_path, monkeypat
     assert d._ac_power is daemon_mod.on_ac_power
     assert d._reload is daemon_mod.load_config
     assert built[0]["account"] == "roto" and callable(built[0]["page_counter"])
+    assert built[0]["adds_mode"] == "off"  # the daemon's sessions: off unless a live watch
+    assert isinstance(d._watcher._writer, LiveWriter)  # live watch passes save through it
     assert built[0]["limits"] == d.cfg.limits
     assert d.blocks.drain("roto")[0] == {"ads.example.com": 1}
     assert (tmp_path / ".local/share/fantasy-lineups-agent/state.sqlite3").exists()
@@ -1180,9 +1185,17 @@ class Watcher:
     """A fake AddsWatcher: the slate it reads, and the calls the daemon made."""
 
     def __init__(
-        self, h_ref: list, final_at: datetime | None = None, crash_at=None, open_yahoo=False
+        self,
+        h_ref: list,
+        final_at: datetime | None = None,
+        crash_at=None,
+        open_yahoo=False,
+        added: tuple[str, ...] = (),
+        outcome: dict | None = None,
     ):
         self.h_ref = h_ref
+        self.outcome = outcome or {"outcome": "shadow"}  # what the recorded decision did
+        self.added = added  # leagues the first pass kept an add in
         self.runs: list[tuple[datetime, bool]] = []
         self.final_at = final_at
         self.crash_at = crash_at
@@ -1212,14 +1225,16 @@ class Watcher:
                 "add": {"id": "1", "name": "A B"},
                 "drop": {"id": "2", "name": "C D"},
                 "reason": "starts tonight",
-                "outcome": "shadow",
+                **self.outcome,
             },
             now,
         )
         final = self.final_at is not None and now >= self.final_at
+        added, self.added = self.added, ()
         return WatchResult(
             "ok",
             slate(dt(2026, 11, 26, 1, 0), dt(2026, 11, 26, 4, 0), now if final else None),
+            added=added,
         )
 
     def terminate_running(self):
@@ -1227,6 +1242,7 @@ class Watcher:
 
 
 SHADOW_CFG = replace(CFG, adds=AddsConfig(mode="shadow"))
+LIVE_CFG = replace(CFG, adds=AddsConfig(mode="live"))
 
 
 def test_watch_passes_run_with_the_day_pass_and_every_15_minutes_in_the_window(make):
@@ -1634,3 +1650,85 @@ def test_a_one_game_nights_watch_ends_with_nba_coms_slate_not_yahoos_tips(make):
     # went final at 03:30, so the watch ended at 04:30.
     h.daemon._slate = Slate(frozenset({"g1"}), TIP_ROTO, TIP_ROTO, dt(2026, 11, 26, 3, 30))
     assert h.daemon._next_watch() is None
+
+
+# --- live adds (#20) ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("account", "asked", "mode"),
+    [
+        ("roto", "live", "live"),
+        ("roto", "off", "off"),
+        ("roto", "shadow", "off"),
+        ("h2h", "live", "off"),
+        ("h2h", "off", "off"),
+    ],
+)
+def test_only_the_roto_session_asked_for_live_carries_adds_mode_live(
+    tmp_path, monkeypatch, account, asked, mode
+):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    store = StateStore(tmp_path / "state.sqlite3")
+    sessions = make_session_factory(lambda: CFG.limits, store, GuardBlocks)
+    assert sessions(account, adds_mode=asked)._adds_mode == mode
+    assert sessions(account)._adds_mode == "off"  # the lineup passes' sessions
+    store.close()
+
+
+@pytest.mark.parametrize(("cfg", "watch_mode"), [(LIVE_CFG, "live"), (SHADOW_CFG, "off")])
+def test_a_live_watch_pass_alone_gets_a_session_in_adds_mode_live(make, cfg, watch_mode):
+    ref: list = []
+    w = Watcher(ref, open_yahoo=True)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=cfg, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 2, 30))
+    assert w.runs and h.pregames()  # watch passes and lineup checks both ran
+    # Each watch pass opened the roto session in its mode; every lineup pass (both
+    # accounts' day passes and pre-game checks) asked for nothing, so got adds off.
+    watch = [("roto", watch_mode)] * len(w.runs)
+    lineups = [(c.account, "off") for c in h.calls]
+    assert sorted(h.adds_modes) == sorted(watch + lineups)
+
+
+def test_a_kept_add_gets_its_leagues_lineup_pass_next(make):
+    ref: list = []
+    w = Watcher(ref, added=("83009",))
+    h = make(dt(2026, 11, 25, 21, 0), cfg=LIVE_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 25, 21, 20))
+    [first_watch, *_] = w.runs
+    after = [c for c in h.calls if c.only_leagues == {"83009"} and not c.pregame]
+    assert len(after) == 1
+    (call,) = after
+    assert (call.account, call.fdates[0]) == ("roto", FD) and call.now >= first_watch[0]
+    assert [e["payload"]["leagues"] for e in h.events("after_adds")] == [["83009"]]
+    assert ("roto", "off") in h.adds_modes  # the lineup pass's own session
+
+
+def test_the_lineup_pass_after_an_add_waits_while_a_check_is_due(make):
+    h = make(dt(2026, 11, 26, 0, 50), cfg=LIVE_CFG)
+    now = dt(2026, 11, 26, 0, 50)
+    h.daemon._after_adds = {"83009"}
+    h.daemon._events = [
+        Event(now + timedelta(minutes=4), "pregame", "h2h", frozenset({"51006"}), FD, TIP_H2H)
+    ]
+    h.daemon._after_adds_pass()
+    assert h.calls == [] and h.daemon._after_adds == {"83009"}
+    h.daemon._events = []
+    h.daemon._after_adds_pass()
+    assert [(c.account, c.only_leagues) for c in h.calls] == [("roto", {"83009"})]
+    assert h.daemon._after_adds == set()
+    h.daemon._after_adds_pass()  # nothing left: nothing runs
+    assert len(h.calls) == 1
+
+
+def test_the_morning_summary_lists_the_nights_live_adds(make):
+    ref: list = []
+    w = Watcher(ref, outcome={"outcome": "saved", "sent": True, "saved": True})
+    h = make(dt(2026, 11, 25, 21, 0), cfg=LIVE_CFG, watcher=w)
+    ref.append(h)
+    h.run(dt(2026, 11, 26, 11, 0))
+    summary = (h.summaries / "2026-11-25.md").read_text()
+    assert "## Overnight adds (live)" in summary and "nothing was added" not in summary
+    assert "added A B for C D in League 83009 — starts tonight (saved)" in summary

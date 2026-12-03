@@ -73,11 +73,20 @@ def test_only_actionable_alerts_notify(store):
         "save_failed:1",
         "login:h2h",
         "guard:roto",
+        "roster:2902:6702",
+        "roster:2902",
         "crash",
         "battery",
     ):
         assert alerts.alert(key, key, "body", T0) is True
-    assert sent == ["login:h2h", "guard:roto", "crash", "battery"]
+    assert sent == [
+        "login:h2h",
+        "guard:roto",
+        "roster:2902:6702",
+        "roster:2902",
+        "crash",
+        "battery",
+    ]
     logged = {e["payload"]["key"]: e["payload"] for e in store.events(T0, ["alert"])}
     assert logged["fetch:1"]["sent"] is True and logged["fetch:1"]["notified"] is False
     assert logged["crash"]["notified"] is True
@@ -147,6 +156,17 @@ def test_write_summary_not_saved(tmp_path):
     assert "2 leagues · 0 saved · 1 not saved · 0 late swaps · 1 problems" in text
     assert "### Not saved\n\n- Gobert: BN → Util" in text
     assert "### Moves" not in text and "### Late swaps" not in text
+
+
+def test_no_test_can_start_osascript(no_osascript, store):
+    """tests/conftest.py: the default notifier, Alerts and subprocess.run all stop at the
+    stand-in, which starts nothing and fails the test that tried at teardown."""
+    notify("t", "b")
+    Alerts(store).alert("guard:roto", "Request blocked", "body", T0)
+    subprocess.run(["/usr/bin/osascript", "-e", "beep"], check=False)
+    assert [c[0] for c in no_osascript.calls] == ["osascript", "osascript", "/usr/bin/osascript"]
+    assert subprocess.run(["true"], check=False).returncode == 0  # anything else still runs
+    no_osascript.calls.clear()
 
 
 def test_write_summary_shows_the_nights_adds_under_their_own_heading(tmp_path):

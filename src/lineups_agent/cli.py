@@ -1,5 +1,6 @@
-"""Command line entry point (``lineups``): login, discover, run-once, daemon,
-status, mode, adds-mode, adds-replay, notes, droppable, install/uninstall and chat-serve."""
+"""Command line entry point (``lineups``): login, discover, run-once, adds-once,
+daemon, status, mode, adds-mode, adds-replay, notes, droppable, install/uninstall and
+chat-serve."""
 
 from __future__ import annotations
 
@@ -16,10 +17,11 @@ from pathlib import Path
 from typing import Any, get_args
 from zoneinfo import ZoneInfo
 
-from lineups_agent import adds_runner, daemon, paths, runner
+from lineups_agent import adds_once, adds_runner, daemon, paths, runner
 from lineups_agent.adviser.claude import AddAdviser, Adviser
 from lineups_agent.browser.login import login
 from lineups_agent.browser.session import (
+    AddDropUnconfirmed,
     BrowserBusy,
     BrowserSession,
     FetchFailed,
@@ -28,6 +30,7 @@ from lineups_agent.browser.session import (
 )
 from lineups_agent.config import load_config
 from lineups_agent.discover import discover
+from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.notify import Alerts
 from lineups_agent.paths import Account
@@ -63,11 +66,22 @@ def _parser() -> argparse.ArgumentParser:
     once = sub.add_parser("run-once", help="run one day pass now and print the plan")
     once.add_argument("--account", choices=get_args(Account), default=None)
     once.add_argument("--live-ok", action="store_true", help="allow writes if mode is live")
+    adds = sub.add_parser(
+        "adds-once",
+        help="one supervised roto add/drop you choose, saved on Yahoo now (needs --live-ok)",
+    )
+    adds.add_argument("league", help="roto league id")
+    adds.add_argument("add", help="Yahoo id of the free agent to add")
+    adds.add_argument("drop", help="Yahoo id of the player to drop (on the droppable list)")
+    adds.add_argument("--live-ok", action="store_true", help="confirm: this writes to Yahoo")
+    adds.add_argument("--out", type=Path, default=None, help="where to keep the pages read")
     sub.add_parser("daemon", help="run the always-on loop")
     sub.add_parser("status", help="show mode, heartbeat, logins and alerts")
     mode = sub.add_parser("mode", help="switch between shadow and live")
     mode.add_argument("mode", choices=("shadow", "live"))
-    adds_mode = sub.add_parser("adds-mode", help="switch overnight roto adds off or to shadow")
+    adds_mode = sub.add_parser(
+        "adds-mode", help="switch overnight roto adds off, to shadow or live"
+    )
     adds_mode.add_argument("mode", choices=("off", "shadow", "live"))
     replay = sub.add_parser("adds-replay", help="re-run the add decisions of a recorded night")
     replay.add_argument("date", help="the fantasy date (YYYY-MM-DD) of the night")
@@ -239,6 +253,88 @@ def _run_once(args: argparse.Namespace) -> int:
     if rows:
         _print_table(rows)
     return 1 if failed else 0
+
+
+ADDS_ONCE_REFUSED = (
+    "adds-once adds and drops a player on Yahoo. Run it only with the owner present, "
+    "and pass --live-ok to confirm."
+)
+ADDS_ONCE_SANITIZE = "(sanitize with scripts/sanitize_fixture.py before a fixture)"
+
+
+def _adds_once(args: argparse.Namespace) -> int:
+    """The supervised first save (#20): never run by the daemon. The session gets adds
+    mode live for this one command, on the owner's --live-ok."""
+    if not args.live_ok:
+        print(ADDS_ONCE_REFUSED)
+        return 1
+    cfg = load_config()
+    daemon.configure_logging()
+    tz = ZoneInfo(cfg.local_tz)
+    now = datetime.now(tz)
+    out = args.out or paths.data_dir() / "adds-once" / now.strftime("%Y%m%dT%H%M%S")
+    store = StateStore(paths.state_db())
+    alerts = Alerts(store)
+    blocks = daemon.GuardBlocks()
+    droppable = DroppableStore(paths.droppable_file()).all(fantasy_date(now, cfg.fantasy_day_tz))
+
+    def alert(key: str, title: str, body: str) -> None:
+        alerts.alert(key, title, body, datetime.now(tz))
+
+    def log(kind: str, payload: dict) -> None:
+        store.log(kind, payload, datetime.now(tz))
+
+    session = BrowserSession(
+        "roto",
+        frozenset(),  # load_leagues sets the account's own teams
+        cfg.limits,
+        blocks.recorder("roto"),
+        page_counter=store.page_counter(lambda: datetime.now(tz).date()),
+        adds_mode="live",
+    )
+    try:
+        with session:
+            done = adds_once.run_adds_once(
+                session,
+                args.league,
+                args.add,
+                args.drop,
+                cfg=cfg,
+                store=store,
+                droppable=droppable,
+                now=now,
+                alert=alert,
+                out_dir=out,
+            )
+    except AddDropUnconfirmed as exc:
+        print(f"UNCONFIRMED: {exc}. Check the roster on Yahoo now.")
+        if out.is_dir():
+            print(f"pages kept in {out} {ADDS_ONCE_SANITIZE}")
+        return 1
+    except NeedsLogin:
+        print(f"roto: {_PASS_PROBLEMS['needs_login'].format(a='roto')}")
+        return 1
+    except BrowserBusy:
+        print(f"roto: {_PASS_PROBLEMS['browser_busy']}")
+        return 1
+    except (FetchFailed, PageBudgetExceeded, ParseError, ValueError) as exc:
+        print(f"roto: {exc}")
+        return 1
+    finally:
+        with contextlib.suppress(Exception):
+            daemon.flush_blocks(blocks, "roto", log, alert)
+        store.close()
+    for problem in done.problems:
+        print(f"not sent: {problem}")
+    if done.result is not None:
+        r = done.result
+        print("saved" if r.saved else f"not saved: {r.problem}")
+        print(f"POSTs sent: {r.posts}")
+    if done.saved_pages:
+        print(f"pages kept in {out} {ADDS_ONCE_SANITIZE}")
+    if done.keep_problem is not None:
+        print(f"pages not kept: {done.keep_problem}")
+    return 0 if done.saved else 1
 
 
 def _notes(args: argparse.Namespace) -> int:
@@ -534,6 +630,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _discover(args)
     if args.command == "run-once":
         return _run_once(args)
+    if args.command == "adds-once":
+        return _adds_once(args)
     if args.command == "daemon":
         return daemon.main()
     if args.command == "status":

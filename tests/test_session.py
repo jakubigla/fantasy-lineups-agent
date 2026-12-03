@@ -19,19 +19,28 @@ import ssl
 import subprocess
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
 from urllib.parse import parse_qs, urlencode
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from lineups_agent import cli, paths
 from lineups_agent.browser import login as login_mod
 from lineups_agent.browser import session as session_mod
-from lineups_agent.browser.guard import GuardRules
+from lineups_agent.browser.guard import AddDrop, GuardRules
 from lineups_agent.browser.session import (
+    ADD_FORM,
+    SET_DROP_JS,
+    SUBMIT_JS,
+    UNSAFE_REDIRECT,
+    AddDropUnconfirmed,
     BrowserBusy,
     BrowserSession,
     FetchFailed,
@@ -39,13 +48,16 @@ from lineups_agent.browser.session import (
     MissingRoster,
     NeedsLogin,
     PageBudgetExceeded,
+    PageResult,
     PreloadingOn,
     ProfileLock,
+    add_form_problem,
     detect_auth_problem,
     disable_session_restore,
     il_player_slots,
 )
 from lineups_agent.config import Limits
+from lineups_agent.yahoo.parsers import parse_add_form
 
 BASE = "https://basketball.fantasysports.yahoo.com"
 TEAM_URL = f"{BASE}/nba/51006/9"
@@ -1592,6 +1604,1065 @@ def test_submit_lineup_fails_closed_without_roster(home, proxy, page):
     assert stub.posts == []
 
 
+# -- the add/drop save (a fake Yahoo; the POST still goes through the route hook) ----
+
+ADDS_FIX = Path(__file__).parent / "fixtures/yahoo/roto"
+ADD_HTML = (ADDS_FIX / "adds/addplayer_2902.html").read_text()
+ROSTER_HTML = (ADDS_FIX / "live/team_2902.html").read_text()
+ADD_POST_URL = f"{BASE}/nba/2902/5/addplayer"
+ROTO_OWN = frozenset({("2902", "5")})
+ADD, DROP = "6702", "5012"  # a free agent; a roster player (Damian Lillard)
+KEPT_HTML = ROSTER_HTML.replace(f'data-ys-playerid="{DROP}"', f'data-ys-playerid="{ADD}"')
+DEC_3 = date(2026, 12, 3)
+PAIR = AddDrop("2902", ADD, DROP)
+ADD_DROP_BODY = urlencode(
+    [("stage", "2"), ("crumb", "X"), ("stat1", "P"), ("stat2", "P"), ("apid", ADD), ("dpid", DROP)]
+)
+
+
+def _form_data(html_text: str, drop: str | None) -> list[list[str]]:
+    form = parse_add_form(html_text)
+    return [list(p) for p in form.hidden] + ([["dpid", drop]] if drop else [])
+
+
+class FakeYahoo:
+    """Stands in for the page and ``_load``: serves the add page and the team pages
+    from ``add_pages`` / ``team_pages`` (each read takes the next), and sends the
+    add form's POST through the session's real route hook, so the guard decides."""
+
+    def __init__(self, session, add_pages=(ADD_HTML,), team_pages=(ROSTER_HTML,), **kw):
+        self.session = session
+        self.add_pages, self.team_pages = list(add_pages), list(team_pages)
+        self.posts: list[str] = []
+        self.reads: list[str] = []
+        self.blocked: list[tuple] = []
+        self.outgoing = kw.get("outgoing")  # what the form would send; None: as read
+        self.set_error = kw.get("set_error")
+        self.load_error = kw.get("load_error")
+        self.read_error = kw.get("read_error")
+        self.add_errors = kw.get("add_errors", {})  # add-page read number -> error
+        self.granted: list[tuple] = []  # (armed, loading) add/drop as each POST went out
+        self.html = ""
+        session._page = self
+        session._load = self._load
+        session.fetch_add_page = self._add_page
+        session.fetch = self._fetch
+
+    def _page_result(self, url, body):
+        return PageResult(url, url, body, datetime.now(UTC))
+
+    def _add_page(self, league, yahoo_id):
+        self.reads.append(f"add {league} {yahoo_id}")
+        error = self.add_errors.get(sum(r.startswith("add") for r in self.reads))
+        if error is not None:
+            raise error
+        self.html = self.add_pages.pop(0) if len(self.add_pages) > 1 else self.add_pages[0]
+        return self._page_result(f"{BASE}/nba/{league}/addplayer?apid={yahoo_id}", self.html)
+
+    def _fetch(self, url):
+        self.reads.append(f"team {url}")
+        if self.read_error is not None:
+            raise self.read_error
+        body = self.team_pages.pop(0) if len(self.team_pages) > 1 else self.team_pages[0]
+        return self._page_result(url, body)
+
+    # the page
+    def evaluate(self, script, arg=None):
+        if script == SET_DROP_JS:
+            if self.set_error is not None:
+                raise self.set_error
+            self.drop = arg[2]
+            return self.outgoing if self.outgoing is not None else _form_data(self.html, arg[2])
+        assert script == SUBMIT_JS and arg == ADD_FORM
+        body = urlencode([tuple(p) for p in _form_data(self.html, self.drop)])
+        request = _FakeRequest(ADD_POST_URL, "POST", post_data=body, headers=FORM_HEADERS)
+        self.granted.append((self.session._armed_add_drop, self.session._loading_add_drop))
+        route = _FakeRoute()
+        self.session._on_route(route, request)
+        if route.calls == ["fallback"]:
+            self.posts.append(body)
+        else:
+            self.aborted = True
+        return None
+
+    @contextmanager
+    def expect_navigation(self, wait_until):
+        self.aborted = False
+        nav = SimpleNamespace(value=None)
+        yield nav
+        nav.value = "response"
+
+    def _load(self, url, navigate):
+        navigate()
+        if self.aborted:
+            raise FetchFailed("roto", "navigation blocked by guard")
+        if self.load_error is not None:
+            raise self.load_error
+        return 200, self._page_result(url, "<p>after the POST</p>")
+
+
+FORM_HEADERS = {"content-type": "application/x-www-form-urlencoded"}
+
+# The roster: alert keys of a save of ADD for DROP on DEC_3: one per save and outcome.
+SAVE_KEY = f"roster:2902:{DEC_3}:{ADD}:{DROP}"
+SAVED_KEY, NOT_SAVED_KEY = f"{SAVE_KEY}:saved", f"{SAVE_KEY}:not-saved"
+UNCONFIRMED_KEY = f"{SAVE_KEY}:unconfirmed"
+
+
+def add_session(mode="live", account="roto", blocks=None):
+    def on_block(method, url, reason, alarming):
+        if blocks is not None:
+            blocks.append((method, url, reason, alarming))
+
+    return BrowserSession(account, ROTO_OWN, FAST, on_block, adds_mode=mode)
+
+
+def submit(session, drop=DROP, alerts=None):
+    session.expect_add_drop("2902", ADD, drop)
+    sink = alerts if alerts is not None else []
+    return session.submit_add_drop("2902", "5", DEC_3, alert=lambda k, t, b: sink.append((k, t, b)))
+
+
+def test_add_drop_saved_when_the_team_page_shows_the_add_and_not_the_drop():
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, result.problem) == (True, 1, None)
+    [body] = yahoo.posts
+    assert parse_qs(body) == {
+        "stage": ["2"],
+        "crumb": ["X"],
+        "stat1": ["P"],
+        "stat2": ["P"],
+        "apid": [ADD],
+        "dpid": [DROP],
+    }
+    assert yahoo.reads == [
+        f"add 2902 {ADD}",
+        f"team {BASE}/nba/2902/5?date=2026-12-03&stat1=K",
+    ]
+    assert [label for label, _ in result.pages] == ["add_page", "response", "team"]
+    [(key, title, body)] = alerts
+    assert key == SAVED_KEY and title == "Roster changed"
+    assert "Jalen Williams" in body and "Damian Lillard" in body
+    assert session._armed_add_drop is None and session._registered is None
+
+
+def test_add_drop_rejected_twice_is_sent_twice_then_a_roster_alert():
+    session = add_session()
+    yahoo = FakeYahoo(session)  # the team page never changes
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts) == (False, 2)
+    assert len(yahoo.posts) == 2  # one retry, no third POST
+    assert [r.split()[0] for r in yahoo.reads] == ["add", "team", "add", "team"]
+    assert "did not keep" in result.problem
+    [(key, title, _)] = alerts
+    assert (key, title) == (NOT_SAVED_KEY, "Add/drop not saved")
+
+
+def test_add_drop_kept_on_the_retry_is_saved():
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, KEPT_HTML])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
+    assert [k for k, _, _ in alerts] == [SAVED_KEY]
+
+
+CLAIM_HTML = ADD_HTML.replace(">Add Free Agent<", ">Add Player via Waivers<")
+# The heading is read inside the form: a free-agent header before the form must not
+# vouch for a claim heading inside it, nor stand in for a missing one.
+_FA_BEFORE_FORM = '<div id="add-drop-player-content"><h2 class="F-page-header">Add Free Agent</h2>'
+FA_OUTSIDE_CLAIM_INSIDE = CLAIM_HTML.replace(
+    '<div id="add-drop-player-content">', _FA_BEFORE_FORM, 1
+)
+FA_OUTSIDE_ONLY = ADD_HTML.replace('class="F-page-header"', 'class="other"').replace(
+    '<div id="add-drop-player-content">', _FA_BEFORE_FORM, 1
+)
+DROP_BOX = f'<input type="checkbox" name="dpid" value="{DROP}" id="checkbox-{DROP}">'
+
+
+@pytest.mark.parametrize(
+    ("page", "why"),
+    [
+        (ADD_HTML.replace(DROP_BOX, DROP_BOX[:-1] + " disabled>"), "won't let Damian Lillard"),
+        (ADD_HTML.replace(DROP_BOX, ""), "won't let Damian Lillard"),
+        (
+            ADD_HTML.replace(f'data-ys-playerid="{DROP}"', 'data-ys-playerid="99"').replace(
+                DROP_BOX, DROP_BOX.replace(DROP, "99")
+            ),
+            "not offered",
+        ),
+        (ADD_HTML.replace('id="add-drop-players-form"', 'id="x"'), "could not read"),
+        (ADD_HTML.replace("/nba/2902/5/addplayer", "/nba/2902/6/addplayer"), "not team 2902/5"),
+        (ADD_HTML.replace('name="crumb"', 'name="bid"'), "unexpected fields"),
+        (ADD_HTML.replace('value="10278"', f'value="{ADD}"', 1), "could not read"),
+        # a waiver claim's page (synthetic edit of the sanitized add-page fixture): the
+        # agent never claims, whatever the form would post
+        (CLAIM_HTML, "not a free-agent add"),
+        (FA_OUTSIDE_CLAIM_INSIDE, "not a free-agent add"),
+        (FA_OUTSIDE_ONLY, "could not read the add page"),
+    ],
+    ids=[
+        *("disabled", "no-box", "not-offered", "unreadable", "other-team", "odd-field"),
+        *("odd-box", "waiver-claim", "fa-outside-claim-inside", "fa-outside-only"),
+    ],
+)
+def test_add_drop_refused_on_the_add_page_sends_nothing(page, why):
+    session = add_session()
+    yahoo = FakeYahoo(session, add_pages=[page])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, yahoo.posts) == (False, 0, [])
+    assert why in result.problem
+    assert yahoo.reads == [f"add 2902 {ADD}"]  # no team read: nothing to check
+    assert alerts == []
+
+
+def test_add_form_problem_checks_the_add_and_the_roster():
+    claim = parse_add_form(CLAIM_HTML)
+    assert "not a free-agent add" in add_form_problem(
+        claim, "2902", "5", AddDrop("2902", ADD, DROP)
+    )
+    form = parse_add_form(ADD_HTML)
+    pair = AddDrop("2902", ADD, DROP)
+    assert add_form_problem(form, "2902", "5", pair) is None
+    assert "not 6703" in add_form_problem(form, "2902", "5", AddDrop("2902", "6703", DROP))
+    on_roster = dataclasses.replace(
+        form,
+        drop_options=(*form.drop_options, dataclasses.replace(form.drop_options[0], yahoo_id=ADD)),
+    )
+    assert "already on the roster" in add_form_problem(on_roster, "2902", "5", pair)
+    assert add_form_problem(form, "2902", "5", AddDrop("2902", ADD, None)) is None
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_add_drop_outside_live_mode_is_refused_by_the_guard(mode):
+    blocks: list = []
+    session = add_session(mode, blocks=blocks)
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML])
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, yahoo.posts) == (False, 0, [])
+    assert "guard refused" in result.problem
+    assert yahoo.reads == [f"add 2902 {ADD}"]  # one try: nothing left, nothing to retry
+    [(method, url, reason, alarming)] = blocks
+    assert (method, url, alarming) == ("POST", ADD_POST_URL, True)  # a guard: alert
+    assert "adds mode" in reason
+    assert alerts == []
+    assert session._armed_add_drop is None
+
+
+def test_add_drop_form_that_would_send_something_else_is_not_sent():
+    session = add_session()
+    extra = [*_form_data(ADD_HTML, DROP), ["claim", "1"]]
+    yahoo = FakeYahoo(session, outgoing=extra)
+    result = submit(session)
+    assert (result.posts, yahoo.posts) == (0, [])
+    assert "does not match" in result.problem
+
+
+def test_add_drop_form_the_page_refuses_to_tick_is_not_sent():
+    session = add_session()
+    yahoo = FakeYahoo(session, set_error=PlaywrightError("no enabled drop box"))
+    result = submit(session)
+    assert (result.posts, yahoo.posts) == (0, [])
+    assert "no enabled drop box" in result.problem
+
+
+def test_add_drop_post_that_failed_after_leaving_is_checked_on_the_team_page():
+    session = add_session()
+    yahoo = FakeYahoo(
+        session, team_pages=[KEPT_HTML], load_error=FetchFailed("roto", "unsafe redirect")
+    )
+    result = submit(session)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 1, 1)
+    assert [label for label, _ in result.pages] == ["add_page", "team"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"read_error": FetchFailed("roto", 503)},  # the re-read fails
+        {"read_error": NeedsLogin("roto", "redirected to login")},
+        {"load_error": PageBudgetExceeded("roto")},  # after the POST left
+        {"load_error": NeedsLogin("roto", "redirected to login")},
+        {"add_errors": {2: NeedsLogin("roto", "redirected to login")}},  # the retry's read
+        {"add_errors": {2: PageBudgetExceeded("roto")}, "team_pages": [ROSTER_HTML]},
+    ],
+    ids=["reread-503", "reread-login", "post-budget", "post-login", "retry-login", "retry-budget"],
+)
+def test_add_drop_unconfirmed_on_any_error_once_a_post_left(kwargs):
+    session = add_session()
+    yahoo = FakeYahoo(session, **kwargs)
+    alerts: list = []
+    with pytest.raises(AddDropUnconfirmed) as info:
+        submit(session, alerts=alerts)
+    assert info.value.posts == len(yahoo.posts) == 1
+    assert info.value.pair == AddDrop("2902", ADD, DROP)
+    assert "not confirmed" in str(info.value)
+    # every page read on the way goes with it, for the owner's record
+    assert [label for label, _ in info.value.pages][:1] == ["add_page"]
+    [(key, title, body)] = alerts
+    assert (key, title) == (UNCONFIRMED_KEY, "Add/drop not confirmed")
+    assert "Check the roster" in body and "Damian Lillard" in body
+
+
+@pytest.mark.parametrize("reason", ["unsafe redirect", "navigation blocked by guard"])
+@pytest.mark.parametrize("unsafe_on", [1, 2], ids=["first-post", "retry-post"])
+def test_an_unsafe_redirect_on_the_add_drop_post_stops_and_is_named(unsafe_on, reason):
+    """From the verifier's repro (PR #36 pass 1): a POST whose response chain held a hop
+    the guard never saw ("unsafe redirect") is never sent again, its reason stays the
+    result's problem, and a guard: alert names it beside the roster: outcome."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML])
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        if len(yahoo.posts) == unsafe_on:
+            raise FetchFailed("roto", reason)
+        return status, page
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, unsafe_on, unsafe_on)
+    assert reason in result.problem
+    keys = [k for k, _, _ in alerts]
+    assert keys == ["guard:roto", NOT_SAVED_KEY]
+    guard_body = alerts[0][2]
+    assert "redirect" in guard_body and "not sent again" in guard_body
+    assert reason in alerts[1][2] and reason in guard_body
+
+
+BEACON_URL = f"{BASE}/beacon"
+WIDGET_URL = f"{BASE}/sports_ms/_rcv/remote?ctrl=Stream"
+RESET = FetchFailed("roto", "navigation error: net::ERR_CONNECTION_RESET")
+
+
+def route_post(session, url, *, navigation=True, kind="document", body=None):
+    """A POST of the page through the session's route hook."""
+    request = SimpleNamespace(
+        url=url,
+        method="POST",
+        resource_type=kind,
+        post_data=body if body is not None else ADD_DROP_BODY,
+        headers=FORM_HEADERS,
+        frame=_FakeFrame(),
+        is_navigation_request=lambda: navigation,
+    )
+    route = _FakeRoute()
+    session._on_route(route, request)
+    assert route.calls != ["fallback"]  # refused
+
+
+def pause_in(session, event):
+    """A request of the page through the session's own hop guard."""
+    cdp = _FakeCdp()
+    session._on_paused(cdp, "MAIN", event)
+    assert cdp.methods == [FAIL]  # refused
+
+
+# The add/drop POST sent again while its load runs: never resent, a guard: alert.
+RESENDS = {
+    "307-308-hop": lambda s: pause_in(s, {**add_drop_post(), "redirectedRequestId": "r1"}),
+    "second-post-route-hook": lambda s: route_post(s, ADD_POST_URL),
+    "second-post-hop-guard": lambda s: pause_in(s, add_drop_post(network_id="n9")),
+    "encoded-action": lambda s: route_post(s, ADD_POST_URL.replace("addplayer", "add%70layer")),
+    "307-308-hop-elsewhere": lambda s: pause_in(s, paused(f"{BASE}/nba/2902/5", "POST")),
+    "unreadable-url": lambda s: route_post(s, "https://[basketball/nba/2902/5/x"),
+    "unreadable-event": lambda s: pause_in(s, {"requestId": "r9", "networkId": "n9"}),
+}
+# Anything else the guard refuses meanwhile: reported as ever, no resend (V14).
+ROUTINE = {
+    "widget-xhr-route-hook": lambda s: route_post(s, WIDGET_URL, navigation=False, kind="xhr"),
+    "widget-xhr-hop-guard": lambda s: pause_in(
+        s, first_request(WIDGET_URL, "POST", body="x", kind="XHR")
+    ),
+    "beacon-unrouted": lambda s: pause_in(s, paused(BEACON_URL, "POST", hop=False, kind="Ping")),
+    "other-host": lambda s: route_post(
+        s, "https://analytics.example.com/collect", navigation=False, kind="xhr"
+    ),
+    "read-hop": lambda s: pause_in(s, paused("https://ads.example.com/px", "GET", kind="Image")),
+}
+
+
+def refusing_while_posting(session, yahoo, refuse, on_post=1):
+    """While POST number ``on_post`` loads, the page sends ``refuse``'s request."""
+    submit_form = yahoo.evaluate
+
+    def evaluate(script, arg=None):
+        out = submit_form(script, arg)
+        if script == SUBMIT_JS and len(yahoo.posts) == on_post:
+            assert session._loading_add_drop is not None
+            refuse(session)
+        return out
+
+    yahoo.evaluate = evaluate
+
+
+@pytest.mark.parametrize("refuse", list(RESENDS.values()), ids=list(RESENDS))
+def test_the_add_drop_post_refused_again_while_it_loads_stops_any_resend(refuse):
+    """Guard review (PR #36): the add/drop POST sent again and refused while it loads (a
+    307 / 308 hop of it, another POST to the form's action) stops the save whatever error
+    the load then ends with, with a guard: alert, and it is never resent."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML], load_error=RESET)
+    refusing_while_posting(session, yahoo, refuse)
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, 1, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
+    assert "ERR_CONNECTION_RESET" in alerts[0][2] and "not sent again" in alerts[0][2]
+
+
+@pytest.mark.parametrize("refuse", list(ROUTINE.values()), ids=list(ROUTINE))
+def test_a_routine_request_refused_while_the_add_drop_loads_is_no_resend(refuse):
+    """Verifier V14 (PR #36 pass 4): Yahoo's widget POSTs, beacons and other hosts'
+    requests refused while the add/drop POST loads are reported as ever, never taken for
+    the POST sent again: no guard: alert, and the one retry still goes."""
+    session = add_session()
+    blocks: list = []
+    session._on_block = lambda *b: blocks.append(b)
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, KEPT_HTML])
+    refusing_while_posting(session, yahoo, refuse)
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        if len(yahoo.posts) == 1:
+            raise RESET
+        return status, page
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
+    assert [k for k, _, _ in alerts] == [SAVED_KEY]
+    assert len(blocks) == 1  # reported through the guard's own path
+
+
+def test_only_a_resend_during_the_add_drop_load_marks_the_save():
+    # The mark belongs to the add/drop POST's load: the same request refused at any other
+    # time (no add/drop loading) marks nothing.
+    session = add_session()
+    for refuse in RESENDS.values():
+        refuse(session)
+    assert session._refused_post_in_load is False
+
+
+def test_a_post_refused_in_one_save_never_stops_the_next_saves_retry():
+    """Verifier V11 (PR #36 pass 3): a POST refused during one save's load marks that save
+    only. The next save on the same session (a live pass saving in a second league) keeps
+    its one retry after an ordinary load error, with no guard: alert."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML])
+    refusing_while_posting(session, yahoo, RESENDS["307-308-hop"])
+    first: list = []
+    assert submit(session, alerts=first).saved
+    assert [k for k, _, _ in first] == [SAVED_KEY]
+
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, KEPT_HTML], load_error=RESET)
+    second: list = []
+    result = submit(session, alerts=second)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
+    assert [k for k, _, _ in second] == [SAVED_KEY]
+
+
+def test_a_post_refused_in_one_attempt_never_marks_the_retry():
+    # Within one save: the first POST's load saw a refused beacon and loaded; Yahoo did
+    # not keep it; the retry's ordinary load error is no redirect.
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
+    refusing_while_posting(session, yahoo, RESENDS["second-post-route-hook"])
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        if len(yahoo.posts) == 2:
+            raise RESET
+        return status, page
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.posts, len(yahoo.posts)) == (2, 2)
+    assert [k for k, _, _ in alerts] == [NOT_SAVED_KEY]
+    assert result.problem.endswith("after 2 tries")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"team_pages": [KEPT_HTML]},  # saved
+        {"team_pages": [ROSTER_HTML]},  # not kept twice
+        {"read_error": FetchFailed("roto", 503)},  # unconfirmed
+        {"load_error": FetchFailed("roto", "unsafe redirect")},  # the redirect stop
+        {"add_errors": {1: FetchFailed("roto", 503)}},  # failed before any POST
+    ],
+    ids=["saved", "not-kept", "unconfirmed", "redirected", "not-sent"],
+)
+def test_every_grant_of_a_save_ends_with_it(kwargs):
+    """The registration, the POST's arming and its load-long grant live for one save:
+    however it ends, the session holds none of them, and a POST of the same pair is then
+    refused by the route hook and the page's hop guard alike."""
+    session = add_session()
+    FakeYahoo(session, **kwargs)
+    with suppress(AddDropUnconfirmed, FetchFailed):
+        submit(session)
+    assert session._registered is None
+    assert (session._armed_add_drop, session._loading_add_drop) == (None, None)
+    route = _FakeRoute()
+    body = ADD_DROP_BODY
+    session._on_route(
+        route, _FakeRequest(ADD_POST_URL, "POST", post_data=body, headers=FORM_HEADERS)
+    )
+    assert route.calls != ["fallback"]
+    methods, _, _ = pause(add_drop_post(network_id="later"), session=session)
+    assert methods == [FAIL]
+
+
+def test_the_roster_key_names_the_save_and_its_outcome():
+    base = session_mod.roster_key(PAIR, DEC_3, "saved")
+    assert base == f"roster:2902:{DEC_3}:{ADD}:{DROP}:saved"
+    others = [
+        session_mod.roster_key(AddDrop("2903", ADD, DROP), DEC_3, "saved"),  # league
+        session_mod.roster_key(PAIR, date(2026, 12, 4), "saved"),  # day
+        session_mod.roster_key(AddDrop("2902", "6703", DROP), DEC_3, "saved"),  # add
+        session_mod.roster_key(AddDrop("2902", ADD, "5013"), DEC_3, "saved"),  # drop
+        session_mod.roster_key(AddDrop("2902", ADD, None), DEC_3, "saved"),  # no drop
+        session_mod.roster_key(PAIR, DEC_3, "not-saved"),  # outcome
+    ]
+    assert len({base, *others}) == 7
+    assert others[4].endswith(":none:saved")
+
+
+def test_each_save_alerts_on_its_own_key_so_no_outcome_is_held_back(tmp_path):
+    """Verifier V10 (PR #36 pass 3): the alert throttle (one per key in six hours) must
+    never hold back another save's outcome. Through the real Alerts: two outcomes of
+    one league in one night both notify; only the very same alert repeated is held."""
+    from lineups_agent.notify import Alerts
+    from lineups_agent.state import StateStore
+
+    store = StateStore(tmp_path / "state.sqlite3")
+    shown: list[str] = []
+    alerts = Alerts(store, notifier=lambda title, body: shown.append(title))
+    at = datetime(2026, 12, 3, 2, 0, tzinfo=UTC)
+
+    def save(**kwargs):
+        session = add_session()
+        FakeYahoo(session, **kwargs)
+        session.expect_add_drop("2902", ADD, DROP)
+        with suppress(AddDropUnconfirmed):
+            session.submit_add_drop(
+                "2902", "5", DEC_3, alert=lambda k, t, b: alerts.alert(k, t, b, at)
+            )
+
+    save(team_pages=[ROSTER_HTML])  # not kept twice
+    save(read_error=FetchFailed("roto", "timeout"))  # unconfirmed, an hour later
+    save(team_pages=[KEPT_HTML])  # kept
+    assert shown == ["Add/drop not saved", "Add/drop not confirmed", "Roster changed"]
+    alerts.alert(NOT_SAVED_KEY, "Add/drop not saved", "again", at)  # the same alert again
+    assert len(shown) == 3
+    store.close()
+
+
+def test_a_blocked_read_while_the_add_drop_loaded_still_allows_the_one_retry():
+    # An ad or a read the guard refused is no re-POST: the rejected save goes once more.
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        session._report_block("GET", "https://ads.example.com/x", "foreign host")
+        raise FetchFailed("roto", "navigation error: net::ERR_FAILED")
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.posts, len(yahoo.posts)) == (2, 2)
+    assert [k for k, _, _ in alerts] == [NOT_SAVED_KEY]
+
+
+def test_a_post_the_hop_guard_let_on_counts_as_gone_even_unseen_by_the_route():
+    """Guard review (PR #36): a POST only the hop guard saw is a POST that left: the save
+    is unconfirmed (it counts), never "not sent"; one POST seen by both counts once."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
+    real_load = yahoo._load
+    on_route = session._on_route
+
+    def load(url, navigate):
+        if url != ADD_POST_URL:
+            return real_load(url, navigate)
+        session._posts_let_on += 1  # the hop guard let it on; the route hook never saw it
+        session._on_route = lambda route, request: None
+        try:
+            navigate()
+        finally:
+            session._on_route = on_route
+        raise FetchFailed("roto", "navigation error: net::ERR_FAILED")
+
+    session._load = load
+    result = submit(session)
+    assert (result.saved, result.posts, session._posts_out) == (False, 2, 0)
+    assert "Yahoo did not keep" in result.problem  # sent (twice), never "not sent"
+    session._posts_out = 2  # the same POSTs, also seen by the route hook: still two
+    assert session._posts_left() == 2
+
+
+def test_the_hop_guard_counts_the_add_drop_post_it_lets_on_and_nothing_else():
+    session = armed_roto()
+    pause(add_drop_post(), session=session)
+    assert session._posts_let_on == 1
+    pause(add_drop_post(network_id="n3"), session=armed_roto(armed=None))
+    browser_wide = armed_roto(armed=None, loading=PAIR)
+    browser_pause(add_drop_post(), session=browser_wide)
+    assert browser_wide._posts_let_on == 0  # the page's session counts it
+    assert session._posts_let_on == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "url"),
+    [
+        ("POST", "https://basketball.fantasysports.yahoo.com/nba/2902/5/addplayer"),
+        ("GET", "https://basketball.fantasysports.yahoo.com/nba/2902/5/dropplayer?dpid=1"),
+    ],
+    ids=["re-posted", "denied-target"],
+)
+def test_a_redirect_hop_the_guard_would_refuse_is_the_unsafe_redirect(method, url):
+    """The reason submit_add_drop stops on: a hop after the routed request that is not
+    a read, or a read the guard denies."""
+    first = SimpleNamespace(url=TEAM_URL, method="POST", redirected_from=None)
+    response = SimpleNamespace(
+        request=SimpleNamespace(url=url, method=method, redirected_from=first)
+    )
+    with pytest.raises(FetchFailed) as info:
+        add_session()._check_redirects(response)
+    assert info.value.status_or_reason == UNSAFE_REDIRECT
+
+
+def test_an_unsafe_redirect_on_a_kept_add_drop_is_saved_and_still_named():
+    session = add_session()
+    FakeYahoo(session, team_pages=[KEPT_HTML], load_error=FetchFailed("roto", "unsafe redirect"))
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts) == (True, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", SAVED_KEY]
+
+
+def test_a_failing_alert_sink_never_hides_the_outcome():
+    def broken(key, title, body):
+        raise RuntimeError("store locked")
+
+    session = add_session()
+    FakeYahoo(session, team_pages=[KEPT_HTML])
+    session.expect_add_drop("2902", ADD, DROP)
+    assert session.submit_add_drop("2902", "5", DEC_3, alert=broken).saved
+    session = add_session()
+    FakeYahoo(session, read_error=FetchFailed("roto", 503))
+    session.expect_add_drop("2902", ADD, DROP)
+    with pytest.raises(AddDropUnconfirmed):
+        session.submit_add_drop("2902", "5", DEC_3, alert=broken)
+
+
+def test_add_drop_error_before_any_post_is_raised_as_it_is():
+    session = add_session()
+    yahoo = FakeYahoo(session, add_errors={1: NeedsLogin("roto", "redirected to login")})
+    alerts: list = []
+    with pytest.raises(NeedsLogin):
+        submit(session, alerts=alerts)
+    assert (yahoo.posts, alerts) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        ROSTER_HTML.replace(
+            "</tbody>",
+            f'<tr><td><a class="name" data-ys-playerid="{ADD}">J</a></td></tr></tbody>',
+            1,
+        ),  # added, but the drop is still there
+        ROSTER_HTML.replace(f'data-ys-playerid="{DROP}"', 'data-ys-playerid="1"'),  # dropped only
+    ],
+    ids=["drop-still-there", "add-missing"],
+)
+def test_add_drop_holds_only_with_the_add_in_and_the_drop_out(after):
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[after])
+    result = submit(session)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, 2, 2)
+
+
+def test_add_without_a_drop_posts_no_dpid():
+    session = add_session()
+    added = ROSTER_HTML.replace(
+        "</tbody>", f'<tr><td><a class="name" data-ys-playerid="{ADD}">J</a></td></tr></tbody>', 1
+    )
+    yahoo = FakeYahoo(session, team_pages=[added])
+    result = submit(session, drop=None)
+    assert result.saved
+    [body] = yahoo.posts
+    assert "dpid" not in parse_qs(body) and parse_qs(body)["apid"] == [ADD]
+
+
+def test_submit_add_drop_needs_a_registration_for_that_league_and_an_own_team():
+    session = add_session()
+    FakeYahoo(session, team_pages=[KEPT_HTML])
+    with pytest.raises(ValueError, match="no add/drop registered"):
+        session.submit_add_drop("2902", "5", DEC_3, alert=lambda *a: None)
+    session.expect_add_drop("2903", ADD, DROP)
+    with pytest.raises(ValueError, match="no add/drop registered"):
+        session.submit_add_drop("2902", "5", DEC_3, alert=lambda *a: None)
+    session.expect_add_drop("2902", ADD, DROP)
+    with pytest.raises(ValueError, match="not an own team"):
+        session.submit_add_drop("2902", "6", DEC_3, alert=lambda *a: None)
+    # Each registration is used up by one submit, whatever happened.
+    with pytest.raises(ValueError, match="no add/drop registered"):
+        session.submit_add_drop("2902", "5", DEC_3, alert=lambda *a: None)
+
+
+@pytest.mark.parametrize(
+    ("league", "add", "drop", "match"),
+    [
+        ("2902", "06702", DROP, "Yahoo ids"),
+        ("2902", ADD, "", "Yahoo ids"),
+        ("29a", ADD, DROP, "Yahoo ids"),
+        ("2902", ADD, ADD, "both"),
+    ],
+)
+def test_expect_add_drop_refuses_bad_ids(league, add, drop, match):
+    with pytest.raises(ValueError, match=match):
+        add_session().expect_add_drop(league, add, drop)
+
+
+def test_expect_add_drop_refuses_the_h2h_account():
+    with pytest.raises(ValueError, match="h2h account never adds"):
+        add_session(account="h2h").expect_add_drop("2902", ADD, DROP)
+
+
+# -- the add/drop save in a real Chrome --------------------------------------------
+
+ADD_URL = f"{BASE}/nba/2902/addplayer?apid={ADD}"
+VERIFY_URL = f"{BASE}/nba/2902/5?date=2026-12-03&stat1=K"
+
+
+def open_add_session(stub, proxy, blocks=None, mode="live"):
+    session = open_session(stub, proxy, blocks, account="roto", adds_mode=mode)
+    session.set_own_teams(ROTO_OWN)
+    return session
+
+
+def tls_posts() -> list[str]:
+    """The POSTs that reached the real TLS origin."""
+    return [line for line in LocalProxy.seen if line.startswith("TLS POST")]
+
+
+ONE_POST = [f"TLS POST {ADD_POST_URL}"]
+
+
+@pytest.mark.browser
+def test_browser_add_drop_posts_the_registered_pair_once_and_checks_the_roster(home, proxy):
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): html("<p>done</p>"),
+            VERIFY_URL: html(KEPT_HTML),
+        },
+        real=True,
+    )
+    blocks: list = []
+    alerts: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts) == (True, 1)
+    assert tls_posts() == ONE_POST  # past the hop guard, the route hook and browser-wide
+    [(url, body, headers)] = stub.posts
+    assert url == ADD_POST_URL
+    assert headers["content-type"].startswith("application/x-www-form-urlencoded")
+    assert parse_qs(body) == {
+        "stage": ["2"],
+        "crumb": ["X"],
+        "stat1": ["P"],
+        "stat2": ["P"],
+        "apid": [ADD],
+        "dpid": [DROP],
+    }
+    assert [s for s in stub.seen if "/nba/2902" in s] == [
+        f"GET {ADD_URL}",
+        f"POST {ADD_POST_URL}",
+        f"GET {VERIFY_URL}",
+    ]
+    assert not any(b[0] == "POST" for b in blocks)
+    assert [k for k, _, _ in alerts] == [SAVED_KEY]
+    assert (session._armed_add_drop, session._loading_add_drop) == (None, None)
+
+
+@pytest.mark.browser
+def test_browser_add_drop_rejected_twice_sends_two_posts(home, proxy):
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): html("<p>error</p>"),
+            VERIFY_URL: html(ROSTER_HTML),
+        },
+        real=True,
+    )
+    alerts: list = []
+    with open_add_session(stub, proxy) as session:
+        result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(stub.posts)) == (False, 2, 2)
+    assert tls_posts() == ONE_POST * 2  # one per registration's attempt
+    assert [k for k, _, _ in alerts] == [NOT_SAVED_KEY]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("mode", ["shadow", "off"])
+def test_browser_add_drop_outside_live_never_leaves(home, proxy, mode):
+    stub = Stub({ADD_URL: html(ADD_HTML), ("POST", ADD_POST_URL): html("<p>done</p>")}, real=True)
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks, mode=mode) as session:
+        result = submit(session)
+    assert (result.saved, result.posts, stub.posts, tls_posts()) == (False, 0, [], [])
+    assert "guard refused" in result.problem
+    assert [b[:2] for b in blocks if b[0] == "POST"] == [("POST", ADD_POST_URL)]
+
+
+@pytest.mark.browser
+def test_browser_add_drop_not_droppable_sends_nothing(home, proxy):
+    page = ADD_HTML.replace(DROP_BOX, DROP_BOX[:-1] + " disabled>")
+    stub = Stub({ADD_URL: html(page), ("POST", ADD_POST_URL): html("<p>done</p>")}, real=True)
+    with open_add_session(stub, proxy) as session:
+        result = submit(session)
+    assert (result.saved, result.posts, stub.posts, tls_posts()) == (False, 0, [], [])
+    assert "won't let" in result.problem
+
+
+@pytest.mark.browser
+def test_browser_an_unregistered_add_drop_post_never_leaves(home, proxy):
+    # Live, the add page just read, but nothing registered: the page's own form,
+    # submitted, is denied before it leaves.
+    stub = Stub({ADD_URL: html(ADD_HTML), ("POST", ADD_POST_URL): html("<p>done</p>")}, real=True)
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        session.fetch_add_page("2902", ADD)
+        session._run_script(f"document.querySelector('{ADD_FORM}').submit()")
+        pump_until(session, lambda: any(b[0] == "POST" for b in blocks))
+    assert (stub.posts, tls_posts()) == ([], [])
+    assert [b[:2] for b in blocks if b[0] == "POST"] == [("POST", ADD_POST_URL)]
+
+
+FRAME_URL = f"{BASE}/nba/2902/frame"
+FRAME_HTML = (
+    "<!doctype html><html><body>"
+    "<form method='post' action='/nba/2902/5/addplayer'>"
+    + "".join(
+        f"<input type='hidden' name='{k}' value='{v}'>"
+        for k, v in parse_qs(ADD_DROP_BODY, keep_blank_values=True).items()
+        for v in v
+    )
+    + "</form></body></html>"
+)
+# A page script's own sends of the registered pair, while the guard is armed for the
+# form's POST: each goes out first, then (after the guard has judged it) the form.
+SENDS_FIRST = {
+    "iframe": (
+        f"const frame = document.querySelector(\"iframe[src='{FRAME_URL}']\");"
+        " for (let i = 0; i < 100 && !frame.contentDocument?.forms[0]; i++)"
+        " await new Promise((r) => setTimeout(r, 50));"
+        " frame.contentDocument.forms[0].submit();"
+    ),
+    "keepalive": (
+        f"fetch('{ADD_POST_URL}', {{method: 'POST', keepalive: true, body: '{ADD_DROP_BODY}',"
+        " headers: {'Content-Type': 'application/x-www-form-urlencoded'}}).catch(() => {});"
+    ),
+    "beacon": (
+        f"navigator.sendBeacon('{ADD_POST_URL}', new Blob(['{ADD_DROP_BODY}'],"
+        " {type: 'application/x-www-form-urlencoded'}));"
+    ),
+}
+
+
+DENIED_SEND = {
+    "iframe": "add/drop POST is not the top-frame document navigation",
+    "keepalive": "POST is not a navigation",
+    "beacon": "POST is not a navigation",
+}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("send", list(SENDS_FIRST))
+def test_browser_only_the_forms_own_post_of_the_registered_pair_leaves(
+    home, proxy, monkeypatch, send
+):
+    page = ADD_HTML.replace("</body>", f"<iframe src='{FRAME_URL}'></iframe></body>")
+    stub = Stub(
+        {
+            ADD_URL: html(page),
+            FRAME_URL: html(FRAME_HTML),
+            ("POST", ADD_POST_URL): html("<p>done</p>"),
+            VERIFY_URL: html(KEPT_HTML),
+        },
+        real=True,
+    )
+    monkeypatch.setattr(
+        session_mod,
+        "SUBMIT_JS",
+        "async (selector) => {"
+        + SENDS_FIRST[send]
+        + " await new Promise((r) => setTimeout(r, 500));"
+        " document.querySelector(selector).submit(); }",
+    )
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        result = submit(session)
+    assert (result.saved, result.posts) == (True, 1)
+    assert tls_posts() == ONE_POST and len(stub.posts) == 1
+    # The script's own send was tried, and denied before it left.
+    assert [b for b in blocks if b[0] == "POST"] == [("POST", ADD_POST_URL, DENIED_SEND[send])]
+
+
+@pytest.mark.browser
+def test_browser_a_post_of_another_pair_while_armed_never_leaves(home, proxy, monkeypatch):
+    # The form changed under the session after its check: the guard still holds the
+    # registered pair only.
+    stub = Stub({ADD_URL: html(ADD_HTML), ("POST", ADD_POST_URL): html("<p>done</p>")}, real=True)
+    monkeypatch.setattr(
+        session_mod,
+        "SUBMIT_JS",
+        "(selector) => { const f = document.querySelector(selector);"
+        " f.elements.namedItem('apid').value = '6703'; f.submit(); }",
+    )
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        result = submit(session)
+    assert (result.saved, result.posts, stub.posts, tls_posts()) == (False, 0, [], [])
+    assert "guard refused" in result.problem
+    assert [b[:2] for b in blocks if b[0] == "POST"] == [("POST", ADD_POST_URL)]
+
+
+@pytest.mark.browser
+def test_browser_a_second_post_of_the_registered_pair_never_leaves(home, proxy):
+    # Yahoo's answer to the POST sends the same pair again, from the top frame.
+    again = FRAME_HTML.replace("</form>", "</form><script>document.forms[0].submit()</script>")
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): html(again),
+            VERIFY_URL: html(KEPT_HTML),
+        },
+        real=True,
+    )
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        # The answer's own navigation may stop the load: still one POST out.
+        with suppress(AddDropUnconfirmed):
+            submit(session)
+        pump_until(session, lambda: any(b[0] == "POST" for b in blocks))
+    assert tls_posts() == ONE_POST and len(stub.posts) == 1
+    assert [b[:2] for b in blocks if b[0] == "POST"] == [("POST", ADD_POST_URL)]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("status", [307, 308])
+def test_a_redirect_that_would_send_the_add_drop_post_again_is_denied_before_it_leaves(
+    home, proxy, status
+):
+    # C3 (PR #36): a real server answers the add/drop POST with a method-keeping
+    # redirect. The hop guard stops the re-POST; the save is never sent again.
+    target = f"{BASE}/nba/2902/5/elsewhere"
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): (status, {"Location": target}, ""),
+            ("POST", target): html("sent again"),
+            VERIFY_URL: html(ROSTER_HTML),
+        },
+        real=True,
+    )
+    blocks: list = []
+    alarms: list = []
+    alerts: list = []
+    with open_session(stub, proxy, blocks, account="roto", alarms=alarms, adds_mode="live") as (
+        session
+    ):
+        session.set_own_teams(ROTO_OWN)
+        result = submit(session, alerts=alerts)
+    assert tls_posts() == ONE_POST
+    assert [url for url, _, _ in stub.posts] == [ADD_POST_URL]
+    assert ("POST", target, "redirect would send the POST again") in blocks
+    assert alarms[blocks.index(("POST", target, "redirect would send the POST again"))]
+    assert (result.saved, result.posts) == (False, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
+    assert "not sent again" in alerts[0][2]
+
+
+@pytest.mark.browser
+def test_a_302_after_the_add_drop_post_to_a_page_the_guard_denies_never_leaves(home, proxy):
+    target = f"{BASE}/nba/2902/5/dropplayer"
+    stub = Stub(
+        {
+            ADD_URL: html(ADD_HTML),
+            ("POST", ADD_POST_URL): redirect(target),
+            target: html("dropped"),
+            VERIFY_URL: html(ROSTER_HTML),
+        },
+        real=True,
+    )
+    blocks: list = []
+    alarms: list = []
+    alerts: list = []
+    with open_session(stub, proxy, blocks, account="roto", alarms=alarms, adds_mode="live") as (
+        session
+    ):
+        session.set_own_teams(ROTO_OWN)
+        result = submit(session, alerts=alerts)
+    assert f"GET {target}" not in stub.seen and tls_posts() == ONE_POST
+    assert ("GET", target, "redirect: action pattern '/dropplayer'") in blocks
+    assert alarms[blocks.index(("GET", target, "redirect: action pattern '/dropplayer'"))]
+    assert (result.saved, result.posts) == (False, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
+
+
+HINT = "Sec-CH-UA-Full-Version-List"
+
+
+class HintStub(Stub):
+    """Records whether each add page GET carried the client hint."""
+
+    def answer(self, method, url, body, headers):
+        if method == "GET" and "addplayer" in url:
+            self.seen.append(f"hint={headers.get(HINT.lower()) is not None}")
+        return super().answer(method, url, body, headers)
+
+
+@pytest.mark.browser
+def test_chromes_one_critical_ch_restart_of_the_armed_add_page_loads(home, proxy):
+    # The probe for PR #36's Critical-CH note: Chrome sends the add page's GET again
+    # under the same networkId, with the hint, and no redirectedRequestId. That one
+    # restart is let on; the add page loads and the save goes through.
+    hints = {"Accept-CH": HINT, "Critical-CH": HINT}
+    stub = HintStub(
+        {
+            ADD_URL: (200, hints, ADD_HTML),
+            ("POST", ADD_POST_URL): html("<p>done</p>"),
+            VERIFY_URL: html(KEPT_HTML),
+        },
+        real=True,
+    )
+    blocks: list = []
+    with open_add_session(stub, proxy, blocks) as session:
+        result = submit(session)
+    assert [s for s in stub.seen if "hint=" in s][:2] == ["hint=False", "hint=True"]
+    assert [b for b in blocks if "addplayer" in b[1]] == []
+    assert (result.saved, result.posts) == (True, 1)
+    assert tls_posts() == ONE_POST
+
+
 def test_each_request_the_guard_lets_out_is_reported_as_sent_and_no_other():
     sent, blocked = [], []
     session = BrowserSession(
@@ -2497,3 +3568,293 @@ def test_a_request_that_outlives_its_target_is_judged_browser_wide(method, url, 
     event = paused(url, method, hop=False, kind="Ping", frame="F")
     # An allowed read is the page session's to log when it sees it too: never here.
     assert browser_pause(event) == ([answer], [], blocks)
+
+
+# -- the add/drop POST in the hop guard and the browser-wide session -------------------
+
+
+def add_drop_post(body: str = ADD_DROP_BODY, **kw) -> dict:
+    """The add form's POST as Chrome pauses it: the page's own navigation."""
+    return first_request(ADD_POST_URL, "POST", body=body, headers=FORM, **kw)
+
+
+def armed_roto(mode: str = "live", *, armed=PAIR, loading=None) -> BrowserSession:
+    session = BrowserSession("roto", ROTO_OWN, FAST, adds_mode=mode)
+    session._armed_add_drop, session._loading_add_drop = armed, loading
+    return session
+
+
+def test_the_hop_guard_lets_the_registered_add_drop_post_on_and_leaves_disarming_to_the_route():
+    # Judged here first, with the route hook's grant; the route hook alone disarms it.
+    session = armed_roto()
+    assert pause(add_drop_post(), session=session) == ([CONTINUE], [], [])
+    assert session._armed_add_drop == PAIR
+    # Once the route hook let one out, a second POST of the same pair is failed here.
+    session._armed_add_drop = None
+    methods, sent, blocked = pause(add_drop_post(network_id="n2"), session=session)
+    assert methods == [FAIL] and sent == []
+    assert [(m, u, alarmed) for m, u, _, alarmed in blocked] == [("POST", ADD_POST_URL, True)]
+
+
+OTHER_BODY = ADD_DROP_BODY.replace(f"apid={ADD}", "apid=6703")
+
+
+@pytest.mark.parametrize(
+    ("session", "event"),
+    [
+        (armed_roto("shadow"), add_drop_post()),
+        (armed_roto("off"), add_drop_post()),
+        (armed_roto(armed=None), add_drop_post()),
+        (armed_roto(), add_drop_post(OTHER_BODY)),
+        (armed_roto(), add_drop_post(frame="IFRAME")),
+        (armed_roto(), add_drop_post(kind="Fetch")),
+        (armed_roto(), add_drop_post(kind="Ping")),
+        (armed_roto(), {**add_drop_post(), "redirectedRequestId": "r1"}),
+        (armed_roto(), paused(ADD_POST_URL, "POST", hop=False)),
+    ],
+    ids=[
+        "shadow",
+        "off",
+        "unregistered",
+        "other-pair",
+        "iframe",
+        "keepalive-fetch",
+        "beacon",
+        "redirect-hop",
+        "unrouted",
+    ],
+)
+def test_the_hop_guard_denies_every_add_drop_post_but_the_registered_live_top_frame_one(
+    session, event
+):
+    armed = session._armed_add_drop
+    methods, sent, blocked = pause(event, session=session)
+    assert methods == [FAIL] and sent == []
+    assert [(m, u, alarmed) for m, u, _, alarmed in blocked] == [("POST", ADD_POST_URL, True)]
+    assert session._armed_add_drop == armed  # never consumed here
+
+
+def test_the_browser_wide_session_grants_the_add_drop_only_while_its_post_loads_and_never_disarms():
+    # Armed for the route hook alone: not the browser-wide grant.
+    session = armed_roto()
+    assert browser_pause(add_drop_post(), session)[0] == [FAIL]
+    # While the POST's load runs, granted as the top frame's own POST of the pair, whether
+    # or not the route hook already let it out (it pauses here before or after the route);
+    # never cleared here.
+    session = armed_roto(armed=None, loading=PAIR)
+    assert browser_pause(add_drop_post(), session)[0] == [CONTINUE]
+    assert browser_pause(add_drop_post(), session)[0] == [CONTINUE]
+    assert (session._loading_add_drop, session._armed_add_drop) == (PAIR, None)
+    # ...but the page's own session, which every request of the page pauses in too, fails
+    # that second one: the browser-wide grant never lets one out on its own.
+    assert pause(add_drop_post(network_id="n9"), session=session)[0] == [FAIL]
+
+
+@pytest.mark.parametrize(
+    ("session", "event"),
+    [
+        (armed_roto("shadow", armed=None, loading=PAIR), add_drop_post()),
+        (armed_roto("off", armed=None, loading=PAIR), add_drop_post()),
+        (armed_roto(armed=None, loading=PAIR), add_drop_post(OTHER_BODY)),
+        (armed_roto(armed=None, loading=PAIR), add_drop_post(frame="IFRAME")),
+        (armed_roto(armed=None, loading=PAIR), add_drop_post(kind="Fetch")),
+        (armed_roto(armed=None, loading=PAIR), add_drop_post(kind="Ping", frame="F")),
+        (armed_roto(armed=None, loading=PAIR), {**add_drop_post(), "redirectedRequestId": "r1"}),
+        (armed_roto(armed=None, loading=PAIR), paused(ADD_POST_URL, "POST", hop=False)),
+    ],
+    ids=[
+        "shadow",
+        "off",
+        "other-pair",
+        "iframe",
+        "keepalive-fetch",
+        "beacon",
+        "redirect-hop",
+        "unrouted",
+    ],
+)
+def test_the_browser_wide_session_denies_every_other_add_drop_post(session, event):
+    methods, sent, blocked = browser_pause(event, session)
+    assert methods == [FAIL] and sent == []
+    assert [(m, u, alarmed) for m, u, _, alarmed in blocked] == [("POST", ADD_POST_URL, True)]
+    assert session._loading_add_drop == PAIR
+
+
+def test_the_h2h_session_never_lets_an_add_drop_post_out_however_armed():
+    session = BrowserSession("h2h", ROTO_OWN, FAST, adds_mode="live")
+    session._armed_add_drop = session._loading_add_drop = PAIR
+    assert pause(add_drop_post(), session=session)[0] == [FAIL]
+    assert browser_pause(add_drop_post(), session)[0] == [FAIL]
+
+
+@pytest.mark.parametrize("load_error", [None, FetchFailed("roto", 503)], ids=["ok", "failed"])
+def test_the_add_drop_is_granted_browser_wide_only_while_its_post_loads(load_error):
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML], load_error=load_error)
+    submit(session)
+    assert yahoo.granted == [(PAIR, PAIR)]
+    assert (session._armed_add_drop, session._loading_add_drop) == (None, None)
+
+
+# -- Chrome's restart of the armed add page (Critical-CH) -----------------------------
+
+
+def armed_add_page(url: str = ADD_PAGE_URL) -> BrowserSession:
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = session._loading_add_page = url
+    return session
+
+
+def restart(url: str = ADD_PAGE_URL, network_id="n1", **kw) -> dict:
+    """Chrome sending a paused request again under its networkId, no redirectedRequestId."""
+    return paused(url, hop=False, network_id=network_id, **kw)
+
+
+def test_chromes_one_restart_of_the_armed_add_pages_load_goes_on_and_is_logged():
+    session = armed_add_page()
+    assert pause(first_request(ADD_PAGE_URL), session=session) == ([CONTINUE], [], [])
+    assert session._add_page_network == "n1"
+    session._armed_add_page = None  # the route hook let the first out
+    assert pause(restart(), session=session) == ([CONTINUE], [("GET", ADD_PAGE_URL)], [])
+    assert (session._add_page_network, session._add_page_restarted) == (None, True)
+    # A second restart is a hop like any other: denied.
+    methods, _, blocked = pause(restart(), session=session)
+    assert methods == [FAIL]
+    assert [b[:3] for b in blocked] == [
+        ("GET", ADD_PAGE_URL, "redirect: action pattern '/addplayer'")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("event", "loading"),
+    [
+        ({**restart(), "redirectedRequestId": "r1"}, ADD_PAGE_URL),  # a 3xx to itself
+        (restart(network_id="n2"), ADD_PAGE_URL),  # another request's restart
+        (restart(f"{ADD_PAGE_URL}0"), ADD_PAGE_URL),  # another add page
+        (restart(frame="IFRAME"), ADD_PAGE_URL),  # not the page itself
+        (restart(kind="Fetch"), ADD_PAGE_URL),  # not its document
+        ({**restart(), "request": {"method": "POST", "url": ADD_PAGE_URL}}, ADD_PAGE_URL),
+        (restart(), None),  # the load is over
+    ],
+    ids=["redirect-hop", "other-network-id", "other-url", "iframe", "fetch", "post", "load-over"],
+)
+def test_nothing_but_that_restart_of_the_armed_add_page_goes_on(event, loading):
+    session = armed_add_page()
+    pause(first_request(ADD_PAGE_URL), session=session)
+    session._armed_add_page, session._loading_add_page = None, loading
+    assert pause(event, session=session)[0] == [FAIL]
+    assert not session._add_page_restarted
+
+
+def test_an_add_page_restart_needs_the_first_request_let_on_by_the_page_session():
+    # Denied first (an iframe's load of it), so no restart of it is ever let on.
+    session = armed_add_page()
+    assert pause(first_request(ADD_PAGE_URL, frame="IFRAME"), session=session)[0] == [FAIL]
+    assert session._add_page_network is None
+    assert pause(restart(frame="IFRAME"), session=session)[0] == [FAIL]
+    # Nor does the browser-wide session's grant record one: it has no hop memory.
+    session = armed_add_page()
+    session._armed_add_page = None
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [CONTINUE]
+    assert session._add_page_network is None
+
+
+def test_a_first_request_other_than_the_armed_add_page_records_no_restart():
+    session = armed_add_page()
+    assert pause(first_request(TEAM_URL), session=session)[0] == [CONTINUE]
+    assert session._add_page_network is None
+
+
+def test_fetch_add_page_forgets_the_restart_once_its_load_is_over():
+    session = BrowserSession("roto", OWN, FAST)
+
+    def load(url, navigate):
+        navigate()
+        session._add_page_network, session._add_page_restarted = "n1", True
+        return 200, PageResult(url, url, "<p/>", datetime.now(UTC))
+
+    session._page = SimpleNamespace(goto=lambda url, wait_until: None)
+    session._load = load
+    session.fetch_add_page("51006", "6632")
+    assert (session._add_page_network, session._add_page_restarted) == (None, False)
+
+
+def get_chain(*urls: str) -> SimpleNamespace:
+    request = None
+    for url in urls:
+        request = SimpleNamespace(url=url, method="GET", redirected_from=request)
+    return SimpleNamespace(request=request)
+
+
+def test_the_chain_check_lets_the_one_restart_of_the_add_page_pass():
+    session = armed_add_page()
+    session._add_page_restarted = True
+    session._check_redirects(get_chain(ADD_PAGE_URL, ADD_PAGE_URL))  # passes
+
+
+@pytest.mark.parametrize(
+    ("restarted", "loading", "chain"),
+    [
+        (False, ADD_PAGE_URL, (ADD_PAGE_URL, ADD_PAGE_URL)),  # never restarted
+        (True, ADD_PAGE_URL, (ADD_PAGE_URL, ADD_PAGE_URL, ADD_PAGE_URL)),  # twice
+        (True, None, (ADD_PAGE_URL, ADD_PAGE_URL)),  # not loading it
+        (True, ADD_PAGE_URL, (TEAM_URL, ADD_PAGE_URL)),  # a hop from elsewhere
+    ],
+    ids=["not-restarted", "twice", "not-loading", "from-elsewhere"],
+)
+def test_the_chain_check_refuses_any_other_add_page_hop(restarted, loading, chain):
+    session = armed_add_page()
+    session._add_page_restarted, session._loading_add_page = restarted, loading
+    with pytest.raises(FetchFailed) as info:
+        session._check_redirects(get_chain(*chain))
+    assert info.value.status_or_reason == UNSAFE_REDIRECT
+
+
+def test_the_chain_check_refuses_a_post_sent_again_to_the_add_page():
+    session = armed_add_page()
+    session._add_page_restarted = True
+    first = SimpleNamespace(url=ADD_PAGE_URL, method="POST", redirected_from=None)
+    hop = SimpleNamespace(url=ADD_PAGE_URL, method="POST", redirected_from=first)
+    with pytest.raises(FetchFailed):
+        session._check_redirects(SimpleNamespace(request=hop))
+
+
+# -- after a load the guard stopped ---------------------------------------------------
+
+
+class _SettlingPage:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.waited: list = []
+        self.error = error
+
+    def wait_for_url(self, predicate, timeout):
+        self.waited.append((predicate, timeout))
+        if self.error is not None:
+            raise self.error
+
+
+def test_a_load_the_guard_stopped_waits_for_chromes_error_page_before_the_next():
+    session = BrowserSession("roto", OWN, FAST)
+    session._page = page = _SettlingPage()
+    with pytest.raises(FetchFailed) as info, session._navigation():
+        raise PlaywrightError("net::ERR_BLOCKED_BY_CLIENT at https://x")
+    assert info.value.status_or_reason == session_mod.BLOCKED_BY_GUARD
+    [(predicate, timeout)] = page.waited
+    assert predicate("chrome-error://chromewebdata/") and not predicate(TEAM_URL)
+    assert timeout == session_mod.SETTLE_TIMEOUT_MS
+
+
+def test_an_error_page_that_never_comes_only_costs_the_wait():
+    session = BrowserSession("roto", OWN, FAST)
+    session._page = _SettlingPage(PlaywrightError("Timeout 5000ms exceeded"))
+    with pytest.raises(FetchFailed) as info, session._navigation():
+        raise PlaywrightError("net::ERR_BLOCKED_BY_CLIENT at https://x")
+    assert info.value.status_or_reason == session_mod.BLOCKED_BY_GUARD
+
+
+def test_other_navigation_errors_do_not_wait():
+    session = BrowserSession("roto", OWN, FAST)
+    session._page = page = _SettlingPage()
+    with pytest.raises(FetchFailed), session._navigation():
+        raise PlaywrightError("net::ERR_CONNECTION_RESET")
+    assert page.waited == []

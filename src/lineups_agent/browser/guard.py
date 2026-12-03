@@ -1,12 +1,13 @@
 """Request guard.
 
 ``decide`` is a pure function that says whether one browser request may leave
-the machine. The only state-changing request ever allowed is the lineup save
-POST for the user's own teams. The one read allowed past the action patterns is
-the add/drop confirmation page (``[add_page_get]``): only the exact URL the
-session armed for one load, as that top-frame load. Every
-rule denies when in doubt: a request is allowed only when a rule affirmatively
-allows it.
+the machine. Two state-changing requests are ever allowed: the lineup save POST
+for the user's own teams (``[lineup_post]``), and the roto add/drop POST
+(``[add_drop_post]``, ADR 0002) while adds mode is ``live``, for exactly the one
+add and drop the session registered, once. The one read allowed past the action
+patterns is the add/drop confirmation page (``[add_page_get]``): only the exact
+URL the session armed for one load, as that top-frame load. Every rule denies
+when in doubt: a request is allowed only when a rule affirmatively allows it.
 """
 
 import re
@@ -31,6 +32,10 @@ NO_IL_PLAYERS: Mapping[str, str] = MappingProxyType({})
 # Yahoo's lineup form carries one hidden "0_<slot>=<slot>" per empty active slot.
 EMPTY_SLOT_PLACEHOLDERS = frozenset(f"0_{s}" for s in SLOT_VALUES - {"BN"})
 LINEUP_POST_PATH = re.compile(r"/nba/([0-9]+)/([0-9]+)/editroster", re.ASCII)
+ADD_DROP_POST_PATH = re.compile(r"/nba/([0-9]+)/([0-9]+)/addplayer", re.ASCII)
+# A Yahoo player id as the add/drop form carries it: digits, no leading zero.
+PLAYER_ID = re.compile(r"[1-9][0-9]*", re.ASCII)
+LIVE = "live"
 ADD_PAGE_PATH = re.compile(r"/nba/([0-9]+)/addplayer", re.ASCII)
 ADD_PAGE_QUERY = re.compile(r"apid=[1-9][0-9]*", re.ASCII)
 DATE_FORMAT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
@@ -69,6 +74,9 @@ class GuardRules:
     post_fields: Mapping[str, re.Pattern[str]]
     add_page_host: str
     add_page_accounts: frozenset[str]
+    add_drop_host: str
+    add_drop_accounts: frozenset[str]
+    add_drop_fields: Mapping[str, re.Pattern[str]]
 
     @classmethod
     def load(cls, path: Path | None = None) -> "GuardRules":
@@ -90,7 +98,7 @@ class GuardRules:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "GuardRules":
         hosts, yahoo, post = data["hosts"], data["yahoo"], data["lineup_post"]
-        add_page = data["add_page_get"]
+        add_page, add_drop = data["add_page_get"], data["add_drop_post"]
         patterns = tuple(p.lower() for p in yahoo["action_patterns"])
         if not patterns:
             raise ValueError("yahoo action_patterns must not be empty")
@@ -101,6 +109,11 @@ class GuardRules:
             post_fields={name: re.compile(rx, re.ASCII) for name, rx in post["fields"].items()},
             add_page_host=add_page["host"].lower(),
             add_page_accounts=frozenset(add_page["accounts"]),
+            add_drop_host=add_drop["host"].lower(),
+            add_drop_accounts=frozenset(add_drop["accounts"]),
+            add_drop_fields={
+                name: re.compile(rx, re.ASCII) for name, rx in add_drop["fields"].items()
+            },
         )
 
 
@@ -131,6 +144,16 @@ def _allow(reason: str) -> Verdict:
     return Verdict(True, reason)
 
 
+@dataclass(frozen=True)
+class AddDrop:
+    """The one add/drop the session registered for its next POST (ADR 0002):
+    the league, the player to add, and the player to drop (None: no drop)."""
+
+    league: str
+    add_id: str
+    drop_id: str | None
+
+
 def decide(
     req: RequestInfo,
     rules: GuardRules,
@@ -140,12 +163,17 @@ def decide(
     account: str | None = None,
     top_frame: bool = False,
     armed_add_page: str | None = None,
+    adds_mode: str | None = None,
+    armed_add_drop: AddDrop | None = None,
 ) -> Verdict:
     """``account`` is the session's Yahoo account (``h2h`` / ``roto``), ``top_frame``
     whether the request is the page's own top-level navigation, and
     ``armed_add_page`` the one add/drop page URL the session is loading right now.
-    Without all three the add/drop page is never allowed."""
-    grant = _AddPageGrant(account, top_frame, armed_add_page)
+    Without all three the add/drop page is never allowed. ``adds_mode`` is the
+    session's adds mode and ``armed_add_drop`` the add/drop it registered: the
+    add/drop POST is allowed only with ``adds_mode == "live"``, that registration,
+    the account and the top frame."""
+    grant = _Grant(account, top_frame, armed_add_page, adds_mode, armed_add_drop)
     try:
         return _decide(req, rules, own_teams, il_players, grant)
     except Exception as exc:  # noqa: BLE001 - fail closed: a guard bug must never allow
@@ -203,7 +231,7 @@ def _decide(
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
     il_players: Mapping[str, str],
-    grant: "_AddPageGrant",
+    grant: "_Grant",
 ) -> Verdict:
     method = req.method.strip().upper()
     try:
@@ -251,14 +279,19 @@ def _decide(
         return _allow(f"{method} read")
     if method != "POST":
         return _deny(f"method {method or '<empty>'} not allowed")
-    return _decide_post(req, parts, decoded_path, host, rules, own_teams, il_players)
+    return _decide_post(req, parts, decoded_path, host, rules, own_teams, il_players, grant)
 
 
 @dataclass(frozen=True)
-class _AddPageGrant:
+class _Grant:
+    """What the session hands the guard beyond the request: its account, the frame,
+    the add page it armed, its adds mode and the add/drop it registered."""
+
     account: str | None
     top_frame: bool
     armed_url: str | None
+    adds_mode: str | None = None
+    add_drop: AddDrop | None = None
 
 
 def _is_add_page(
@@ -268,7 +301,7 @@ def _is_add_page(
     host: str,
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
-    grant: _AddPageGrant,
+    grant: _Grant,
 ) -> bool:
     """The URL the session armed, and it is exactly ``GET
     /nba/{league}/addplayer?apid={id}``: the top-frame document navigation, raw
@@ -296,6 +329,7 @@ def _decide_post(
     rules: GuardRules,
     own_teams: frozenset[tuple[str, str]],
     il_players: Mapping[str, str],
+    grant: _Grant,
 ) -> Verdict:
     if host != rules.post_host:
         return _deny("POST to a static-asset host")
@@ -306,15 +340,83 @@ def _decide_post(
     # Own-team paths are plain ASCII; any encoding in a POST path is suspicious.
     if parts.path != decoded_path:
         return _deny("POST path is percent-encoded")
+    add_drop = ADD_DROP_POST_PATH.fullmatch(decoded_path)
+    if add_drop is not None:
+        team = (add_drop.group(1), add_drop.group(2))
+        return _check_add_drop(req, host, rules, own_teams, team, grant)
     match = LINEUP_POST_PATH.fullmatch(decoded_path)
     if match is None:
         return _deny("POST path is not a lineup save")
     if (match.group(1), match.group(2)) not in own_teams:
         return _deny("POST for a team that is not ours")
-    content_type = next((v for k, v in req.headers.items() if k.lower() == "content-type"), "")
-    if content_type.split(";")[0].strip().lower() != FORM_CONTENT_TYPE:
+    if not _is_form(req):
         return _deny("lineup POST is not application/x-www-form-urlencoded")
     return _check_lineup_body(req.post_data, rules, il_players)
+
+
+def _is_form(req: RequestInfo) -> bool:
+    content_type = next((v for k, v in req.headers.items() if k.lower() == "content-type"), "")
+    return content_type.split(";")[0].strip().lower() == FORM_CONTENT_TYPE
+
+
+def _check_add_drop(
+    req: RequestInfo,
+    host: str,
+    rules: GuardRules,
+    own_teams: frozenset[tuple[str, str]],
+    team: tuple[str, str],
+    grant: _Grant,
+) -> Verdict:
+    """``[add_drop_post]``: adds mode ``live``, an allowed account, the top-frame
+    document navigation, an own team in the registered league, and a body of
+    exactly the registered add and drop plus the form's fixed fields."""
+    if grant.adds_mode != LIVE:
+        return _deny(f"add/drop POST while adds mode is {grant.adds_mode or 'unset'}, not live")
+    if grant.account not in rules.add_drop_accounts:
+        return _deny(f"add/drop POST from account {grant.account or 'unset'}")
+    if host != rules.add_drop_host:
+        return _deny("add/drop POST to another host")
+    if not (grant.top_frame and req.resource_type == "document"):
+        return _deny("add/drop POST is not the top-frame document navigation")
+    expected = grant.add_drop
+    if expected is None:
+        return _deny("add/drop POST without a registered add/drop")
+    if expected.drop_id == expected.add_id:
+        return _deny("add/drop POST registered to add and drop the same player")
+    if team not in own_teams:
+        return _deny("add/drop POST for a team that is not ours")
+    if team[0] != expected.league:
+        return _deny(f"add/drop POST for league {team[0]}, registered {expected.league}")
+    if not _is_form(req):
+        return _deny("add/drop POST is not application/x-www-form-urlencoded")
+    return _check_add_drop_body(req.post_data, rules, expected)
+
+
+def _check_add_drop_body(post_data: str | None, rules: GuardRules, expected: AddDrop) -> Verdict:
+    if not post_data:
+        return _deny("add/drop POST has no body")
+    try:
+        pairs = parse_qsl(post_data, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return _deny("add/drop POST body is not a url-encoded form")
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        return _deny("add/drop POST has duplicate field names (one add, at most one drop)")
+    fields = dict(pairs)
+    ids = {"apid": expected.add_id}
+    if expected.drop_id is not None:
+        ids["dpid"] = expected.drop_id
+    wanted = set(rules.add_drop_fields) | set(ids)
+    if set(fields) != wanted:
+        odd = sorted(set(fields) ^ wanted)
+        return _deny(f"add/drop POST fields differ from the form's: {odd}")
+    for name, value in ids.items():
+        if not PLAYER_ID.fullmatch(value) or fields[name] != value:
+            return _deny(f"add/drop POST {name} is not the registered player")
+    for name, pattern in rules.add_drop_fields.items():
+        if not pattern.fullmatch(fields[name]):
+            return _deny(f"add/drop POST field '{name}' has a malformed value")
+    return _allow("registered add/drop for own roto team")
 
 
 def _check_lineup_body(

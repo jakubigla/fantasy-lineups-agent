@@ -528,6 +528,23 @@ def lineup_of(page: TeamPage) -> Lineup:
     return {row.yahoo_id: row.slot for row in page.rows}
 
 
+def roster_ids(html: str) -> frozenset[str]:
+    """The Yahoo ids of every player on a team page's roster table (IL rows too), to
+    check an add/drop on the page read after it. A page without the table or without
+    a player in it raises: it can't confirm anything."""
+    page = "team page"
+    table = _need(LexborHTMLParser(html).css_first("table#statTable0"), page, "table#statTable0")
+    ids: set[str] = set()
+    for link in table.css("tbody tr a.name"):
+        yahoo_id = link.attributes.get("data-ys-playerid") or ""
+        if not yahoo_id.isdigit():
+            raise ParseError(page, f"player link without an id ({yahoo_id!r})")
+        ids.add(yahoo_id)
+    if not ids:
+        raise ParseError(page, "no players on the roster table")
+    return frozenset(ids)
+
+
 # --- available players ------------------------------------------------------
 
 _TEAM_POSITIONS = re.compile(r"([A-Za-z]+) - ([A-Za-z,]+)")
@@ -660,8 +677,9 @@ def _percent_rostered(
 def parse_add_form(html: str) -> AddForm:
     """The form of the add/drop confirmation page (``urls.add_player``).
 
-    Reads the action, the hidden fields, the player to add and the drop checkboxes
-    (one ``dpid`` per roster player). The page's only submit control is inside
+    Reads the action, the hidden fields, the page heading (the add type: "Add Free
+    Agent" for an instant add), the player to add and the drop checkboxes (one
+    ``dpid`` per roster player). The page's only submit control is inside
     ``<noscript>`` (docs/discovery.md), so it is not read. Anything missing raises.
     """
     page = "add/drop page"
@@ -690,6 +708,7 @@ def parse_add_form(html: str) -> AddForm:
     if len(drop_names) != 1 or None in drop_names:
         raise ParseError(page, f"drop checkboxes named {sorted(map(str, drop_names))!r}")
     drop_field = str(drop_names.pop())
+    heading = _norm(_need(form.css_first("h2.F-page-header"), page, "page heading").text())
     return AddForm(
         action=action,
         method=method,
@@ -698,6 +717,7 @@ def parse_add_form(html: str) -> AddForm:
         add_name=add_name,
         drop_field=drop_field,
         drop_options=tuple(_drop_option(tr, page) for tr in drop_rows),
+        heading=heading,
     )
 
 

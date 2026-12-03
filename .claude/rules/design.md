@@ -10,4 +10,5 @@ paths:
 - **Claude is optional.** Every Claude call has a rules fallback, a timeout and a daily cap. A
   failing or slow Claude must never leave a lineup unset.
 - **Quiet by default.** Only alerts the user must act on (`login:`, `guard:`, `crash`,
-  `battery`) raise a macOS notification. Everything else goes to `status` and the summary.
+  `battery`) and each roster change (`roster:`, a roto add/drop) raise a macOS notification.
+  Everything else goes to `status` and the summary.

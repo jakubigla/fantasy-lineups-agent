@@ -39,12 +39,29 @@ action_patterns = [
 # that top-frame document navigation, in a league where the session's account has
 # its own team, for the accounts listed. Its link carries no crumb, and the one
 # load observed (a free agent, a full roster: docs/discovery.md) left the roster
-# as it was; the add itself is a POST from the page's form, which stays denied.
+# as it was; the add itself is a POST from the page's form: [add_drop_post].
 host = "basketball.fantasysports.yahoo.com"
 accounts = ["roto"]
 
+[add_drop_post]
+# The one roster POST besides the lineup save (ADR 0002): Yahoo's add/drop form,
+# POST https://{host}/nba/{league}/{team}/addplayer, as the top-frame navigation of
+# an own team of an account listed, only while adds mode is "live", and only for
+# the one (league, add, drop) the session registered for this request
+# (BrowserSession.expect_add_drop; it allows one POST, then it is cleared).
+# The body is exactly the fields below plus apid = the registered add and, when a
+# drop is registered, one dpid = that drop. Every other field (a second apid or
+# dpid, a claim, a FAB bid, a trade) is refused. Exact names, strict fullmatch.
+host = "basketball.fantasysports.yahoo.com"
+accounts = ["roto"]
+[add_drop_post.fields]
+stage = '2'
+crumb = '[A-Za-z0-9._/~-]+'
+stat1 = '[A-Za-z0-9_]{1,16}'
+stat2 = '[A-Za-z0-9_]{1,16}'
+
 [lineup_post]
-# The only POST ever allowed: /nba/{league}/{team}/editroster for own teams.
+# The lineup save POST: /nba/{league}/{team}/editroster for own teams.
 # Exact (case-sensitive) field names; all-digit names (player ids) are also
 # allowed and their value must be one of SLOT_VALUES.
 host = "basketball.fantasysports.yahoo.com"

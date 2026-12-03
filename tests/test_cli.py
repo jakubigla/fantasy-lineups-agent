@@ -333,14 +333,15 @@ def test_status_prints_the_adds_mode(capsys):
     assert out[:2] == ["mode:    shadow", "adds:    off"]
 
 
-def test_adds_mode_switches_off_and_shadow_and_refuses_live(capsys):
+def test_adds_mode_switches_off_shadow_and_live(capsys):
     assert cli.main(["adds-mode", "shadow"]) == 0
     assert load_config().adds.mode == "shadow"
-    assert cli.main(["adds-mode", "live"]) == 1
+    assert cli.main(["adds-mode", "live"]) == 0
+    assert load_config().adds.mode == "live"
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith("adds mode is now shadow.")
-    assert out[1] == "error: adds mode live is refused: live arrives with #20"
-    assert load_config().adds.mode == "shadow"
+    assert out[0].startswith("adds mode is now shadow.") and "adds_per_league_day" not in out[0]
+    assert out[1].startswith("adds mode is now live.")
+    assert "adds_per_league_day per league a day: keep it at 1" in out[1]
     assert cli.main(["adds-mode", "off"]) == 0 and load_config().adds.mode == "off"
 
 

@@ -16,6 +16,7 @@ from lineups_agent.yahoo.parsers import (
     parse_league_list,
     parse_settings,
     parse_team_page,
+    roster_ids,
 )
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -608,6 +609,25 @@ def test_add_form_reads_action_fields_and_drop_options():
     )
 
 
+def test_add_form_keeps_the_page_heading_the_add_type():
+    assert parse_add_form(add_form_html()).heading == "Add Free Agent"
+    claim = add_form_html().replace(">Add Free Agent<", ">Add Player via Waivers<")
+    assert parse_add_form(claim).heading == "Add Player via Waivers"
+    with pytest.raises(ParseError, match="page heading"):
+        parse_add_form(add_form_html().replace('class="F-page-header"', 'class="other"'))
+    # read inside the form only: a page-level header before it says nothing
+    before = '<div id="add-drop-player-content">'
+    outside = f'{before}<h2 class="F-page-header">Add Free Agent</h2>'
+    assert parse_add_form(claim.replace(before, outside, 1)).heading == "Add Player via Waivers"
+    moved = (
+        add_form_html()
+        .replace('class="F-page-header"', 'class="other"')
+        .replace(before, outside, 1)
+    )
+    with pytest.raises(ParseError, match="page heading"):
+        parse_add_form(moved)
+
+
 def test_add_form_drop_checkboxes_without_a_name_raise():
     html = add_form_html().replace('name="dpid" ', "")
     with pytest.raises(ParseError, match="drop checkboxes"):
@@ -653,6 +673,30 @@ def test_add_form_changed_layout_raises(old, new):
     assert old in html
     with pytest.raises(ParseError):
         parse_add_form(html.replace(old, new, 1))
+
+
+def test_roster_ids_reads_every_player_on_the_team_page():
+    html = (LIVE / "roto/live/team_2902.html").read_text()
+    ids = roster_ids(html)
+    assert len(ids) == 13
+    assert ids == {d.yahoo_id for d in parse_add_form(add_form_html()).drop_options}
+    h2h = (FIX / "team_51006.html").read_text()
+    assert roster_ids(h2h) == {r.yahoo_id for r in page51006().rows}
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><body>no table</body></html>",
+        '<table id="statTable0"><tbody><tr><td>empty</td></tr></tbody></table>',
+        '<table id="statTable0"><tbody><tr><td><a class="name">X</a></td></tr></tbody></table>',
+        '<table id="statTable0"><tbody><tr><td>'
+        '<a class="name" data-ys-playerid="12a">X</a></td></tr></tbody></table>',
+    ],
+)
+def test_roster_ids_without_a_readable_roster_raise(html):
+    with pytest.raises(ParseError):
+        roster_ids(html)
 
 
 def test_free_agent_and_add_page_urls():

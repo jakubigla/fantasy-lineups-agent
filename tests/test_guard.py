@@ -1,8 +1,11 @@
+import dataclasses
 from importlib import resources
 
 import pytest
 
-from lineups_agent.browser.guard import GuardRules, RequestInfo, decide, is_alarming
+from lineups_agent.browser.guard import AddDrop, GuardRules, RequestInfo, decide, is_alarming
+from lineups_agent.browser.session import BrowserSession
+from lineups_agent.config import Limits
 from lineups_agent.yahoo import urls
 
 R = GuardRules.load()
@@ -500,3 +503,244 @@ def test_the_url_builders_make_pages_the_guard_lets_out():
     assert add_page(get(url), armed=url).allowed
     for account in ("roto", "h2h"):
         assert decide(get(urls.free_agents("51006")), R, OWN, account=account).allowed
+
+
+# --- the add/drop POST: live adds mode, the registered pair, own roto team only ---
+
+ADD_DROP_PATH = "/nba/51006/9/addplayer"
+PAIR = AddDrop("51006", "6632", "5765")
+ADD_DROP_BODY = "stage=2&crumb=X.y_z&stat1=P&stat2=P&apid=6632&dpid=5765"
+
+
+def add_drop(
+    req,
+    pair=PAIR,
+    mode="live",
+    account="roto",
+    top_frame=True,
+    own=OWN,
+):
+    """The guard's verdict as submit_add_drop's POST sees it."""
+    return decide(
+        req,
+        R,
+        own,
+        account=account,
+        top_frame=top_frame,
+        adds_mode=mode,
+        armed_add_drop=pair,
+    )
+
+
+def test_registered_add_drop_allowed_in_live_mode():
+    v = add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY))
+    assert v.allowed, v.reason
+
+
+def test_registered_add_without_a_drop_allowed_without_a_dpid():
+    alone = AddDrop("51006", "6632", None)
+    v = add_drop(post(ADD_DROP_PATH, "stage=2&crumb=X&stat1=P&stat2=P&apid=6632"), pair=alone)
+    assert v.allowed, v.reason
+    # A drop the registration doesn't name is refused.
+    assert not add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY), pair=alone).allowed
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", None, "", "LIVE", "Live", " live"])
+def test_add_drop_denied_in_any_mode_but_live(mode):
+    v = add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY), mode=mode)
+    assert not v.allowed
+    assert "adds mode" in v.reason
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6633&dpid=5765",  # a different add id
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5766",  # a different drop id
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&apid=6633&dpid=5765",  # two adds
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&apid=6632&dpid=5765",  # the add twice
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765&dpid=5766",  # two drops
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765&dpid=5765",  # the drop twice
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632",  # the registered drop left out
+        "stage=2&crumb=X&stat1=P&stat2=P&dpid=5765",  # no add
+        # a claim, a FAB bid, a waiver or a trade field: every other field is refused
+        ADD_DROP_BODY + "&claim=1",
+        ADD_DROP_BODY + "&faab=5",
+        ADD_DROP_BODY + "&fab_bid=5",
+        ADD_DROP_BODY + "&bid=5",
+        ADD_DROP_BODY + "&waiver=1",
+        ADD_DROP_BODY + "&tpid=1234",
+        ADD_DROP_BODY + "&submit_drop_player=Add",
+        ADD_DROP_BODY + "&6632=BN",
+        # the form's fixed fields: each one present, well-formed, once
+        "crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=3&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=1&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=a+b&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=X&stat1=P%26faab%3D5&stat2=P&apid=6632&dpid=5765",  # stat1 smuggle
+        "stage=2&crumb=X&stat1=&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=X&stat1=P&stat2=P%26claim%3D1&apid=6632&dpid=5765",  # stat2 smuggle
+        "stage=2&crumb=X&stat1=P&stat2=&apid=6632&dpid=5765",
+        "stage=2&stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=06632&dpid=5765",
+        "Stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=5765",
+        "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid",
+        "",
+        None,
+    ],
+)
+def test_add_drop_body_other_than_the_registered_pair_denied(body):
+    assert not add_drop(post(ADD_DROP_PATH, body)).allowed
+
+
+@pytest.mark.parametrize("account", ["h2h", None, "", "ROTO"])
+def test_add_drop_denied_for_any_other_account(account):
+    assert not add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY), account=account).allowed
+
+
+@pytest.mark.parametrize(
+    ("path", "pair", "own"),
+    [
+        ("/nba/51006/3/addplayer", PAIR, OWN),  # another team in the league
+        (ADD_DROP_PATH, PAIR, frozenset({("51006", "3")})),  # not an own team
+        (ADD_DROP_PATH, PAIR, frozenset()),
+        ("/nba/51007/9/addplayer", PAIR, OWN | {("51007", "9")}),  # not the registered league
+        (ADD_DROP_PATH, AddDrop("51007", "6632", "5765"), OWN),
+    ],
+)
+def test_add_drop_denied_for_another_team_or_league(path, pair, own):
+    assert not add_drop(post(path, ADD_DROP_BODY), pair=pair, own=own).allowed
+
+
+def test_add_drop_denied_without_a_registration_or_for_one_player_both_ways():
+    assert not add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY), pair=None).allowed
+    assert not decide(post(ADD_DROP_PATH, ADD_DROP_BODY), R, OWN, account="roto").allowed
+    same = AddDrop("51006", "6632", "6632")
+    body = "stage=2&crumb=X&stat1=P&stat2=P&apid=6632&dpid=6632"
+    assert not add_drop(post(ADD_DROP_PATH, body), pair=same).allowed
+    zero = AddDrop("51006", "06632", "5765")
+    body = "stage=2&crumb=X&stat1=P&stat2=P&apid=06632&dpid=5765"
+    assert not add_drop(post(ADD_DROP_PATH, body), pair=zero).allowed
+
+
+def test_add_drop_denied_outside_the_top_frame_document_navigation():
+    assert not add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY), top_frame=False).allowed
+    assert not add_drop(post(ADD_DROP_PATH, ADD_DROP_BODY, nav=False)).allowed
+    xhr = RequestInfo("POST", BASE + ADD_DROP_PATH, "xhr", True, ADD_DROP_BODY, FORM)
+    assert not add_drop(xhr).allowed
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        BASE + ADD_DROP_PATH + "?apid=6632",
+        BASE + "/nba/51006/9/%61ddplayer",
+        BASE + "/nba/51006/9/addplayer/",
+        BASE + "/nba/51006/9/AddPlayer",
+        BASE + "/nba/51006/addplayer",  # the page's GET path, as a POST
+        BASE + "/nba/51006/9/addplayerwatch",
+        BASE + "/nba/51006/9/claimplayer",
+        BASE + "/nba/51006/9/dropplayer",
+        BASE + "/nba/51006/9/proposetrade",
+        BASE + "/nba/051006/9/addplayer",
+        "https://s.yimg.com" + ADD_DROP_PATH,
+        "http://basketball.fantasysports.yahoo.com" + ADD_DROP_PATH,
+    ],
+)
+def test_add_drop_other_urls_denied_even_when_registered(url):
+    req = RequestInfo("POST", url, "document", True, ADD_DROP_BODY, FORM)
+    assert not add_drop(req).allowed
+
+
+@pytest.mark.parametrize("headers", [{}, {"Content-Type": "multipart/form-data"}])
+def test_add_drop_denied_unless_url_encoded(headers):
+    req = RequestInfo("POST", BASE + ADD_DROP_PATH, "document", True, ADD_DROP_BODY, headers)
+    assert not add_drop(req).allowed
+
+
+def test_add_drop_rule_never_widens_the_lineup_post():
+    # The registration and live mode allow nothing on the lineup path but a lineup.
+    assert not add_drop(post("/nba/51006/9/editroster", ADD_DROP_BODY)).allowed
+
+
+def test_denied_add_drop_posts_are_alarming():
+    for req, mode in (
+        (post(ADD_DROP_PATH, ADD_DROP_BODY), "shadow"),
+        (post(ADD_DROP_PATH, ADD_DROP_BODY + "&claim=1"), "live"),
+    ):
+        assert not add_drop(req, mode=mode).allowed
+        assert is_alarming(req, R, top_frame=True)
+
+
+def test_add_drop_denied_on_a_host_its_rule_does_not_name():
+    rules = dataclasses.replace(R, add_drop_host="other.example")
+    req = post(ADD_DROP_PATH, ADD_DROP_BODY)
+    v = decide(
+        req, rules, OWN, account="roto", top_frame=True, adds_mode="live", armed_add_drop=PAIR
+    )
+    assert not v.allowed and "host" in v.reason
+
+
+def test_rules_without_the_add_drop_section_do_not_load(tmp_path):
+    text = resources.files("lineups_agent.browser").joinpath("guard_rules.toml").read_text()
+    start = text.index("[add_drop_post]")
+    end = text.index("[lineup_post]")
+    path = tmp_path / "rules.toml"
+    path.write_text(text[:start] + text[end:], encoding="utf-8")
+    with pytest.raises(KeyError):
+        GuardRules.load(path)
+
+
+class _Frame:
+    parent_frame = None
+
+
+class _Request:
+    """What the route hook reads from a Playwright request."""
+
+    def __init__(self, url, method="POST", body=ADD_DROP_BODY):
+        self.url, self.method, self.post_data = url, method, body
+        self.resource_type, self.headers, self.frame = "document", FORM, _Frame()
+
+    def is_navigation_request(self):
+        return True
+
+
+class _Route:
+    def __init__(self):
+        self.calls = []
+
+    def fallback(self):
+        self.calls.append("fallback")
+
+    def abort(self, reason):
+        self.calls.append("abort")
+
+
+def _route(session, request):
+    route = _Route()
+    session._on_route(route, request)
+    return route.calls
+
+
+def test_a_registration_lets_one_post_out_and_is_not_reused():
+    """The session's route hook hands the guard its adds mode and registration, and
+    clears the registration once the guard lets one POST out."""
+    blocked = []
+    session = BrowserSession("roto", OWN, Limits(), lambda *b: blocked.append(b), adds_mode="live")
+    session._armed_add_drop = PAIR
+    assert _route(session, _Request(BASE + ADD_DROP_PATH)) == ["fallback"]
+    assert session._armed_add_drop is None
+    assert _route(session, _Request(BASE + ADD_DROP_PATH)) == ["abort"]  # reused: denied
+    assert blocked and blocked[0][3] is True  # alarming: a guard: alert
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_the_session_in_any_mode_but_live_never_lets_the_post_out(mode):
+    blocked = []
+    session = BrowserSession("roto", OWN, Limits(), lambda *b: blocked.append(b), adds_mode=mode)
+    session._armed_add_drop = PAIR
+    assert _route(session, _Request(BASE + ADD_DROP_PATH)) == ["abort"]
+    assert session._armed_add_drop == PAIR  # a denied POST doesn't use it up
+    assert blocked[0][3] is True
