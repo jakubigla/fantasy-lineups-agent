@@ -193,7 +193,9 @@ UNGUARDED_APIS = (
 )
 # Removed too, as (holder, name): every way a frame starts a worklet. Chrome won't let
 # the hop guard hold a worklet's target, which then runs anyway and would be reported
-# as an alarming block. ``addModule`` is the one way any worklet loads code.
+# as an alarming block. ``addModule`` is how every worklet this Chrome offers loads
+# code; Shared Storage's and Protected Audience's worklets, which load theirs another
+# way, are absent from it (the tests pin that).
 UNGUARDED_PROPERTIES = (
     ("Worklet.prototype", "addModule"),
     ("BaseAudioContext.prototype", "audioWorklet"),

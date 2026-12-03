@@ -1362,7 +1362,8 @@ def run_in_realm(where: str, script: str, pages: dict) -> Stub:
 
 WORKLETS_RAN = f"{BASE}/nba/51006/9/worklets-ran"
 WORKLET_URL = f"{BASE}/nba/51006/9/worklet.js"
-# Reads every worklet entry point (gone where absent too: nothing may add one later),
+# Reads every worklet entry point (gone where absent too: nothing may add one later)
+# and the APIs that start a worklet without ``addModule`` (absent from this Chrome),
 # tries to start an AudioWorklet and a paint worklet, then says what it found and
 # what each start did through an allowed read.
 START_WORKLETS = (
@@ -1370,7 +1371,8 @@ START_WORKLETS = (
     " const fixed = (o, n) => Object.getOwnPropertyDescriptor(o, n)?.configurable === false;"
     " const got = [typeof g.AudioWorklet, typeof g.Worklet.prototype.addModule,"
     " typeof ctx.audioWorklet, typeof g.CSS.paintWorklet, fixed(g.CSS, 'animationWorklet'),"
-    " fixed(g.CSS, 'layoutWorklet')];"
+    " fixed(g.CSS, 'layoutWorklet'), typeof g.sharedStorage, typeof g.navigator.runAdAuction,"
+    " typeof g.navigator.joinAdInterestGroup];"
     f" try {{ ctx.audioWorklet.addModule('{WORKLET_URL}?audio'); got.push('started'); }}"
     " catch (e) { got.push(e.name); }"
     f" try {{ g.CSS.paintWorklet.addModule('{WORKLET_URL}?paint'); got.push('started'); }}"
@@ -1392,7 +1394,10 @@ def test_no_frame_starts_a_worklet_so_none_raises_an_alert(home, proxy, where):
         pump_until(session, lambda: any(WORKLETS_RAN in seen for seen in stub.seen))
         session._wait(1500)  # a worklet's target would have attached by now
     reports = [seen for seen in stub.seen if WORKLETS_RAN in seen]
-    expected = "undefined-undefined-undefined-undefined-true-true-TypeError-TypeError"
+    expected = (
+        "undefined-undefined-undefined-undefined-true-true-undefined-undefined-undefined"
+        "-TypeError-TypeError"
+    )
     assert reports == [f"GET {WORKLETS_RAN}?{expected}"]
     assert [seen for seen in LocalProxy.seen if WORKLET_URL in seen] == []
     assert [block for block in blocks if block[0] == "TARGET"] == []
