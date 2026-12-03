@@ -708,7 +708,7 @@ def test_rest_foul_trouble_and_blowouts_through_the_3rd_are_not_starter_out(
 
 
 def test_a_starter_on_the_bench_in_the_4th_never_counts():
-    blowout = at(DEN_PHI, "Q4 4:30")  # Philadelphia up 26 after three; starters sat
+    blowout = at(DEN_PHI, "Q4 4:30")  # Philadelphia up 24 after three; starters sat
     assert outs(blowout, replace(LOOSE, hurt_window=(0.0, 36.0))) == []
     assert outs(blowout, LOOSE)
     assert outs(at(LAL_NOP, "Q4 6:46")) == []
