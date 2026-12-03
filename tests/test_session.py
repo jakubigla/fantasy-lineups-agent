@@ -1373,6 +1373,13 @@ def test_a_request_paused_again_without_redirected_request_id_is_judged_as_a_hop
     assert other == ([CONTINUE], [], [])  # a new request: the route hook judges it
 
 
+def test_a_pause_with_redirected_request_id_is_a_hop_even_under_a_networkid_not_seen_before():
+    # Its first request may have been forgotten (HOP_MEMORY): Chrome's own mark still counts.
+    methods, _, blocked = pause(paused(f"{EVIL}/x", network_id="fresh"))
+    assert methods == [FAIL]
+    assert blocked == [("GET", f"{EVIL}/x", "redirect: foreign host evil.example", True)]
+
+
 def test_the_hop_guard_remembers_only_the_most_recent_requests(monkeypatch):
     monkeypatch.setattr(session_mod, "HOP_MEMORY", 2)
     session = BrowserSession("h2h", OWN, FAST)
