@@ -1972,6 +1972,8 @@ RESENDS = {
     "second-post-route-hook": lambda s: route_post(s, ADD_POST_URL),
     "second-post-hop-guard": lambda s: pause_in(s, add_drop_post(network_id="n9")),
     "encoded-action": lambda s: route_post(s, ADD_POST_URL.replace("addplayer", "add%70layer")),
+    "307-308-hop-elsewhere": lambda s: pause_in(s, paused(f"{BASE}/nba/2902/5", "POST")),
+    "unreadable-url": lambda s: route_post(s, "https://[basketball/nba/2902/5/x"),
 }
 # Anything else the guard refuses meanwhile: reported as ever, no resend (V14).
 ROUTINE = {
@@ -1983,6 +1985,7 @@ ROUTINE = {
     "other-host": lambda s: route_post(
         s, "https://analytics.example.com/collect", navigation=False, kind="xhr"
     ),
+    "read-hop": lambda s: pause_in(s, paused("https://ads.example.com/px", "GET", kind="Image")),
 }
 
 
@@ -2038,7 +2041,16 @@ def test_a_routine_request_refused_while_the_add_drop_loads_is_no_resend(refuse)
     result = submit(session, alerts=alerts)
     assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
     assert [k for k, _, _ in alerts] == [SAVED_KEY]
-    assert [m for m, *_ in blocks] == ["POST"]  # reported through the guard's own path
+    assert len(blocks) == 1  # reported through the guard's own path
+
+
+def test_only_a_resend_during_the_add_drop_load_marks_the_save():
+    # The mark belongs to the add/drop POST's load: the same request refused at any other
+    # time (no add/drop loading) marks nothing.
+    session = add_session()
+    for refuse in RESENDS.values():
+        refuse(session)
+    assert session._refused_post_in_load is False
 
 
 def test_a_post_refused_in_one_save_never_stops_the_next_saves_retry():
