@@ -556,8 +556,8 @@ def decision_line(at: str, d: Mapping[str, Any]) -> str:
             verb = "would add"
         else:
             verb = "added" if d.get("saved") else "did not add"
-            if not d.get("saved") and str(d.get("outcome")).startswith(UNCONFIRMED):
-                verb = "may have added"
+            if str(d.get("outcome")).startswith(UNCONFIRMED):
+                verb = "may have added"  # it left, and no re-read said either way
         parts = [d["reason"]]
         if d.get("evidence"):
             parts.append("evidence: " + "; ".join(d["evidence"]))
