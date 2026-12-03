@@ -1938,41 +1938,107 @@ def test_an_unsafe_redirect_on_the_add_drop_post_stops_and_is_named(unsafe_on, r
     assert reason in alerts[1][2] and reason in guard_body
 
 
-def test_a_post_the_guard_refused_while_the_add_drop_loaded_stops_any_resend():
-    """Guard review (PR #36): a 307/308 re-POST the guard refused stops the save whatever
-    error the load then ends with, not only the two reasons it names."""
-    session = add_session()
-    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML])
-    real_load = yahoo._load
-
-    def load(url, navigate):
-        status, page = real_load(url, navigate)
-        session._report_block("POST", ADD_POST_URL, "redirect would send the POST again")
-        raise FetchFailed("roto", "navigation error: net::ERR_FAILED")
-
-    session._load = load
-    alerts: list = []
-    result = submit(session, alerts=alerts)
-    assert (result.saved, result.posts, len(yahoo.posts)) == (False, 1, 1)
-    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
-    assert "ERR_FAILED" in alerts[0][2] and "not sent again" in alerts[0][2]
-
-
 BEACON_URL = f"{BASE}/beacon"
+WIDGET_URL = f"{BASE}/sports_ms/_rcv/remote?ctrl=Stream"
 RESET = FetchFailed("roto", "navigation error: net::ERR_CONNECTION_RESET")
 
 
-def with_refused_beacon(session, yahoo, on_post=1):
-    """Yahoo's answer to POST number ``on_post`` sends a beacon POST the guard refuses."""
+def route_post(session, url, *, navigation=True, kind="document", body=None):
+    """A POST of the page through the session's route hook."""
+    request = SimpleNamespace(
+        url=url,
+        method="POST",
+        resource_type=kind,
+        post_data=body if body is not None else ADD_DROP_BODY,
+        headers=FORM_HEADERS,
+        frame=_FakeFrame(),
+        is_navigation_request=lambda: navigation,
+    )
+    route = _FakeRoute()
+    session._on_route(route, request)
+    assert route.calls != ["fallback"]  # refused
+
+
+def pause_in(session, event):
+    """A request of the page through the session's own hop guard."""
+    cdp = _FakeCdp()
+    session._on_paused(cdp, "MAIN", event)
+    assert cdp.methods == [FAIL]  # refused
+
+
+# The add/drop POST sent again while its load runs: never resent, a guard: alert.
+RESENDS = {
+    "307-308-hop": lambda s: pause_in(s, {**add_drop_post(), "redirectedRequestId": "r1"}),
+    "second-post-route-hook": lambda s: route_post(s, ADD_POST_URL),
+    "second-post-hop-guard": lambda s: pause_in(s, add_drop_post(network_id="n9")),
+    "encoded-action": lambda s: route_post(s, ADD_POST_URL.replace("addplayer", "add%70layer")),
+}
+# Anything else the guard refuses meanwhile: reported as ever, no resend (V14).
+ROUTINE = {
+    "widget-xhr-route-hook": lambda s: route_post(s, WIDGET_URL, navigation=False, kind="xhr"),
+    "widget-xhr-hop-guard": lambda s: pause_in(
+        s, first_request(WIDGET_URL, "POST", body="x", kind="XHR")
+    ),
+    "beacon-unrouted": lambda s: pause_in(s, paused(BEACON_URL, "POST", hop=False, kind="Ping")),
+    "other-host": lambda s: route_post(
+        s, "https://analytics.example.com/collect", navigation=False, kind="xhr"
+    ),
+}
+
+
+def refusing_while_posting(session, yahoo, refuse, on_post=1):
+    """While POST number ``on_post`` loads, the page sends ``refuse``'s request."""
     submit_form = yahoo.evaluate
 
     def evaluate(script, arg=None):
         out = submit_form(script, arg)
         if script == SUBMIT_JS and len(yahoo.posts) == on_post:
-            session._report_block("POST", BEACON_URL, "action pattern")
+            assert session._loading_add_drop is not None
+            refuse(session)
         return out
 
     yahoo.evaluate = evaluate
+
+
+@pytest.mark.parametrize("refuse", list(RESENDS.values()), ids=list(RESENDS))
+def test_the_add_drop_post_refused_again_while_it_loads_stops_any_resend(refuse):
+    """Guard review (PR #36): the add/drop POST sent again and refused while it loads (a
+    307 / 308 hop of it, another POST to the form's action) stops the save whatever error
+    the load then ends with, with a guard: alert, and it is never resent."""
+    session = add_session()
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML], load_error=RESET)
+    refusing_while_posting(session, yahoo, refuse)
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (False, 1, 1)
+    assert [k for k, _, _ in alerts] == ["guard:roto", NOT_SAVED_KEY]
+    assert "ERR_CONNECTION_RESET" in alerts[0][2] and "not sent again" in alerts[0][2]
+
+
+@pytest.mark.parametrize("refuse", list(ROUTINE.values()), ids=list(ROUTINE))
+def test_a_routine_request_refused_while_the_add_drop_loads_is_no_resend(refuse):
+    """Verifier V14 (PR #36 pass 4): Yahoo's widget POSTs, beacons and other hosts'
+    requests refused while the add/drop POST loads are reported as ever, never taken for
+    the POST sent again: no guard: alert, and the one retry still goes."""
+    session = add_session()
+    blocks: list = []
+    session._on_block = lambda *b: blocks.append(b)
+    yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, KEPT_HTML])
+    refusing_while_posting(session, yahoo, refuse)
+    real_load = yahoo._load
+
+    def load(url, navigate):
+        status, page = real_load(url, navigate)
+        if len(yahoo.posts) == 1:
+            raise RESET
+        return status, page
+
+    session._load = load
+    alerts: list = []
+    result = submit(session, alerts=alerts)
+    assert (result.saved, result.posts, len(yahoo.posts)) == (True, 2, 2)
+    assert [k for k, _, _ in alerts] == [SAVED_KEY]
+    assert [m for m, *_ in blocks] == ["POST"]  # reported through the guard's own path
 
 
 def test_a_post_refused_in_one_save_never_stops_the_next_saves_retry():
@@ -1980,7 +2046,8 @@ def test_a_post_refused_in_one_save_never_stops_the_next_saves_retry():
     only. The next save on the same session (a live pass saving in a second league) keeps
     its one retry after an ordinary load error, with no guard: alert."""
     session = add_session()
-    with_refused_beacon(session, FakeYahoo(session, team_pages=[KEPT_HTML]))
+    yahoo = FakeYahoo(session, team_pages=[KEPT_HTML])
+    refusing_while_posting(session, yahoo, RESENDS["307-308-hop"])
     first: list = []
     assert submit(session, alerts=first).saved
     assert [k for k, _, _ in first] == [SAVED_KEY]
@@ -1997,7 +2064,7 @@ def test_a_post_refused_in_one_attempt_never_marks_the_retry():
     # not keep it; the retry's ordinary load error is no redirect.
     session = add_session()
     yahoo = FakeYahoo(session, team_pages=[ROSTER_HTML, ROSTER_HTML])
-    with_refused_beacon(session, yahoo)
+    refusing_while_posting(session, yahoo, RESENDS["second-post-route-hook"])
     real_load = yahoo._load
 
     def load(url, navigate):

@@ -106,7 +106,7 @@ from datetime import UTC, date, datetime
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol, Self
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
@@ -114,6 +114,7 @@ from selectolax.lexbor import LexborHTMLParser
 
 from lineups_agent import paths
 from lineups_agent.browser.guard import (
+    ADD_DROP_POST_PATH,
     PLAYER_ID,
     READ_METHODS,
     AddDrop,
@@ -345,6 +346,16 @@ def chrome_binary() -> Path:
 
 class MissingRoster(ValueError):
     """The page has no ``table#statTable0`` or no ``form#roster-edit-form``."""
+
+
+def _is_add_drop_action(url: str) -> bool:
+    """``url`` is the add form's action, an add/drop POST's target, however its path is
+    spelled (any host; percent-encoding decoded)."""
+    try:
+        path = unquote(urlsplit(url).path)
+    except ValueError:
+        return True  # unreadable: judged as the add/drop POST, the safe side
+    return ADD_DROP_POST_PATH.fullmatch(path) is not None
 
 
 def roster_key(pair: AddDrop, verify_date: date, outcome: str) -> str:
@@ -682,8 +693,10 @@ class BrowserSession:
         # POSTs the page's hop guard let on (it judges each first, the route hook
         # next): a POST counts as gone when either let it on (``_posts_left``).
         self._posts_let_on = 0
-        # A POST the guard refused while the add/drop POST's load ran: a redirect
-        # re-POST, whatever error the load then ends with. That save is never resent.
+        # The add/drop POST sent again and refused while its load ran: a 307 / 308
+        # hop of it, or another POST to the add form's action (``_note_refused``),
+        # whatever error the load then ends with. That save is never resent. Any
+        # other refused request (Yahoo's widget POSTs, a beacon) is no resend.
         self._refused_post_in_load = False
         # The same URL for as long as that load runs: the browser-wide session's
         # grant, which it never clears (only the route hook disarms).
@@ -823,6 +836,7 @@ class BrowserSession:
             return
         with suppress(Exception):  # already handled, or the page is gone
             route.abort("blockedbyclient")
+        self._note_refused(method, url, hop=False)
         self._report_block(method, url, reason, alarming)
 
     def _guard_hops(self, context: Any, page: Any) -> None:
@@ -1026,6 +1040,7 @@ class BrowserSession:
             reason = f"hop guard error ({type(exc).__name__})"
         if not allowed:
             self._resolve(cdp, request_id, allow=False)
+            self._note_refused(method, url, hop=kind_of == "redirect")
             self._report_block(method, url, reason, alarming)
         elif self._resolve(cdp, request_id, allow=True) and kind_of != "first" and not browser_wide:
             self._report_sent(method, url)  # a first request is the route hook's to log
@@ -1125,10 +1140,18 @@ class BrowserSession:
         except Exception:
             log.exception("on_request callback failed")
 
+    def _note_refused(self, method: str, url: str, *, hop: bool) -> None:
+        """A request the guard refused while the add/drop POST loads: the save is
+        marked as sent again (never resent, a ``guard:`` alert) only when it is that
+        POST again: a redirect hop that is no read (a 307 / 308), or a POST to the add
+        form's action. Anything else refused then is no resend: it is only reported."""
+        if self._loading_add_drop is None or method.upper() in READ_METHODS:
+            return
+        if hop or _is_add_drop_action(url):
+            self._refused_post_in_load = True
+
     def _report_block(self, method: str, url: str, reason: str, alarming: bool = False) -> None:
         """Runs inside Playwright callbacks: no I/O beyond the log line here."""
-        if self._loading_add_drop is not None and method.upper() not in READ_METHODS:
-            self._refused_post_in_load = True
         level = logging.WARNING if alarming else logging.DEBUG
         log.log(level, "blocked %s %s (%s): %s", method, url, self._account, reason)
         if self._on_block is None:
