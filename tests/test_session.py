@@ -1974,6 +1974,7 @@ RESENDS = {
     "encoded-action": lambda s: route_post(s, ADD_POST_URL.replace("addplayer", "add%70layer")),
     "307-308-hop-elsewhere": lambda s: pause_in(s, paused(f"{BASE}/nba/2902/5", "POST")),
     "unreadable-url": lambda s: route_post(s, "https://[basketball/nba/2902/5/x"),
+    "unreadable-event": lambda s: pause_in(s, {"requestId": "r9", "networkId": "n9"}),
 }
 # Anything else the guard refuses meanwhile: reported as ever, no resend (V14).
 ROUTINE = {

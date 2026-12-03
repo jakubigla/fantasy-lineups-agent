@@ -142,6 +142,7 @@ RETRY_STATUSES = frozenset({403, 429})
 UNSAFE_REDIRECT = "unsafe redirect"
 # A load the guard stopped: one of its requests (the first, or a redirect hop) was denied.
 BLOCKED_BY_GUARD = "navigation blocked by guard"
+UNREAD = "?"  # a guard hook's method or URL before it could read the request
 # Chrome's own error page, committed after a load the guard failed, and how long to
 # wait for it before the next load.
 CHROME_ERROR_PAGE = "chrome-error://"
@@ -788,7 +789,7 @@ class BrowserSession:
 
     def _on_route(self, route: Any, request: Any) -> None:
         """Never raises: any failure here denies the request."""
-        method, url = "?", "?"
+        method, url = UNREAD, UNREAD
         alarming = False
         try:
             method, url = request.method, request.url
@@ -971,7 +972,7 @@ class BrowserSession:
             kind_of = "redirect"
         armed = self._loading_add_page if browser_wide else self._armed_add_page
         pair = self._loading_add_drop if browser_wide else self._armed_add_drop
-        method, url = "?", "?"
+        method, url = UNREAD, UNREAD
         alarming = False
         try:
             request = event["request"]
@@ -1144,10 +1145,13 @@ class BrowserSession:
         """A request the guard refused while the add/drop POST loads: the save is
         marked as sent again (never resent, a ``guard:`` alert) only when it is that
         POST again: a redirect hop that is no read (a 307 / 308), or a POST to the add
-        form's action. Anything else refused then is no resend: it is only reported."""
+        form's action. A request the guard could not read (``?``) counts as that POST,
+        the safe side. Anything else refused then is no resend: it is only reported.
+        A child target the hop guard could not hold (``TARGET``) is not noted: it is
+        never resumed, so it sends nothing, the add/drop POST included."""
         if self._loading_add_drop is None or method.upper() in READ_METHODS:
             return
-        if hop or _is_add_drop_action(url):
+        if hop or UNREAD in (method, url) or _is_add_drop_action(url):
             self._refused_post_in_load = True
 
     def _report_block(self, method: str, url: str, reason: str, alarming: bool = False) -> None:
