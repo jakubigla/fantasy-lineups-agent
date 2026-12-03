@@ -1,6 +1,6 @@
 ---
 name: lineups
-description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live. This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live and the overnight adds mode (off/shadow). This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
 ---
 
 # Lineups agent chat
@@ -38,7 +38,9 @@ The lineup agent runs on its own and sets Yahoo lineups. You talk to it through 
 
 The players the agent may drop to add a free agent overnight, kept per league. The droppable
 tools write a local file only: they never touch Yahoo themselves. Overnight adds
-have their own mode (`adds_mode` in `status()`), off unless the owner sets it in `config.toml`.
+have their own mode (`adds_mode` in `status()`), off unless the owner sets it (below). A listed
+player who leaves the team (traded, dropped by hand) comes off the list at the next roster read,
+so re-acquiring him never makes him droppable again: list him again if he should be.
 
 - "X is droppable", "you can drop X" -> `set_droppable(player=..., league=...)`. The league id is
   required: if the user doesn't name one, ask which league. `until` works as for notes (ISO date,
@@ -50,7 +52,11 @@ have their own mode (`adds_mode` in `status()`), off unless the owner sets it in
 ## Status and last night
 
 - "lineup status", "is it running" -> `status()`. Report mode, adds mode, daemon (running or not),
-  each account's last login result, Claude calls today against the cap, and recent alerts.
+  each account's last login result, Claude calls today against the cap, and recent alerts. With
+  adds not off, also `adds.last_watch_pass` (when, result, events, leagues read, adds decided)
+  and the add call's Claude use against its own cap.
+- Last night's summary has an "Overnight adds" section when adds were on: in shadow each line is
+  what the agent *would* have added, for whom and why; nothing was added or dropped.
 - "what did the lineup agent do last night" -> `last_night()`. Summarise its Markdown and give the path.
 
 ## Going live
@@ -59,3 +65,12 @@ have their own mode (`adds_mode` in `status()`), off unless the owner sets it in
 repeat what changes: "live: the agent will save lineups on Yahoo" or "shadow: the agent plans
 and logs only, nothing is saved". Relay the reply: the daemon picks it up at its next day pass
 (12:00 or 20:00) or on restart.
+
+## Overnight adds mode
+
+Only when the user explicitly asks: `set_mode(mode="shadow", target="adds")` to have the agent
+decide overnight roto adds and record them without writing anything, `set_mode(mode="off",
+target="adds")` to stop. `live` is refused until the add/drop write exists: say so if asked.
+Before calling, repeat what changes: "shadow: each night the agent decides adds and lists them
+in the summary, nothing is added or dropped" or "off: no watch passes, nothing read". Relay the
+reply: the daemon picks it up at its next day pass or on restart.

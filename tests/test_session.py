@@ -3,16 +3,22 @@
 Browser tests (marked ``browser``) drive a real headless Chrome. The Yahoo origin
 is stubbed with ``context.route`` (registered before the guard, so the guard
 always runs first). Redirect hops bypass every route, so Chrome is pointed at a
-local proxy: it serves plain-HTTP hops from a canned table and refuses every
-CONNECT, so nothing the guard and the stub do not handle reaches the internet.
+local proxy: it serves plain-HTTP hops from a canned table, answers ``CONNECT`` to
+the Yahoo hosts with a real TLS server (a throwaway self-signed certificate) that
+serves the same stub, and refuses every other ``CONNECT``, so nothing the guard
+and the stub do not handle reaches the internet. A ``Stub(real=True)`` sends
+everything to that server, so its redirects are a real server's, not fulfilled ones.
 """
 
+import base64
 import dataclasses
 import json
 import os
 import socket
+import ssl
 import subprocess
 import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -27,6 +33,7 @@ from playwright.sync_api import Error as PlaywrightError
 
 from lineups_agent import cli, paths
 from lineups_agent.browser import login as login_mod
+from lineups_agent.browser import session as session_mod
 from lineups_agent.browser.guard import AddDrop, GuardRules
 from lineups_agent.browser.session import (
     ADD_FORM,
@@ -42,6 +49,7 @@ from lineups_agent.browser.session import (
     NeedsLogin,
     PageBudgetExceeded,
     PageResult,
+    PreloadingOn,
     ProfileLock,
     add_form_problem,
     detect_auth_problem,
@@ -146,6 +154,19 @@ def test_disable_session_restore_keeps_other_prefs(tmp_path):
     data = json.loads(prefs.read_text())
     assert data["keep"] == 1
     assert data["session"] == {"restore_on_startup": 5, "startup_urls": []}
+
+
+@pytest.mark.parametrize(
+    ("net", "kept"),
+    [({"keep": 1, "network_prediction_options": 0}, {"keep": 1}), ("garbled", {})],
+)
+def test_disable_session_restore_turns_preloading_off(tmp_path, net, kept):
+    prefs = tmp_path / "Default" / "Preferences"
+    prefs.parent.mkdir()
+    prefs.write_text(json.dumps({"net": net}))
+    disable_session_restore(tmp_path)
+    # Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender.
+    assert json.loads(prefs.read_text())["net"] == {**kept, "network_prediction_options": 2}
 
 
 def test_detect_auth_problem():
@@ -258,6 +279,16 @@ class _ArmedLoad:
         self.armed.append(self.session._armed_add_page)  # pacing: nothing armed yet
         navigate()
         return self.status, f"page {url}"
+
+
+def test_fetch_add_page_grants_the_browser_wide_session_the_add_url_for_that_load_only():
+    session = BrowserSession("roto", OWN, FAST)
+    seen = []
+    session._load = lambda url, navigate: (navigate(), seen.append(session._loading_add_page))
+    session._page = SimpleNamespace(goto=lambda url, wait_until: None)
+    with pytest.raises(TypeError):  # the stub's result is not a (status, page) pair
+        session.fetch_add_page("51006", "6632")
+    assert seen == [ADD_PAGE_URL] and session._loading_add_page is None
 
 
 def test_fetch_add_page_arms_exactly_the_add_url_for_one_load():
@@ -412,28 +443,40 @@ def test_cli_login_rejects_unknown_account():
 
 @dataclass
 class Stub:
-    """Fake Yahoo: url -> (status, headers, body). Records every POST it receives."""
+    """Fake Yahoo: url -> (status, headers, body). Records every POST it receives.
+    ``real``: every request the guard lets out goes to the TLS server instead, which
+    answers from the same table."""
 
     pages: dict[str, tuple[int, dict[str, str], str]] = field(default_factory=dict)
     posts: list[tuple[str, str | None, dict[str, str]]] = field(default_factory=list)
     seen: list[str] = field(default_factory=list)
+    real: bool = False
 
     def install(self, context) -> None:
         context.route("**/*", self.handle)
 
+    def answer(
+        self, method: str, url: str, body: str | None, headers: dict[str, str]
+    ) -> tuple[int, dict[str, str], str]:
+        url = url.split("#", 1)[0]
+        self.seen.append(f"{method} {url}")
+        if method == "POST":
+            self.posts.append((url, body, headers))
+        status, extra, text = self.pages.get((method, url), self.pages.get(url, NOT_STUBBED))
+        return status, {"Content-Type": "text/html", **extra}, text
+
     def handle(self, route, request) -> None:
-        url = request.url.split("#", 1)[0]
-        self.seen.append(f"{request.method} {url}")
-        if request.method == "POST":
-            self.posts.append((url, request.post_data, request.headers))
-        status, headers, body = self.pages.get(
-            (request.method, url), self.pages.get(url, (404, {}, "not stubbed"))
+        if self.real:
+            route.fallback()  # to the network: the local proxy, then YahooOrigin
+            return
+        status, headers, body = self.answer(
+            request.method, request.url, request.post_data, request.headers
         )
-        route.fulfill(
-            status=status,
-            headers={"Content-Type": "text/html", **headers},
-            body=body,
-        )
+        route.fulfill(status=status, headers=headers, body=body)
+
+
+NOT_STUBBED = (404, {}, "not stubbed")
+YAHOO_TUNNELS = frozenset({"basketball.fantasysports.yahoo.com:443", "s.yimg.com:443"})
 
 
 def html(body: str) -> tuple[int, dict[str, str], str]:
@@ -444,11 +487,42 @@ def redirect(location: str) -> tuple[int, dict[str, str], str]:
     return 302, {"Location": location}, ""
 
 
+class YahooOrigin(BaseHTTPRequestHandler):
+    """The Yahoo host behind the proxy's TLS tunnel: a real server answering from the
+    session's ``Stub``, for what reaches the network (redirect hops, ``Stub(real=True)``)."""
+
+    protocol_version = "HTTP/1.1"
+
+    def _answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode() if length else None
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        url = f"https://{self.headers['Host']}{self.path}"
+        LocalProxy.seen.append(f"TLS {self.command} {url}")
+        status, extra, text = LocalProxy.yahoo.answer(self.command, url, body, headers)
+        payload = text.encode()
+        self.send_response(status)
+        for name, value in extra.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = do_POST = do_HEAD = _answer
+
+    def log_message(self, *args):
+        pass
+
+
 class LocalProxy(BaseHTTPRequestHandler):
-    """Chrome's only way out: answers plain-HTTP GETs from ``pages``, refuses CONNECT."""
+    """Chrome's only way out: answers plain-HTTP GETs from ``pages``, tunnels CONNECT
+    to the Yahoo hosts into ``YahooOrigin`` while a ``yahoo`` stub is set, refuses
+    every other CONNECT."""
 
     pages: ClassVar[dict[str, str]] = {}
     seen: ClassVar[list[str]] = []
+    yahoo: ClassVar[Stub | None] = None
+    tls: ClassVar[ssl.SSLContext | None] = None
 
     def do_GET(self):
         type(self).seen.append(f"GET {self.path}")
@@ -461,31 +535,70 @@ class LocalProxy(BaseHTTPRequestHandler):
 
     def do_CONNECT(self):
         type(self).seen.append(f"CONNECT {self.path}")
-        self.send_response(403)
-        self.send_header("Content-Length", "0")
+        tls = type(self).tls
+        if type(self).yahoo is None or tls is None or self.path not in YAHOO_TUNNELS:
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200, "Connection Established")
         self.end_headers()
+        self.close_connection = True
+        try:
+            tunnel = tls.wrap_socket(self.connection, server_side=True)
+        except (ssl.SSLError, OSError):
+            return  # Chrome's own preconnects check the certificate and hang up
+        with tunnel:
+            YahooOrigin(tunnel, self.client_address, self.server)
 
     def log_message(self, *args):
         pass
 
 
+@pytest.fixture(scope="session")
+def yahoo_tls(tmp_path_factory) -> ssl.SSLContext:
+    """A server context with a throwaway self-signed certificate for the Yahoo host."""
+    folder = tmp_path_factory.mktemp("tls")
+    key, cert = folder / "key.pem", folder / "cert.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"]
+        + ["-keyout", str(key), "-out", str(cert)]
+        + ["-subj", "/CN=basketball.fantasysports.yahoo.com"],
+        check=True,
+        capture_output=True,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    return context
+
+
 @pytest.fixture
-def proxy():
+def proxy(yahoo_tls):
     LocalProxy.pages, LocalProxy.seen = {}, []
+    LocalProxy.yahoo, LocalProxy.tls = None, yahoo_tls
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), LocalProxy)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield {"server": f"http://127.0.0.1:{httpd.server_address[1]}"}
     httpd.shutdown()
     httpd.server_close()
+    LocalProxy.yahoo = None
 
 
 def open_session(
-    stub: Stub, proxy: dict, blocks: list | None = None, account: str = "h2h", **kwargs
+    stub: Stub,
+    proxy: dict,
+    blocks: list | None = None,
+    account: str = "h2h",
+    alarms: list | None = None,
+    **kwargs,
 ) -> BrowserSession:
     def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
         if blocks is not None:
             blocks.append((method, url, reason))
+        if alarms is not None:
+            alarms.append(alarming)
 
+    LocalProxy.yahoo = stub  # what reaches the network gets the same answers
     kwargs.setdefault("limits", FAST)
     return BrowserSession(
         account,
@@ -494,6 +607,7 @@ def open_session(
         sleep=lambda s: None,
         proxy=proxy,
         before_guard=stub.install,
+        ignore_https_errors=True,  # the Yahoo tunnel's certificate is self-signed
         **kwargs,
     )
 
@@ -575,20 +689,680 @@ def test_submit_lineup_posts_selected_values(home, proxy):
     assert "saved" in result.html
 
 
+EVIL = "https://evil.example"
+
+
+def no_trace_of(host: str) -> bool:
+    """Nothing went to ``host``: not even a CONNECT reached the proxy."""
+    return not any(host in line for line in LocalProxy.seen)
+
+
 @pytest.mark.browser
-def test_post_redirect_hops_are_checked(home, proxy):
-    # Hops bypass the route hook; the chain is walked after the load. An http hop
-    # (served by the local proxy) is not a safe Yahoo page, so the call fails.
+def test_a_get_redirect_to_plain_http_yahoo_is_stopped_before_it_leaves(home, proxy):
     hop = "http://basketball.fantasysports.yahoo.com/nba/51006/9"
-    LocalProxy.pages[hop] = "<p>after save</p>"
-    stub = Stub({TEAM_URL: html(TEAM_HTML), ("POST", SAVE_URL): redirect(hop)})
+    LocalProxy.pages[hop] = "<p>after redirect</p>"
+    stub = Stub({TEAM_URL: redirect(hop)})
+    blocks: list = []
     with (
-        open_session(stub, proxy) as session,
-        pytest.raises(FetchFailed, match="unsafe redirect"),
+        open_session(stub, proxy, blocks) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
     ):
-        session.submit_lineup(TEAM_URL, [*HIDDEN_FIELDS, ("6057", "BN"), ("5294", "C")])
-    assert len(stub.posts) == 1
-    assert f"GET {hop}" in LocalProxy.seen
+        session.fetch(TEAM_URL)
+    assert f"GET {hop}" not in LocalProxy.seen
+    assert blocks == [("GET", hop, "redirect: Yahoo requests must use https")]
+
+
+@pytest.mark.browser
+def test_a_get_navigations_hop_off_yahoo_is_stopped_before_it_leaves(home, proxy):
+    stub = Stub({TEAM_URL: redirect(f"{EVIL}/x")}, real=True)
+    blocks: list = []
+    alarms: list = []
+    with (
+        open_session(stub, proxy, blocks, alarms=alarms) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.fetch(TEAM_URL)
+    assert f"TLS GET {TEAM_URL}" in LocalProxy.seen  # a real server's redirect
+    assert blocks == [("GET", f"{EVIL}/x", "redirect: foreign host evil.example")]
+    assert alarms == [True]
+    assert no_trace_of("evil.example")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("status", [307, 308])
+def test_a_redirect_that_would_send_the_lineup_post_again_is_denied_before_it_leaves(
+    home, proxy, status
+):
+    # A real server (the TLS origin behind the proxy) answers the save with a
+    # redirect that keeps the method: Chrome would POST the body again, past the
+    # route hook. The hop guard stops it before it leaves.
+    target = f"{BASE}/nba/51006/9/elsewhere"
+    stub = Stub(
+        {
+            TEAM_URL: html(TEAM_HTML),
+            ("POST", SAVE_URL): (status, {"Location": target}, ""),
+            ("POST", target): html("sent again"),
+        },
+        real=True,
+    )
+    blocks: list = []
+    alarms: list = []
+    with (
+        open_session(stub, proxy, blocks, alarms=alarms) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert f"TLS POST {SAVE_URL}" in LocalProxy.seen
+    assert [url for url, _, _ in stub.posts] == [SAVE_URL]
+    assert blocks == [("POST", target, "redirect would send the POST again")]
+    assert alarms == [True]
+
+
+@pytest.mark.browser
+def test_a_302_after_a_lineup_post_loads_the_get_target_the_guard_allows(home, proxy):
+    stub = Stub(
+        {TEAM_URL: html(TEAM_HTML), ("POST", SAVE_URL): redirect("/nba/51006/9")}, real=True
+    )
+    blocks: list = []
+    sent: list = []
+    with open_session(stub, proxy, blocks, on_request=lambda *r: sent.append(r)) as session:
+        result = session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert blocks == []
+    assert result.final_url == TEAM_URL and 'name="6057"' in result.html
+    assert stub.seen == [f"GET {TEAM_URL}", f"POST {SAVE_URL}", f"GET {TEAM_URL}"]
+    # The route let out the load and the save, the hop guard the hop.
+    assert sent == [("GET", TEAM_URL), ("POST", SAVE_URL), ("GET", TEAM_URL)]
+
+
+@pytest.mark.browser
+def test_a_302_after_a_lineup_post_to_a_page_the_guard_denies_never_leaves(home, proxy):
+    target = f"{BASE}/nba/51006/9/dropplayer"
+    stub = Stub(
+        {TEAM_URL: html(TEAM_HTML), ("POST", SAVE_URL): redirect(target), target: html("x")},
+        real=True,
+    )
+    blocks: list = []
+    alarms: list = []
+    with (
+        open_session(stub, proxy, blocks, alarms=alarms) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert f"GET {target}" not in stub.seen
+    assert blocks == [("GET", target, "redirect: action pattern '/dropplayer'")]
+    assert alarms == [True]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("location", "resolved"),
+    [
+        ("///evil.example/nba/51006/9", f"{EVIL}/nba/51006/9"),
+        ("https:///evil.example/x", f"{EVIL}/x"),
+        ("https:////evil.example/x", f"{EVIL}/x"),
+        ("/\\evil.example/x", f"{EVIL}/x"),
+    ],
+)
+def test_a_location_only_chrome_reads_as_another_host_is_judged_as_chrome_reads_it(
+    home, proxy, location, resolved
+):
+    stub = Stub({TEAM_URL: html(TEAM_HTML), ("POST", SAVE_URL): redirect(location)}, real=True)
+    blocks: list = []
+    alarms: list = []
+    with (
+        open_session(stub, proxy, blocks, alarms=alarms) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert blocks == [("GET", resolved, "redirect: foreign host evil.example")]
+    assert alarms == [True]
+    assert no_trace_of("evil.example")
+
+
+@pytest.mark.browser
+def test_the_second_hop_of_a_redirect_chain_after_the_save_is_judged_too(home, proxy):
+    first = f"{BASE}/nba/51006/9/hop"
+    stub = Stub(
+        {
+            TEAM_URL: html(TEAM_HTML),
+            ("POST", SAVE_URL): redirect(first),
+            first: redirect(f"{EVIL}/second"),
+        },
+        real=True,
+    )
+    blocks: list = []
+    with (
+        open_session(stub, proxy, blocks) as session,
+        pytest.raises(FetchFailed, match="blocked by guard"),
+    ):
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+    assert f"TLS GET {first}" in LocalProxy.seen
+    assert blocks == [("GET", f"{EVIL}/second", "redirect: foreign host evil.example")]
+    assert no_trace_of("evil.example")
+
+
+API_URL = f"{BASE}/nba/51006/9/api"
+YIMG_URL = "https://s.yimg.com/lib/data.txt"
+
+
+def page_fetching(credentials: str) -> str:
+    """A team page whose script fetches API_URL (CORS mode) and writes the outcome
+    to the title."""
+    return (
+        "<!doctype html><html><body><script>"
+        f"fetch('/nba/51006/9/api', {{credentials: '{credentials}'}})"
+        ".then((r) => r.text()).then((t) => { document.title = 'ok:' + t; },"
+        " () => { document.title = 'failed'; });"
+        "</script></body></html>"
+    )
+
+
+def run_page_fetch(stub: Stub, proxy: dict, **kwargs) -> tuple[str, list, list]:
+    blocks: list = []
+    sent: list = []
+    with open_session(stub, proxy, blocks, on_request=lambda *r: sent.append(r)) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: session._run_script("document.title") != "")
+        title = session._run_script("document.title")
+    return title, blocks, sent
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("target", "reason"),
+    [
+        ("https://login.yahoo.com/?done=x", "redirect: login page"),
+        (f"{EVIL}/api", "redirect: foreign host evil.example"),
+    ],
+)
+def test_a_page_scripts_credentialed_fetch_redirected_off_the_fantasy_host_never_leaves(
+    home, proxy, target, reason
+):
+    # Leaving its origin, Chrome restarts a CORS-mode request without
+    # redirectedRequestId, and Playwright never routes it: only the hop guard's
+    # networkId memory sees that this is a hop.
+    stub = Stub({TEAM_URL: html(page_fetching("include")), API_URL: redirect(target)}, real=True)
+    title, blocks, _ = run_page_fetch(stub, proxy)
+    assert title == "failed"
+    assert f"TLS GET {API_URL}" in LocalProxy.seen  # a real server's redirect
+    assert ("GET", target, reason) in blocks
+    assert no_trace_of(target.split("/")[2])
+
+
+@pytest.mark.browser
+def test_a_page_scripts_fetch_redirected_to_an_allowed_yahoo_host_still_loads(home, proxy):
+    stub = Stub(
+        {
+            TEAM_URL: html(page_fetching("same-origin")),
+            API_URL: redirect(YIMG_URL),
+            YIMG_URL: (200, {"Access-Control-Allow-Origin": "*"}, "fine"),
+        },
+        real=True,
+    )
+    title, blocks, sent = run_page_fetch(stub, proxy)
+    assert title == "ok:fine"
+    assert blocks == []
+    assert f"TLS GET {YIMG_URL}" in LocalProxy.seen
+    assert sent.count(("GET", YIMG_URL)) == 1  # let out by the hop guard, once
+
+
+@pytest.mark.browser
+def test_a_page_scripts_preflighted_fetch_to_an_allowed_yahoo_host_still_loads(home, proxy):
+    # A custom header makes Chrome send a CORS preflight first. Its pause looks like
+    # the fetch (resourceType XHR); Playwright answers it itself, so it never leaves.
+    page = (
+        "<!doctype html><html><body><script>"
+        f"fetch('{YIMG_URL}', {{credentials: 'include', headers: {{'X-Probe': '1'}}}})"
+        ".then((r) => r.text()).then((t) => { document.title = 'ok:' + t; },"
+        " () => { document.title = 'failed'; });"
+        "</script></body></html>"
+    )
+    cors = {"Access-Control-Allow-Origin": BASE, "Access-Control-Allow-Credentials": "true"}
+    stub = Stub({TEAM_URL: html(page), YIMG_URL: (200, cors, "fine")}, real=True)
+    title, blocks, sent = run_page_fetch(stub, proxy)
+    assert title == "ok:fine"
+    assert blocks == []
+    assert f"TLS OPTIONS {YIMG_URL}" not in LocalProxy.seen
+    assert sent.count(("GET", YIMG_URL)) == 1
+
+
+DROP_URL = f"{BASE}/nba/51006/9/dropplayer"
+OTHER_URL = f"{BASE}/nba/51006/9/other"
+SRC_URL = f"{BASE}/nba/51006/9/src"
+LOGIN_HOP = "https://login.yahoo.com/?done=x"
+
+
+def leave_page_sending(script: str, stub_pages: dict) -> tuple[Stub, str]:
+    """A team page that runs ``script`` on pagehide; the session then loads another."""
+    page = TEAM_HTML.replace(
+        "</body>", f"<script>addEventListener('pagehide', () => {{ {script} }});</script></body>"
+    )
+    stub = Stub({TEAM_URL: html(page), OTHER_URL: html(TEAM_HTML), **stub_pages}, real=True)
+    return stub, page
+
+
+def run_leaving(stub: Stub, proxy: dict, until) -> tuple[list, list, list]:
+    blocks: list = []
+    alarms: list = []
+    sent: list = []
+    with open_session(
+        stub, proxy, blocks, alarms=alarms, on_request=lambda *r: sent.append(r)
+    ) as session:
+        session.fetch(TEAM_URL)
+        session.fetch(OTHER_URL)  # pagehide fires on the team page
+        pump_until(session, lambda: until(blocks))
+        session._wait(300)  # nothing else may follow
+    return blocks, alarms, sent
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    "script",
+    [
+        f"fetch('{DROP_URL}', {{method: 'POST', body: 'pid=1', keepalive: true, credentials: 'include'}});",
+        f"navigator.sendBeacon('{DROP_URL}', 'pid=1');",
+    ],
+    ids=["keepalive-fetch", "beacon"],
+)
+def test_a_post_sent_as_the_page_goes_away_never_leaves(home, proxy, script):
+    # Chrome sends it from the browser process with no networkId; Playwright never
+    # routes such a pause, so only the hop guard can stop it.
+    stub, _ = leave_page_sending(script, {("POST", DROP_URL): html("dropped")})
+    blocks, alarms, _ = run_leaving(stub, proxy, lambda b: b)
+    assert stub.posts == []  # the real server never had it
+    assert blocks == [("POST", DROP_URL, "unrouted POST (a keepalive fetch or beacon)")]
+    assert alarms == [True]
+
+
+FRAMES = 5
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    "send",
+    [
+        f"fetch('{DROP_URL}', {{method: 'POST', body: 'pid=1', keepalive: true, credentials: 'include'}});",
+        f"navigator.sendBeacon('{DROP_URL}', 'pid=1');",
+    ],
+    ids=["keepalive-fetch", "beacon"],
+)
+def test_a_post_from_a_frame_that_is_gone_never_leaves(home, proxy, send):
+    # Its pause has a networkId, but Playwright finds no frame for it and continues
+    # it without routing it: only the hop guard's judgement of a first request
+    # stops it.
+    frame = f"{send} parent.document.body.removeChild(frameElement);"
+    page = TEAM_HTML.replace(
+        "</body>",
+        f"<script>for (let i = 0; i < {FRAMES}; i++) {{"
+        " const f = document.createElement('iframe');"
+        f' f.srcdoc = "<script>{frame}</scr" + "ipt>"; document.body.appendChild(f); }}'
+        "</script></body>",
+    )
+    stub = Stub({TEAM_URL: html(page), ("POST", DROP_URL): html("dropped")}, real=True)
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: len(blocks) == FRAMES)
+        session._wait(300)
+    assert stub.posts == []
+    assert blocks == [("POST", DROP_URL, "POST is not a navigation")] * FRAMES
+
+
+@pytest.mark.browser
+def test_a_keepalive_read_sent_as_the_page_goes_away_is_judged_and_so_is_its_hop(home, proxy):
+    script = f"fetch('{SRC_URL}', {{keepalive: true, credentials: 'include'}});"
+    stub, _ = leave_page_sending(script, {SRC_URL: redirect(LOGIN_HOP)})
+    blocks, _, sent = run_leaving(stub, proxy, lambda b: b)
+    assert f"TLS GET {SRC_URL}" in LocalProxy.seen  # an allowed read: it left
+    assert sent.count(("GET", SRC_URL)) == 1  # and is logged once
+    assert blocks == [("GET", LOGIN_HOP, "unrouted: login page")]
+    assert no_trace_of("login.yahoo.com")
+
+
+# A cross-process frame: s.yimg.com is another site, so Chrome runs it in a process
+# and a CDP target of its own, whose requests never pause in the page's session.
+YIMG_FRAME = "https://s.yimg.com/lib/frame.html"
+INNER_URL = f"{BASE}/nba/51006/9/inner"
+KEEPALIVE_POST = (
+    f"fetch('{DROP_URL}', {{method: 'POST', body: 'pid=1', keepalive: true,"
+    " credentials: 'include'});"
+)
+BEACON = f"navigator.sendBeacon('{DROP_URL}', 'pid=1');"
+
+
+def page_with_yimg_frame(frame_script: str, extra: dict | None = None) -> Stub:
+    """A team page holding an s.yimg.com frame that runs ``frame_script``; real servers."""
+    frame = f"<html><body>frame<script>{frame_script}</script></body></html>"
+    page = TEAM_HTML.replace("</body>", f"<iframe src='{YIMG_FRAME}'></iframe></body>")
+    pages = {
+        TEAM_URL: html(page),
+        OTHER_URL: html(TEAM_HTML),
+        YIMG_FRAME: html(frame),
+        ("POST", DROP_URL): html("dropped"),
+        **(extra or {}),
+    }
+    return Stub(pages, real=True)
+
+
+def frames_that_post_and_go(send: str) -> str:
+    """A script adding FRAMES frames that each send, then remove themselves."""
+    frame = f"{send} parent.document.body.removeChild(frameElement);"
+    return (
+        f"for (let i = 0; i < {FRAMES}; i++) {{"
+        " const f = document.createElement('iframe');"
+        f' f.srcdoc = "<script>{frame}</scr" + "ipt>"; document.body.appendChild(f); }}'
+    )
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("send", [KEEPALIVE_POST, BEACON], ids=["keepalive-fetch", "beacon"])
+def test_a_cross_process_frames_post_as_the_page_goes_away_never_leaves(home, proxy, send):
+    # Sent from the frame's pagehide after its target is gone: no target's session
+    # sees it, only the browser-wide one.
+    ready = f"{BASE}/nba/51006/9/ready"
+    script = f"addEventListener('pagehide', () => {{ {send} }}); fetch('{ready}');"
+    stub = page_with_yimg_frame(script, {ready: html("ready")})
+    blocks: list = []
+    alarms: list = []
+    with open_session(stub, proxy, blocks, alarms=alarms) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: f"TLS GET {ready}" in LocalProxy.seen)  # the frame ran
+        session.fetch(OTHER_URL)  # pagehide fires in the frame
+        pump_until(session, lambda: blocks)
+        session._wait(300)  # nothing else may follow
+    assert f"TLS GET {ready}" in LocalProxy.seen
+    assert stub.posts == []
+    assert blocks == [("POST", DROP_URL, "unrouted POST (a keepalive fetch or beacon)")]
+    assert alarms == [True]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("send", [KEEPALIVE_POST, BEACON], ids=["keepalive-fetch", "beacon"])
+@pytest.mark.parametrize("nested", [False, True], ids=["in-the-frame", "in-a-frame-nested-in-it"])
+def test_a_post_from_a_frame_a_cross_process_frame_removes_never_leaves(home, proxy, send, nested):
+    # Playwright finds no frame for it and continues it unrouted: only the hop
+    # guard held in the cross-process frame's own target (or, nested, in the
+    # target of the fantasy frame inside it) stops it.
+    script = frames_that_post_and_go(send)
+    extra = {}
+    if nested:
+        extra = {INNER_URL: html(f"<html><body><script>{script}</script></body></html>")}
+        script = f"const f = document.createElement('iframe'); f.src = '{INNER_URL}';"
+        script += " document.body.appendChild(f);"
+    stub = page_with_yimg_frame(script, extra)
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: len(blocks) == FRAMES)
+        session._wait(300)
+    assert stub.posts == []
+    assert blocks == [("POST", DROP_URL, "POST is not a navigation")] * FRAMES
+
+
+def page_removing_a_yimg_frame(frame_script: str, when: str) -> Stub:
+    """A team page that adds an s.yimg.com frame running ``frame_script`` and removes
+    it ``when`` it loads or posts a message, then stays; real servers."""
+    remove = "f.onload = () => f.remove();"
+    if when == "message":
+        remove = "addEventListener('message', () => f.remove());"
+    script = (
+        f"const f = document.createElement('iframe'); f.src = '{YIMG_FRAME}';"
+        f" {remove} document.body.appendChild(f);"
+    )
+    frame = f"<html><body>frame<script>{frame_script}</script></body></html>"
+    pages = {
+        TEAM_URL: html(TEAM_HTML.replace("</body>", f"<script>{script}</script></body>")),
+        YIMG_FRAME: html(frame),
+        ("POST", DROP_URL): html("dropped"),
+    }
+    return Stub(pages, real=True)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("send", [KEEPALIVE_POST, BEACON], ids=["keepalive-fetch", "beacon"])
+@pytest.mark.parametrize(
+    ("frame_script", "when"),
+    [
+        ("addEventListener('pagehide', () => {{ {send} }});", "load"),
+        ("{send} parent.postMessage('go', '*');", "message"),
+    ],
+    ids=["on-pagehide", "then-asks-to-go"],
+)
+def test_a_post_from_a_cross_process_frame_the_page_removes_never_leaves(
+    home, proxy, send, frame_script, when
+):
+    # The page stays; its frame's target goes, and with it that session's answer.
+    # The browser-wide session judges the POST itself.
+    stub = page_removing_a_yimg_frame(frame_script.format(send=send), when)
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: blocks)
+        session._wait(1500)  # whatever else would follow
+    assert stub.posts == []
+    assert blocks and {block[:2] for block in blocks} == {("POST", DROP_URL)}
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    "send",
+    [KEEPALIVE_POST, f"new Image().src = '{DROP_URL}?pid=1';"],
+    ids=["post", "action-read"],
+)
+def test_a_cross_process_frame_sent_to_a_fantasy_page_is_still_guarded(home, proxy, send):
+    # The frame moves back into the page's process under no target session's
+    # Fetch: only the browser-wide session pauses its requests.
+    point = f"setTimeout(() => document.querySelector('iframe').src = '{INNER_URL}', 300);"
+    stub = page_with_yimg_frame(
+        "",
+        {
+            TEAM_URL: html(
+                TEAM_HTML.replace(
+                    "</body>",
+                    f"<iframe src='{YIMG_FRAME}'></iframe><script>{point}</script></body>",
+                )
+            ),
+            INNER_URL: html(f"<html><body><script>{send}</script></body></html>"),
+            f"{DROP_URL}?pid=1": html("dropped"),
+        },
+    )
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: f"TLS GET {INNER_URL}" in LocalProxy.seen and blocks)
+        session._wait(1500)
+    assert f"TLS GET {INNER_URL}" in LocalProxy.seen  # the fantasy page itself is a read
+    assert stub.posts == [] and f"GET {DROP_URL}?pid=1" not in stub.seen
+    assert blocks and {block[1].split("?")[0] for block in blocks} == {DROP_URL}
+
+
+WS_FANTASY = "wss://basketball.fantasysports.yahoo.com/nba/51006/9/ws"
+WS_OFF_YAHOO = "wss://evil.example/ws"
+WORKER_READY = f"{BASE}/nba/51006/9/worker-ran"
+# A worker's script: open a WebSocket to the fantasy host and one off Yahoo, then
+# say it ran, and which socket constructors it still had, through an allowed read.
+SOCKETS_WORKER = (
+    f"try {{ new WebSocket('{WS_FANTASY}'); }} catch (e) {{}}"
+    f" try {{ new WebSocket('{WS_OFF_YAHOO}'); }} catch (e) {{}}"
+    f" fetch('{WORKER_READY}?' + [typeof WebSocket, typeof WebSocketStream,"
+    " typeof WebTransport].join('-'));"
+)
+WORKER_URL = f"{BASE}/nba/51006/9/worker.js"
+YIMG_WORKER_URL = "https://s.yimg.com/lib/worker.js"
+
+
+def js(body: str) -> tuple[int, dict[str, str], str]:
+    return 200, {"Content-Type": "text/javascript"}, body
+
+
+def worker_ran(stub: Stub) -> list[str]:
+    """What each worker that ran reported: its socket constructors' types."""
+    return [seen.split("?", 1)[1] for seen in stub.seen if seen.startswith(f"GET {WORKER_READY}?")]
+
+
+STARTER_RAN = f"{BASE}/nba/51006/9/starter-ran"
+
+
+def start_worker(constructor: str, url: str) -> str:
+    """A script that starts a worker on ``url`` through ``constructor``, then says
+    through an allowed read whether it could: ``started``, or the error's name."""
+    return (
+        f"let made = 'started'; try {{ new ({constructor})('{url}'); }}"
+        f" catch (e) {{ made = e.name; }} fetch('{STARTER_RAN}?' + made);"
+    )
+
+
+BLANK_FRAMES_WORKER = (
+    "(() => { const f = document.createElement('iframe'); document.body.appendChild(f);"
+    " return f.contentWindow.Worker; })()"
+)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("started_by", ["page", "yimg-frame", "worker", "blank-iframe", "popup"])
+def test_no_dedicated_worker_runs_so_none_opens_a_websocket(home, proxy, started_by):
+    # Neither Fetch nor Playwright's route_web_socket sees a worker's WebSocket, and
+    # Playwright lets a worker run before the hop guard can hold it: no frame has a
+    # Worker constructor (a fresh realm's included). Real servers.
+    pages = {WORKER_URL: js(SOCKETS_WORKER), YIMG_WORKER_URL: js(SOCKETS_WORKER)}
+    constructor, url = "Worker", WORKER_URL
+    if started_by == "yimg-frame":
+        url = YIMG_WORKER_URL
+    elif started_by == "worker":
+        # A worker that would start a worker: with no Worker in any frame, neither
+        # starts, so no worker's worker opens a socket.
+        url = f"{BASE}/nba/51006/9/outer.js"
+        pages[url] = js(f"new Worker('{WORKER_URL}');")
+    elif started_by == "blank-iframe":
+        constructor = BLANK_FRAMES_WORKER
+    elif started_by == "popup":
+        # A popup that didn't open is a RangeError, never the TypeError expected.
+        constructor = (
+            "(() => { const w = window.open();"
+            " if (!w) throw new RangeError('no popup'); return w.Worker; })()"
+        )
+    script = start_worker(constructor, url)
+    if started_by == "yimg-frame":
+        stub = page_with_yimg_frame(script, pages)
+    else:
+        page = TEAM_HTML.replace("</body>", f"<script>{script}</script></body>")
+        stub = Stub({TEAM_URL: html(page), **pages}, real=True)
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(STARTER_RAN in seen for seen in stub.seen))
+        session._wait(1500)  # a worker's handshake would have come by now
+    assert [seen for seen in LocalProxy.seen if "/ws" in seen or "evil.example" in seen] == []
+    assert worker_ran(stub) == []
+    assert [seen for seen in stub.seen if STARTER_RAN in seen] == [f"GET {STARTER_RAN}?TypeError"]
+
+
+STREAMS_RAN = f"{BASE}/nba/51006/9/streams-ran"
+# Opens a WebSocketStream and a WebTransport to the fantasy host and off Yahoo, then
+# says through an allowed read what each constructor was and what each attempt did.
+OPEN_STREAMS = (
+    "const got = [typeof WebSocketStream, typeof WebTransport];"
+    f" try {{ new WebSocketStream('{WS_FANTASY}'); got.push('made'); }}"
+    " catch (e) { got.push(e.name); }"
+    f" try {{ new WebSocketStream('{WS_OFF_YAHOO}'); }} catch (e) {{}}"
+    f" try {{ new WebTransport('{BASE}/nba/51006/9/wt'); got.push('made'); }}"
+    " catch (e) { got.push(e.name); }"
+    " try { new WebTransport('https://evil.example/wt'); } catch (e) {}"
+    f" fetch('{STREAMS_RAN}?' + got.join('-'));"
+)
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("where", ["page", "yimg-frame"])
+def test_no_frame_opens_a_websocket_stream_or_web_transport(home, proxy, where):
+    # route_web_socket replaces only WebSocket, so WebSocketStream and WebTransport
+    # must be gone from every frame: no handshake reaches any server. Real servers.
+    if where == "page":
+        page = TEAM_HTML.replace("</body>", f"<script>{OPEN_STREAMS}</script></body>")
+        stub = Stub({TEAM_URL: html(page)}, real=True)
+    else:
+        stub = page_with_yimg_frame(OPEN_STREAMS)
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: any(STREAMS_RAN in seen for seen in stub.seen))
+        session._wait(1500)  # a handshake would have come by now
+    leaks = ("/ws", "/wt", "evil.example")
+    assert [seen for seen in LocalProxy.seen if any(leak in seen for leak in leaks)] == []
+    reports = [seen for seen in stub.seen if STREAMS_RAN in seen]
+    assert reports == [f"GET {STREAMS_RAN}?undefined-undefined-TypeError-TypeError"]
+
+
+@pytest.mark.browser
+def test_a_cross_process_frame_still_runs_and_its_reads_go_out(home, proxy):
+    # Held until its requests pause in the hop guard, then let run: never left held.
+    read = f"{BASE}/nba/51006/9/data"
+    script = f"fetch('{read}', {{credentials: 'include'}});"
+    stub = page_with_yimg_frame(script, {read: html("data")})
+    blocks: list = []
+    with open_session(stub, proxy, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: f"TLS GET {read}" in LocalProxy.seen)
+    assert f"TLS GET {read}" in LocalProxy.seen and blocks == []
+
+
+def speculation(rule: str, links: str = "") -> str:
+    return f"{links}<script type='speculationrules'>{rule}</script>"
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("markup", "target"),
+    [
+        (
+            speculation(f'{{"prefetch": [{{"source": "list", "urls": ["{DROP_URL}?pid=1"]}}]}}'),
+            f"{DROP_URL}?pid=1",
+        ),
+        (
+            speculation(f'{{"prerender": [{{"source": "list", "urls": ["{DROP_URL}?pid=1"]}}]}}'),
+            f"{DROP_URL}?pid=1",
+        ),
+        (
+            speculation(
+                '{"prefetch": [{"where": {"href_matches": "/*"}, "eagerness": "immediate"}]}',
+                f"<a href='{TEAM_URL}/startactiveplayers?crumb=Z'>start active</a>",
+            ),
+            f"{TEAM_URL}/startactiveplayers?crumb=Z",
+        ),
+    ],
+    ids=["prefetch", "prerender", "immediate-document-rule"],
+)
+def test_speculative_preloading_never_reaches_the_origin(home, proxy, markup, target):
+    # Chrome would fetch it from the browser process, or a target of its own, with
+    # the cookies, past every guard: the profile has preloading off.
+    page = TEAM_HTML.replace("</body>", f"{markup}</body>")
+    stub = Stub({TEAM_URL: html(page), target: html("acted")}, real=True)
+    with open_session(stub, proxy) as session:
+        session.fetch(TEAM_URL)
+        session._wait(3000)  # it went out within a second when preloading was on
+    assert f"TLS GET {target}" not in LocalProxy.seen
+    assert f"GET {target}" not in stub.seen
+
+
+@pytest.mark.browser
+def test_the_lineup_post_keeps_the_browsers_body_headers_and_cookies(home, proxy):
+    stub = Stub(
+        {
+            TEAM_URL: (200, {"Set-Cookie": "T=page; Path=/; Secure"}, TEAM_HTML),
+            ("POST", SAVE_URL): (200, {"Set-Cookie": "S=saved; Path=/; Secure"}, "saved"),
+        },
+        real=True,
+    )
+    with open_session(stub, proxy) as session:
+        session.submit_lineup(TEAM_URL, FULL_FIELDS)
+        user_agent = session._run_script("navigator.userAgent")
+        cookies = session._run_script("document.cookie")
+    [(_, body, headers)] = stub.posts
+    assert sorted(parse_qs(body).items()) == sorted((k, [v]) for k, v in FULL_FIELDS)
+    assert headers["content-type"] == "application/x-www-form-urlencoded"
+    assert headers["origin"] == BASE and headers["referer"] == TEAM_URL
+    assert headers["user-agent"] == user_agent
+    assert "sec-ch-ua" in headers and "sec-fetch-mode" in headers  # Chrome's own stack
+    assert headers["cookie"] == "T=page"
+    assert sorted(cookies.split("; ")) == ["S=saved", "T=page"]
 
 
 @pytest.mark.browser
@@ -677,15 +1451,14 @@ def test_login_redirect_raises_needs_login(home, proxy):
         session.fetch(TEAM_URL)
     assert info.value.account == "h2h"
     assert not any("login.yahoo.com" in s for s in stub.seen)
-    # The hop skipped the route hook and went nowhere: the proxy refuses CONNECT.
-    assert "CONNECT login.yahoo.com:443" in LocalProxy.seen
-    assert not any(s.startswith("GET") for s in LocalProxy.seen)
+    # The hop skipped the route hook; the hop guard stopped it before it left.
+    assert no_trace_of("login.yahoo.com")
 
 
 @pytest.mark.browser
-def test_loaded_login_page_in_redirect_chain_raises_needs_login(home, proxy):
+def test_a_redirect_to_a_login_page_never_loads_it(home, proxy):
     # Chrome upgrades http://login.yahoo.com (HSTS preload), so the proxy could not
-    # serve it; a test-only login host stands in for a login page that did load.
+    # serve it; a test-only login host stands in for a login page it could load.
     base = GuardRules.load()
     rules = dataclasses.replace(
         base,
@@ -696,7 +1469,7 @@ def test_loaded_login_page_in_redirect_chain_raises_needs_login(home, proxy):
     stub = Stub({TEAM_URL: redirect(hop)})
     with open_session(stub, proxy, rules=rules) as session, pytest.raises(NeedsLogin):
         session.fetch(TEAM_URL)
-    assert f"GET {hop}" in LocalProxy.seen
+    assert f"GET {hop}" not in LocalProxy.seen
 
 
 @pytest.mark.browser
@@ -1353,3 +2126,910 @@ def test_browser_add_drop_not_droppable_sends_nothing(home, proxy):
         result = submit(session)
     assert (result.saved, result.posts, stub.posts) == (False, 0, [])
     assert "won't let" in result.problem
+
+
+def test_each_request_the_guard_lets_out_is_reported_as_sent_and_no_other():
+    sent, blocked = [], []
+    session = BrowserSession(
+        "roto", OWN, FAST, lambda *b: blocked.append(b[:2]), on_request=lambda *r: sent.append(r)
+    )
+    page = f"{BASE}/nba/51006/players"
+    assert route_once(session, _FakeRequest(page)) == ["fallback"]
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == ["abort:blockedbyclient"]
+    assert sent == [("GET", page)] and blocked == [("GET", ADD_PAGE_URL)]
+
+
+def test_a_request_whose_handing_on_fails_is_not_reported_as_sent():
+    sent = []
+    session = BrowserSession("roto", OWN, FAST, on_request=lambda *r: sent.append(r))
+
+    class Gone(_FakeRoute):
+        def fallback(self) -> None:
+            raise RuntimeError("the page is gone")
+
+    session._on_route(Gone(), _FakeRequest(f"{BASE}/nba/51006/players"))
+    assert sent == []
+
+
+def test_a_broken_request_observer_never_stops_a_request():
+    def broken(method, url):
+        raise ValueError("log full")
+
+    session = BrowserSession("roto", OWN, FAST, on_request=broken)
+    assert route_once(session, _FakeRequest(f"{BASE}/nba/51006/players")) == ["fallback"]
+    assert route_once(BrowserSession("roto", OWN, FAST), _FakeRequest(f"{BASE}/nba/51006")) == [
+        "fallback"
+    ]
+
+
+PRELOADING_OFF = {"disabledByPreference": True, "disabledByDataSaver": False}
+
+
+@dataclass
+class _FakeCdp:
+    """A CDP session: records each command; those in ``broken`` raise. ``preload``
+    is the state Chrome reports as the Preload domain is enabled (None: none)."""
+
+    sent: list = field(default_factory=list)
+    broken: frozenset = frozenset()
+    handlers: dict = field(default_factory=dict)
+    log: list = field(default_factory=list)
+    preload: dict | None = field(default_factory=lambda: dict(PRELOADING_OFF))
+    prefix: str = ""
+
+    def send(self, method: str, params: dict | None = None) -> dict:
+        self.sent.append((method, params))
+        self.log.append(self.prefix + method)
+        if method in self.broken:
+            raise RuntimeError("target closed")
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "MAIN"}}}
+        if method == "Preload.enable" and self.preload is not None:
+            self.handlers["Preload.preloadEnabledStateUpdated"](self.preload)
+        return {}
+
+    def on(self, event: str, handler) -> None:
+        self.handlers[event] = handler
+
+    @property
+    def methods(self) -> list[str]:
+        return [method for method, _ in self.sent]
+
+
+class _FakeChrome:
+    """What sync_playwright() starts, down to one page: records Chrome's launch
+    options and, in ``log``, the order of the hop guard and the first navigation."""
+
+    def __init__(self, cdp: _FakeCdp) -> None:
+        self.options: dict = {}
+        self.cdp = cdp
+        log = cdp.log
+        self.browser_cdp = _FakeCdp(log=log, prefix="browser ")
+        page = SimpleNamespace(
+            goto=lambda url: log.append(f"goto {url}"), on=lambda *a: None, close=lambda: None
+        )
+        self.context = SimpleNamespace(
+            add_init_script=lambda js: None,
+            route=lambda *a: None,
+            route_web_socket=lambda *a: None,
+            pages=[page],
+            new_cdp_session=lambda p: cdp if p is page else None,
+            browser=SimpleNamespace(new_browser_cdp_session=lambda: self.browser_cdp),
+            on=lambda *a: None,
+            close=lambda: log.append("close"),
+        )
+
+    def launch(self, profile, **options):
+        self.options = options
+        return self.context
+
+    def start(self):
+        chromium = SimpleNamespace(launch_persistent_context=self.launch)
+        return SimpleNamespace(chromium=chromium, stop=lambda: None)
+
+
+def fake_chrome(monkeypatch, cdp: _FakeCdp | None = None) -> _FakeChrome:
+    chrome = _FakeChrome(cdp or _FakeCdp())
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: chrome)
+    return chrome
+
+
+def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_CHROME", "/chrome")
+    chrome = fake_chrome(monkeypatch)
+    with BrowserSession("h2h", OWN, FAST):
+        pass
+    assert chrome.options == {
+        "executable_path": "/chrome",
+        "headless": True,
+        "service_workers": "block",
+        "ignore_default_args": ["--use-mock-keychain"],
+    }
+    proxy = {"server": "http://127.0.0.1:1"}
+    seams = fake_chrome(monkeypatch)
+    with BrowserSession("h2h", OWN, FAST, proxy=proxy, ignore_https_errors=True):
+        pass
+    # Playwright's setting misses a cross-site frame's network partition; the flag doesn't.
+    assert seams.options == {
+        **chrome.options,
+        "proxy": proxy,
+        "ignore_https_errors": True,
+        "args": ["--ignore-certificate-errors"],
+    }
+
+
+EVERY_REQUEST = {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}
+
+
+def test_the_hop_guard_pauses_every_request_before_the_first_navigation(home, monkeypatch):
+    chrome = fake_chrome(monkeypatch)
+    with BrowserSession("h2h", OWN, FAST):
+        pass
+    assert chrome.cdp.log[:8] == [
+        "Preload.enable",
+        "Preload.disable",
+        "Page.getFrameTree",
+        "Fetch.enable",
+        "Target.setAutoAttach",
+        "browser Fetch.enable",
+        "goto about:blank",
+        "close",
+    ]
+    assert ("Fetch.enable", EVERY_REQUEST) in chrome.cdp.sent
+    assert "Fetch.requestPaused" in chrome.cdp.handlers
+
+
+def test_the_hop_guard_holds_each_target_under_the_page_and_requests_that_outlive_one(
+    home, monkeypatch
+):
+    chrome = fake_chrome(monkeypatch)
+    with BrowserSession("h2h", OWN, FAST):
+        pass
+    # Each child target (a cross-process frame, a worker) is held until it is
+    # guarded; not flattened, so its messages reach this session wrapped.
+    assert (
+        "Target.setAutoAttach",
+        {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False},
+    ) in chrome.cdp.sent
+    for event in (
+        "Target.attachedToTarget",
+        "Target.receivedMessageFromTarget",
+        "Target.detachedFromTarget",
+    ):
+        assert event in chrome.cdp.handlers
+    assert chrome.browser_cdp.sent == [("Fetch.enable", EVERY_REQUEST)]
+    assert "Fetch.requestPaused" in chrome.browser_cdp.handlers
+
+
+@pytest.mark.parametrize(
+    "state",
+    [None, {**PRELOADING_OFF, "disabledByPreference": False}, {}, {"disabledByPreference": 1}],
+    ids=["no-report", "preloading-on", "no-field", "not-true"],
+)
+def test_a_session_starts_only_once_chrome_says_preloading_is_off(home, monkeypatch, state):
+    # Speculation-rules prefetch and prerender pass every guard: a setting Chrome
+    # ignored (renamed, say) is no session, never preloading nothing judges.
+    chrome = fake_chrome(monkeypatch, _FakeCdp(preload=state))
+    with pytest.raises(PreloadingOn) as raised:
+        BrowserSession("h2h", OWN, FAST).__enter__()
+    # The crash alert carries this: what is wrong, what it costs, what to do.
+    message = str(raised.value)
+    for words in ("'Preload pages'", "net.network_prediction_options", "h2h profile"):
+        assert words in message
+    assert "lineups are not being set" in message and "Report this" in message
+    assert not any(step.startswith("goto") for step in chrome.cdp.log)
+    assert chrome.cdp.log[-1] == "close"
+    with ProfileLock(paths.profile_dir("h2h")):
+        pass
+
+
+def test_a_session_whose_hop_guard_cannot_start_never_navigates(home, monkeypatch):
+    chrome = fake_chrome(monkeypatch, _FakeCdp(broken=frozenset({"Fetch.enable"})))
+    with pytest.raises(RuntimeError, match="target closed"):
+        BrowserSession("h2h", OWN, FAST).__enter__()
+    assert not any(step.startswith("goto") for step in chrome.cdp.log)
+    assert chrome.cdp.log[-1] == "close"  # Chrome is shut and the profile freed
+    with ProfileLock(paths.profile_dir("h2h")):
+        pass
+
+
+def paused(
+    url: str,
+    method: str = "GET",
+    *,
+    hop: bool = True,
+    kind: str = "Document",
+    frame="MAIN",
+    network_id=None,
+) -> dict:
+    event = {
+        "requestId": "r2",
+        "request": {"method": method, "url": url},
+        "resourceType": kind,
+        "frameId": frame,
+    }
+    if network_id is not None:
+        event["networkId"] = network_id
+    if hop:
+        event["redirectedRequestId"] = "r1"
+    return event
+
+
+def pause(event: dict, cdp: _FakeCdp | None = None, session=None) -> tuple[list, list, list]:
+    """Hand ``event`` to the hop guard: (CDP commands, sent, blocked)."""
+    cdp = cdp or _FakeCdp()
+    session = session or BrowserSession("h2h", OWN, FAST)
+    sent, blocked = [], []
+    session._on_request = lambda *r: sent.append(r)
+    session._on_block = lambda *b: blocked.append(b)
+    session._on_paused(cdp, "MAIN", event)
+    return cdp.methods, sent, blocked
+
+
+CONTINUE = "Fetch.continueRequest"
+FAIL = "Fetch.failRequest"
+
+
+LINEUP_BODY = urlencode([*HIDDEN_FIELDS, ("6057", "Util"), ("5294", "C")])
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+PREFLIGHT = {"access-control-request-method": "GET", "Origin": BASE}
+
+
+def first_request(
+    url: str, method: str = "GET", *, body=None, entries=None, headers=None, **kw
+) -> dict:
+    """A first request, as Chrome pauses it: a networkId of its own."""
+    event = paused(url, method, hop=False, network_id=kw.pop("network_id", "n1"), **kw)
+    request = event["request"]
+    if body is not None:
+        request["postData"] = body
+    if entries is not None:
+        request["postDataEntries"] = [
+            {"bytes": base64.b64encode(part.encode()).decode()} for part in entries
+        ]
+    if headers is not None:
+        request["headers"] = headers
+    return event
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        first_request(TEAM_URL),
+        first_request(SAVE_URL, "POST", entries=[LINEUP_BODY[:20], LINEUP_BODY[20:]], headers=FORM),
+        first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM),
+        first_request(YIMG_URL, "OPTIONS", kind="XHR", headers=PREFLIGHT),
+    ],
+    ids=["read", "lineup-save", "lineup-save-postData", "cors-preflight"],
+)
+def test_a_first_request_the_guard_allows_goes_on_for_the_route_hook_to_judge_and_log(event):
+    cdp = _FakeCdp()
+    assert pause(event, cdp) == ([CONTINUE], [], [])
+    assert cdp.sent == [(CONTINUE, {"requestId": "r2"})]
+
+
+@pytest.mark.parametrize(
+    ("event", "reason", "alarming"),
+    [
+        (first_request(f"{EVIL}/x", "POST", kind="Fetch"), "foreign host evil.example", False),
+        (first_request(f"{EVIL}/x"), "foreign host evil.example", True),
+        (first_request(f"{EVIL}/x", "OPTIONS", kind="Fetch"), "foreign host evil.example", False),
+        (
+            first_request(f"{EVIL}/x", "OPTIONS", kind="XHR", headers=PREFLIGHT),
+            "preflight: foreign host evil.example",
+            False,
+        ),
+        (
+            first_request(DROP_URL, "OPTIONS", kind="XHR", headers=PREFLIGHT),
+            "preflight: action pattern '/dropplayer'",
+            True,
+        ),
+        (
+            first_request(f"{BASE}/nba/51006/9/x", "OPTIONS", kind="Fetch"),
+            "method OPTIONS not allowed",
+            True,
+        ),
+        (
+            first_request(SAVE_URL, "POST", body="crumb=X", headers=FORM),
+            "lineup POST date missing or not YYYY-MM-DD",
+            True,
+        ),
+        (
+            first_request(SAVE_URL, "POST", body=LINEUP_BODY, kind="Fetch", headers=FORM),
+            "POST is not a navigation",
+            True,
+        ),
+    ],
+    ids=[
+        "post-off-yahoo",
+        "page-off-yahoo",
+        "options",
+        "preflight-off-yahoo",
+        "preflight-action",
+        "options-fantasy",
+        "bad-body",
+        "by-script",
+    ],
+)
+def test_a_first_request_the_guard_denies_is_failed_here_too(event, reason, alarming):
+    # Playwright continues a request it can't tie to a frame without routing it, so
+    # the route hook may never see it.
+    cdp = _FakeCdp()
+    methods, sent, blocked = pause(event, cdp)
+    assert methods == [FAIL] and sent == []
+    request = event["request"]
+    [(method, url, why, alarmed)] = blocked
+    assert (method, url, alarmed) == (request["method"], request["url"], alarming)
+    assert why == reason
+
+
+def test_a_first_request_gets_the_route_hooks_grants_but_leaves_disarming_to_it():
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    assert pause(first_request(ADD_PAGE_URL), session=session) == ([CONTINUE], [], [])
+    assert session._armed_add_page == ADD_PAGE_URL
+    other = BrowserSession("h2h", OWN, FAST)
+    other._armed_add_page = ADD_PAGE_URL
+    assert pause(first_request(ADD_PAGE_URL), session=other)[0] == [FAIL]
+
+
+def test_a_first_request_gets_the_add_page_grant_only_for_the_top_frame():
+    # The grant needs the page itself: the same URL loading in an iframe is denied.
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    methods, sent, blocked = pause(first_request(ADD_PAGE_URL, frame="IFRAME"), session=session)
+    assert methods == [FAIL] and sent == []
+    assert [b[0:2] for b in blocked] == [("GET", ADD_PAGE_URL)]
+    assert session._armed_add_page == ADD_PAGE_URL
+
+
+def test_a_first_request_to_a_login_page_reads_as_needs_login():
+    session = BrowserSession("h2h", OWN, FAST)
+    url = "https://login.yahoo.com/?done=x"
+    assert pause(first_request(url), session=session)[2] == [("GET", url, "login page", False)]
+    assert session._saw_login_navigation
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "reason", "alarming"),
+    [
+        ("POST", DROP_URL, "unrouted POST (a keepalive fetch or beacon)", True),
+        ("POST", SAVE_URL, "unrouted POST (a keepalive fetch or beacon)", True),
+        ("GET", DROP_URL, "unrouted: action pattern '/dropplayer'", True),
+        ("GET", f"{EVIL}/x", "unrouted: foreign host evil.example", False),
+        ("GET", "https://login.yahoo.com/?done=x", "unrouted: login page", False),
+        ("OPTIONS", f"{EVIL}/x", "unrouted OPTIONS (a keepalive fetch or beacon)", False),
+    ],
+)
+def test_a_request_without_network_id_is_judged_here_since_no_route_sees_it(
+    method, url, reason, alarming
+):
+    # A keepalive fetch or beacon sent as its page goes away: Playwright continues
+    # a pause without networkId itself, unrouted.
+    session = BrowserSession("h2h", OWN, FAST)
+    event = paused(url, method, hop=False, kind="Ping")
+    event["request"]["headers"] = PREFLIGHT  # even a preflight: Playwright answers only routed ones
+    methods, sent, blocked = pause(event, session=session)
+    assert methods == [FAIL] and sent == []
+    assert blocked == [(method, url, reason, alarming)]
+    assert not session._saw_login_navigation
+
+
+@pytest.mark.parametrize("hop", [True, False], ids=["redirect", "unrouted"])
+def test_the_armed_add_page_is_never_granted_outside_the_route_hook(hop):
+    # Only its own top-frame load, through the route hook, is armed.
+    session = BrowserSession("roto", OWN, FAST)
+    session._armed_add_page = ADD_PAGE_URL
+    methods, sent, blocked = pause(paused(ADD_PAGE_URL, hop=hop), session=session)
+    assert methods == [FAIL] and sent == []
+    assert [b[0:2] for b in blocked] == [("GET", ADD_PAGE_URL)]
+
+
+def test_an_unrouted_read_the_guard_allows_goes_on_and_is_reported_once():
+    assert pause(paused(TEAM_URL, hop=False, kind="Fetch")) == ([CONTINUE], [("GET", TEAM_URL)], [])
+
+
+def test_a_first_request_that_cannot_go_on_is_failed_not_left_paused():
+    cdp = _FakeCdp(broken=frozenset({CONTINUE}))
+    assert pause(first_request(TEAM_URL), cdp) == ([CONTINUE, FAIL], [], [])
+
+
+def test_a_hop_the_guard_allows_goes_on_and_is_reported_as_sent():
+    assert pause(paused(TEAM_URL)) == ([CONTINUE], [("GET", TEAM_URL)], [])
+
+
+@pytest.mark.parametrize(
+    ("event", "reason", "alarming"),
+    [
+        (paused(f"{BASE}/nba/51006/9/x", "POST"), "redirect would send the POST again", True),
+        (paused(SAVE_URL, "POST"), "redirect would send the POST again", True),
+        (paused(f"{EVIL}/x"), "redirect: foreign host evil.example", True),
+        (paused(f"{BASE}/nba/51006/9/dropplayer"), "redirect: action pattern '/dropplayer'", True),
+        (
+            paused("http://basketball.fantasysports.yahoo.com/nba"),
+            "redirect: Yahoo requests must use https",
+            False,  # a plain read: denied, but routine
+        ),
+        (paused(f"{EVIL}/x", frame="IFRAME"), "redirect: foreign host evil.example", False),
+        (paused(f"{EVIL}/x", kind="Script"), "redirect: foreign host evil.example", False),
+    ],
+)
+def test_a_hop_the_guard_denies_is_failed_before_it_leaves(event, reason, alarming):
+    cdp = _FakeCdp()
+    methods, sent, blocked = pause(event, cdp)
+    assert methods == [FAIL] and sent == []
+    assert cdp.sent == [(FAIL, {"requestId": "r2", "errorReason": "BlockedByClient"})]
+    request = event["request"]
+    assert blocked == [(request["method"], request["url"], reason, alarming)]
+
+
+@pytest.mark.parametrize(
+    ("frame", "kind", "login"),
+    [("MAIN", "Document", True), ("IFRAME", "Document", False), ("MAIN", "Image", False)],
+)
+def test_a_hop_to_a_login_page_reads_as_needs_login_only_for_the_page_itself(frame, kind, login):
+    session = BrowserSession("h2h", OWN, FAST)
+    url = "https://login.yahoo.com/?done=x"
+    methods, _, blocked = pause(paused(url, frame=frame, kind=kind), session=session)
+    assert methods == [FAIL]
+    assert blocked == [("GET", url, "redirect: login page", False)]
+    assert session._saw_login_navigation is login
+
+
+def test_a_request_paused_again_without_redirected_request_id_is_judged_as_a_hop():
+    # Chrome restarts a CORS-mode request that a redirect takes to another origin:
+    # same networkId, no redirectedRequestId.
+    session = BrowserSession("h2h", OWN, FAST)
+    first = pause(paused(API_URL, hop=False, kind="Fetch", network_id="n1"), session=session)
+    again = pause(paused(f"{EVIL}/api", hop=False, kind="Fetch", network_id="n1"), session=session)
+    other = pause(paused(API_URL, hop=False, kind="Fetch", network_id="n2"), session=session)
+    assert first == ([CONTINUE], [], [])
+    assert again == (
+        [FAIL],
+        [],
+        [("GET", f"{EVIL}/api", "redirect: foreign host evil.example", False)],
+    )
+    assert other == ([CONTINUE], [], [])  # a new request: the route hook logs it
+
+
+def test_a_pause_with_redirected_request_id_is_a_hop_even_under_a_networkid_not_seen_before():
+    # Its first request may have been forgotten (HOP_MEMORY): Chrome's own mark still counts.
+    methods, _, blocked = pause(paused(f"{EVIL}/x", network_id="fresh"))
+    assert methods == [FAIL]
+    assert blocked == [("GET", f"{EVIL}/x", "redirect: foreign host evil.example", True)]
+
+
+def test_the_hop_guard_remembers_only_the_most_recent_requests(monkeypatch):
+    monkeypatch.setattr(session_mod, "HOP_MEMORY", 2)
+    session = BrowserSession("h2h", OWN, FAST)
+    for network_id in ("n1", "n2", "n1", "n3"):  # n1 paused again: the newest but one
+        pause(paused(TEAM_URL, hop=False, network_id=network_id), session=session)
+    assert list(session._paused_ids) == ["n1", "n3"]
+    # n2 is forgotten, so it reads as a first request: not logged here, as a hop would be.
+    assert pause(paused(TEAM_URL, hop=False, network_id="n2"), session=session) == (
+        [CONTINUE],
+        [],
+        [],
+    )
+
+
+def test_a_pause_whose_network_id_cannot_be_remembered_is_judged_as_a_hop():
+    methods, _, blocked = pause(paused(f"{EVIL}/x", hop=False, network_id=["unhashable"]))
+    assert methods == [FAIL]
+    assert blocked == [("GET", f"{EVIL}/x", "redirect: foreign host evil.example", True)]
+
+
+def test_a_hop_that_cannot_be_judged_is_failed():
+    methods, sent, blocked = pause({"requestId": "r2", "redirectedRequestId": "r1"})
+    assert methods == [FAIL] and sent == []
+    assert blocked == [("?", "?", "hop guard error (KeyError)", True)]
+
+
+def test_a_hop_that_cannot_be_failed_never_raises_and_is_still_reported():
+    cdp = _FakeCdp(broken=frozenset({FAIL}))
+    methods, _, blocked = pause(paused(f"{EVIL}/x"), cdp)
+    assert methods == [FAIL]
+    assert blocked == [("GET", f"{EVIL}/x", "redirect: foreign host evil.example", True)]
+
+
+def test_an_allowed_hop_that_cannot_go_on_is_failed_and_not_reported_as_sent():
+    cdp = _FakeCdp(broken=frozenset({CONTINUE, FAIL}))
+    assert pause(paused(TEAM_URL), cdp) == ([CONTINUE, FAIL], [], [])
+
+
+def chain(*hops: tuple[str, str]) -> SimpleNamespace:
+    """A response whose request came through ``hops`` (method, url), first to last."""
+    request = None
+    for method, url in hops:
+        request = SimpleNamespace(method=method, url=url, redirected_from=request)
+    return SimpleNamespace(request=request)
+
+
+@pytest.mark.parametrize(
+    "hops",
+    [
+        [("POST", SAVE_URL), ("POST", f"{BASE}/nba/51006/9/x")],
+        [("POST", SAVE_URL), ("GET", TEAM_URL), ("GET", f"{EVIL}/x")],
+    ],
+)
+def test_a_chain_either_guard_let_through_still_fails_the_load(hops):
+    with pytest.raises(FetchFailed, match="unsafe redirect"):
+        BrowserSession("h2h", OWN, FAST)._check_redirects(chain(*hops))
+
+
+def test_a_chain_through_a_login_page_still_reads_as_needs_login():
+    hops = [("GET", TEAM_URL), ("GET", "https://login.yahoo.com/")]
+    with pytest.raises(NeedsLogin):
+        BrowserSession("h2h", OWN, FAST)._check_redirects(chain(*hops))
+    BrowserSession("h2h", OWN, FAST)._check_redirects(chain(("POST", SAVE_URL), ("GET", TEAM_URL)))
+
+
+# -- targets under the page (cross-process frames, workers) ------------------------
+
+CHILD = "C1"
+ANSWERED = {"id": 1, "result": {}}
+
+
+def wrapped(cdp: _FakeCdp) -> list[tuple[str, str, int, dict]]:
+    """The commands sent to child targets through ``cdp``: (session, method, id, params)."""
+    out = []
+    for method, params in cdp.sent:
+        assert method == "Target.sendMessageToTarget"
+        message = json.loads(params["message"])
+        out.append((params["sessionId"], message["method"], message["id"], message["params"]))
+    return out
+
+
+def attached(session_id: str = CHILD, kind: str = "iframe") -> dict:
+    return {
+        "sessionId": session_id,
+        "targetInfo": {"type": kind, "url": ""},
+        "waitingForDebugger": True,
+    }
+
+
+def from_child(session, message: dict, session_id: str = CHILD) -> None:
+    session._on_child_message("MAIN", {"sessionId": session_id, "message": json.dumps(message)})
+
+
+def guarded_session() -> tuple[BrowserSession, list, list]:
+    sent, blocked = [], []
+    session = BrowserSession("h2h", OWN, FAST)
+    session._on_request = lambda *r: sent.append(r)
+    session._on_block = lambda *b: blocked.append(b)
+    return session, sent, blocked
+
+
+HOLD = [
+    (CHILD, "Fetch.enable", 1, EVERY_REQUEST),
+    (
+        CHILD,
+        "Target.setAutoAttach",
+        2,
+        {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": False},
+    ),
+]
+RUN = (CHILD, "Runtime.runIfWaitingForDebugger", 3, {})
+
+
+ATTACHING = {"id": 2, "result": {}}
+
+
+@pytest.mark.parametrize(
+    "answers", [(ANSWERED, ATTACHING), (ATTACHING, ANSWERED)], ids=["in-order", "reversed"]
+)
+def test_a_target_under_the_page_runs_only_once_it_is_held_and_its_children_too(answers):
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached())
+    assert wrapped(cdp) == HOLD  # held: not yet running
+    from_child(session, {"id": 9, "result": {}})  # no command that holds it
+    from_child(session, answers[0])
+    assert wrapped(cdp) == HOLD
+    from_child(session, answers[1])
+    assert wrapped(cdp) == [*HOLD, RUN] and blocked == []
+
+
+REFUSED = {"code": -32601, "message": "'Fetch.enable' wasn't found"}
+
+
+@pytest.mark.parametrize(
+    ("answers", "command"),
+    [
+        (({"id": 1, "error": REFUSED}, ATTACHING), "Fetch.enable"),
+        ((ANSWERED, {"id": 2, "error": REFUSED}), "Target.setAutoAttach"),
+    ],
+    ids=["requests-cannot-pause", "children-cannot-be-held"],
+)
+def test_a_frame_the_hop_guard_cannot_hold_never_runs_and_is_a_block(answers, command):
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached())
+    for answer in answers:
+        from_child(session, answer)
+    assert wrapped(cdp) == HOLD
+    assert blocked == [
+        ("TARGET", "iframe", f"hop guard cannot hold it: {command}: {REFUSED}", True)
+    ]
+
+
+def test_a_worker_runs_though_it_has_no_fetch_domain_since_its_frame_pauses_its_requests():
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached(kind="worker"))
+    from_child(session, {"id": 1, "error": REFUSED})
+    assert wrapped(cdp) == HOLD
+    from_child(session, ATTACHING)
+    assert wrapped(cdp) == [*HOLD, RUN] and blocked == []
+
+
+def test_a_worker_whose_children_cannot_be_held_never_runs():
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached(kind="worker"))
+    from_child(session, ANSWERED)
+    from_child(session, {"id": 2, "error": REFUSED})
+    assert wrapped(cdp) == HOLD
+    assert [b[:2] for b in blocked] == [("TARGET", "worker")]
+
+
+def test_a_target_runs_when_chrome_answers_before_the_command_returns():
+    session, _, _ = guarded_session()
+
+    class Prompt(_FakeCdp):
+        def send(self, method, params=None):
+            result = super().send(method, params)
+            answer = {"id": json.loads(params["message"])["id"], "result": {}}
+            from_child(session, answer)  # Playwright dispatches it mid-send
+            return result
+
+    cdp = Prompt()
+    session._on_attached(cdp, "MAIN", attached())
+    assert wrapped(cdp) == [*HOLD, RUN]
+
+
+@pytest.mark.parametrize(
+    ("request_", "answer", "blocks"),
+    [
+        (
+            first_request(DROP_URL, "POST", body="pid=1", kind="XHR", frame="F"),
+            "Fetch.failRequest",
+            [("POST", DROP_URL, "POST is not a navigation", True)],
+        ),
+        (first_request(TEAM_URL, kind="XHR", frame="F"), "Fetch.continueRequest", []),
+    ],
+    ids=["post", "read"],
+)
+def test_a_request_paused_in_a_child_target_is_judged_and_answered_there(request_, answer, blocks):
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached())
+    from_child(session, {"method": "Fetch.requestPaused", "params": request_})
+    assert wrapped(cdp)[2:] == [(CHILD, answer, 3, {"requestId": "r2"} | _fail_reason(answer))]
+    assert blocked == blocks
+
+
+def _fail_reason(method: str) -> dict:
+    return {"errorReason": "BlockedByClient"} if method == "Fetch.failRequest" else {}
+
+
+def test_a_target_nested_in_a_child_is_held_and_judged_through_it():
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached())
+    from_child(session, {"method": "Target.attachedToTarget", "params": attached("G1")})
+
+    def to_grandchild() -> list:
+        out = []
+        for _, method, _, params in wrapped(cdp)[2:]:
+            assert method == "Target.sendMessageToTarget" and params["sessionId"] == "G1"
+            inner = json.loads(params["message"])
+            out.append((inner["method"], inner["id"]))
+        return out
+
+    assert to_grandchild() == [("Fetch.enable", 1), ("Target.setAutoAttach", 2)]
+    for answer in (ANSWERED, ATTACHING):
+        nested = {"sessionId": "G1", "message": json.dumps(answer)}
+        from_child(session, {"method": "Target.receivedMessageFromTarget", "params": nested})
+    assert to_grandchild()[-1] == ("Runtime.runIfWaitingForDebugger", 3)
+    post = first_request(DROP_URL, "POST", body="pid=1", kind="XHR", frame="G")
+    paused_there = {"method": "Fetch.requestPaused", "params": post}
+    nested = {"sessionId": "G1", "message": json.dumps(paused_there)}
+    from_child(session, {"method": "Target.receivedMessageFromTarget", "params": nested})
+    assert to_grandchild()[-1] == ("Fetch.failRequest", 4)
+    assert blocked == [("POST", DROP_URL, "POST is not a navigation", True)]
+
+
+def test_a_target_that_went_away_is_forgotten():
+    session, _, _ = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached())
+    from_child(session, {"method": "Target.attachedToTarget", "params": attached("G1")})
+    assert set(session._child_targets) == {CHILD, "G1"}
+    # A nested target's end is told by its parent; a child's by the page's session.
+    from_child(session, {"method": "Target.detachedFromTarget", "params": {"sessionId": "G1"}})
+    assert set(session._child_targets) == {CHILD}
+    session._on_detached({"sessionId": CHILD, "targetId": "T1"})
+    assert session._child_targets == {}
+    sent = len(cdp.sent)
+    from_child(session, ANSWERED)  # nothing left to run
+    assert len(cdp.sent) == sent
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"sessionId": "nobody", "message": json.dumps(ANSWERED)},
+        {"sessionId": CHILD, "message": "{not json"},
+        {"sessionId": CHILD, "message": "[1]"},
+        {"message": json.dumps(ANSWERED)},
+    ],
+    ids=["unknown-target", "unreadable", "not-an-object", "no-session"],
+)
+def test_a_message_the_hop_guard_cannot_place_is_dropped(event):
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", attached())
+    session._on_child_message("MAIN", event)
+    assert wrapped(cdp) == HOLD and blocked == []
+
+
+@pytest.mark.parametrize(
+    "event",
+    [{}, {"sessionId": 7, "targetInfo": {"type": "iframe"}}, {"sessionId": CHILD}],
+    ids=["empty", "session-not-a-string", "no-target-info"],
+)
+def test_a_target_the_hop_guard_cannot_reach_is_ignored(event):
+    session, _, _ = guarded_session()
+    cdp = _FakeCdp()
+    session._on_attached(cdp, "MAIN", event)
+    assert cdp.sent == [] and session._child_targets == {}
+
+
+def test_a_child_target_that_cannot_be_held_never_runs_and_is_a_block():
+    session, _, blocked = guarded_session()
+    cdp = _FakeCdp(broken=frozenset({"Target.sendMessageToTarget"}))
+    session._on_attached(cdp, "MAIN", attached())
+    from_child(session, ANSWERED)
+    from_child(session, ATTACHING)
+    assert len(cdp.sent) == 1  # the first hold command; never resumed
+    assert blocked == [("TARGET", "iframe", "hop guard could not hold it: target closed", False)]
+
+
+def test_a_child_target_gone_before_it_runs_never_raises():
+    session, _, blocked = guarded_session()
+
+    class GoneOnResume(_FakeCdp):
+        def send(self, method, params=None):
+            result = super().send(method, params)
+            if "runIfWaitingForDebugger" in params["message"]:
+                raise RuntimeError("target closed")
+            return result
+
+    cdp = GoneOnResume()
+    session._on_attached(cdp, "MAIN", attached())
+    from_child(session, ANSWERED)
+    from_child(session, ATTACHING)
+    assert wrapped(cdp) == [*HOLD, RUN] and blocked == []
+
+
+# -- browser-wide: requests that outlive their target ---------------------------
+
+
+def browser_pause(event: dict, session=None) -> tuple[list, list, list]:
+    """Hand ``event`` to the browser-wide session: (CDP commands, sent, blocked)."""
+    fresh, sent, blocked = guarded_session()
+    session = session or fresh
+    session._on_request = lambda *r: sent.append(r)
+    session._on_block = lambda *b: blocked.append(b)
+    cdp = _FakeCdp()
+    session._on_browser_paused(cdp, "MAIN", event)
+    return cdp.methods, sent, blocked
+
+
+@pytest.mark.parametrize(
+    ("event", "blocks"),
+    [
+        (
+            first_request(DROP_URL, "POST", body="pid=1", kind="XHR", frame="F"),
+            [("POST", DROP_URL, "POST is not a navigation", True)],
+        ),
+        (
+            first_request(f"{DROP_URL}?pid=1", kind="Image", frame="F"),
+            [("GET", f"{DROP_URL}?pid=1", "action pattern '/dropplayer'", True)],
+        ),
+        (
+            paused(SAVE_URL, "POST", network_id="n1"),
+            [("POST", SAVE_URL, "redirect would send the POST again", True)],
+        ),
+    ],
+    ids=["frame-post", "frame-action-read", "redirected-post"],
+)
+def test_a_live_targets_request_is_judged_browser_wide_too(event, blocks):
+    # A target can go before its own answer counts, and a frame can leave its
+    # target: the browser-wide session judges every pause with the full guard.
+    assert browser_pause(event) == ([FAIL], [], blocks)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM),
+        first_request(TEAM_URL),
+        first_request(YIMG_URL, kind="Script", frame="F"),
+        first_request(TEAM_URL, "OPTIONS", kind="XHR", headers=PREFLIGHT),
+    ],
+    ids=["lineup-save", "page-read", "yimg-read", "preflight"],
+)
+def test_what_the_guard_allows_goes_on_browser_wide_and_is_not_logged_there(event):
+    # The route hook (or the hop guard, for a hop) logs it; never twice.
+    assert browser_pause(event) == ([CONTINUE], [], [])
+
+
+def test_the_lineup_save_is_judged_browser_wide_against_the_il_slots_just_read():
+    session, _, _ = guarded_session()
+    session._il_players = {"6057": "IL"}
+    body = urlencode([*HIDDEN_FIELDS, ("6057", "Util"), ("5294", "C")])
+    methods, _, blocked = browser_pause(
+        first_request(SAVE_URL, "POST", body=body, headers=FORM), session
+    )
+    assert methods == [FAIL] and [b[:2] for b in blocked] == [("POST", SAVE_URL)]
+
+
+def test_the_browser_wide_session_keeps_no_hop_memory():
+    # Its pause of a request must not make the page's own pause of it read as a hop.
+    session, _, _ = guarded_session()
+    assert browser_pause(first_request(TEAM_URL, network_id="n7"), session)[0] == [CONTINUE]
+    assert session._paused_ids == OrderedDict()
+    # So a lineup POST paused browser-wide first is still the page's first request.
+    post = first_request(SAVE_URL, "POST", body=LINEUP_BODY, headers=FORM, network_id="n8")
+    assert browser_pause(post, session)[0] == [CONTINUE]
+    assert pause(post, session=session)[0] == [CONTINUE]
+
+
+def test_the_browser_wide_session_grants_the_add_page_only_while_it_loads_and_never_disarms():
+    session = BrowserSession("roto", OWN, FAST)
+    # Armed for the route hook alone: not the browser-wide grant.
+    session._armed_add_page = ADD_PAGE_URL
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [FAIL]
+    # While the load runs, granted as the top-frame document, whether or not the
+    # route hook has already let it out; never cleared here.
+    session._armed_add_page = None
+    session._loading_add_page = ADD_PAGE_URL
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [CONTINUE]
+    assert browser_pause(first_request(ADD_PAGE_URL), session)[0] == [CONTINUE]
+    assert session._loading_add_page == ADD_PAGE_URL and session._armed_add_page is None
+    for event in (first_request(ADD_PAGE_URL, frame="IFRAME"), paused(ADD_PAGE_URL)):
+        assert browser_pause(event, session)[0] == [FAIL]
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "answer", "blocks"),
+    [
+        (
+            "POST",
+            DROP_URL,
+            FAIL,
+            [("POST", DROP_URL, "unrouted POST (a keepalive fetch or beacon)", True)],
+        ),
+        (
+            "GET",
+            f"{DROP_URL}?pid=1",
+            FAIL,
+            [("GET", f"{DROP_URL}?pid=1", "unrouted: action pattern '/dropplayer'", True)],
+        ),
+        (
+            "GET",
+            f"{EVIL}/x",
+            FAIL,
+            [("GET", f"{EVIL}/x", "unrouted: foreign host evil.example", False)],
+        ),
+        ("GET", TEAM_URL, CONTINUE, []),
+    ],
+    ids=["post", "action-read", "foreign-read", "allowed-read"],
+)
+def test_a_request_that_outlives_its_target_is_judged_browser_wide(method, url, answer, blocks):
+    # A cross-process frame's keepalive fetch or beacon from pagehide: no networkId.
+    event = paused(url, method, hop=False, kind="Ping", frame="F")
+    # An allowed read is the page session's to log when it sees it too: never here.
+    assert browser_pause(event) == ([answer], [], blocks)

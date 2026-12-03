@@ -137,6 +137,7 @@ def test_droppable_set_list_remove_on_a_scratch_home(home):
         "player": "Danny Wolf",
         "added_by": "owner",
         "until": None,
+        "seen": False,
     }
     assert (home / ".local/share/fantasy-lineups-agent/droppable.json").exists()
     assert cs.list_droppable()["droppable"] == [r["droppable"]]
@@ -177,3 +178,39 @@ def test_status_shows_the_adds_mode(home):
     cfg.parent.mkdir(parents=True)
     cfg.write_text('[adds]\nmode = "shadow"\n')
     assert cs.status()["adds_mode"] == "shadow"
+
+
+def test_set_mode_with_the_adds_target_sets_only_the_adds_mode():
+    r = cs.set_mode("shadow", target="adds")
+    assert r == {"target": "adds", "mode": "shadow", "message": cs._PICKUP}
+    s = cs.status()
+    assert (s["mode"], s["adds_mode"]) == ("shadow", "shadow")
+    assert cs.set_mode("off", target="adds")["mode"] == "off"
+    assert cs.status()["adds_mode"] == "off"
+
+
+def test_adds_live_is_refused_and_bad_targets_and_modes_are_errors():
+    assert "live arrives with #20" in cs.set_mode("live", target="adds")["error"]
+    assert "'on'" in cs.set_mode("on", target="adds")["error"]
+    assert "target must be" in cs.set_mode("shadow", target="h2h")["error"]
+    assert cs.status()["adds_mode"] == "off"
+
+
+def test_set_adds_mode_errors_are_returned_not_raised(monkeypatch):
+    def broken(mode):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(cs, "_set_adds_mode", broken)
+    assert cs.set_mode("shadow", target="adds") == {"error": "read-only"}
+
+
+def test_status_shows_the_last_watch_pass_and_the_add_calls():
+    assert cs.status()["adds"] == {
+        "claude_used_today": 0,
+        "claude_cap": 10,
+        "last_watch_pass": None,
+    }
+    st = StateStore(paths.state_db())
+    st.set_value("adds:last_pass", '{"at": "2026-12-03T02:14:00+01:00", "result": "ok"}')
+    st.close()
+    assert cs.status()["adds"]["last_watch_pass"]["result"] == "ok"

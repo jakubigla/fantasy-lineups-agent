@@ -6,12 +6,14 @@ import json
 import logging
 import urllib.error
 import urllib.parse
+from dataclasses import fields
 from datetime import UTC, date, datetime
 from email.message import Message
 from pathlib import Path
 
 import pytest
 
+from lineups_agent.config import AddsConfig
 from lineups_agent.signals.http import SourceError, get_json
 from lineups_agent.signals.social import (
     COUNTER,
@@ -69,7 +71,11 @@ def key_file(tmp_path):
 
 
 def social(store, key_file, transport, **settings) -> Social:
-    cfg = {"subreddits": ("fantasybball",), "key_file": key_file}
+    cfg = {
+        "subreddits": ("fantasybball",),
+        "scrapecreators_key_file": key_file,
+        "social_daily_calls": 50,
+    }
     return Social(
         SocialSettings(**(cfg | settings)), store, transport=transport, today=lambda: TODAY
     )
@@ -188,7 +194,7 @@ def test_the_daily_cap_stops_calls_and_logs_once(store, key_file, caplog):
         store.bump(COUNTER, TODAY)
     t = Transport()
     with caplog.at_level(logging.WARNING):
-        assert social(store, key_file, t, daily_calls=2).latest(SINCE) == ()
+        assert social(store, key_file, t, social_daily_calls=2).latest(SINCE) == ()
     assert t.requests == []
     assert len(caplog.records) == 1 and "daily cap of 2 calls" in caplog.text
     assert store.count(COUNTER, date(2026, 12, 3)) == 0
@@ -197,7 +203,7 @@ def test_the_daily_cap_stops_calls_and_logs_once(store, key_file, caplog):
 def test_the_cap_is_checked_before_each_call(store, key_file):
     t = Transport(REDDIT)
     subs = ("fantasybball", "nba")
-    posts = social(store, key_file, t, subreddits=subs, daily_calls=1).latest(SINCE)
+    posts = social(store, key_file, t, subreddits=subs, social_daily_calls=1).latest(SINCE)
     assert len(t.requests) == 1 and len(posts) == 24
     assert store.count(COUNTER, TODAY) == 1
 
@@ -217,8 +223,28 @@ def test_nothing_configured_reads_no_key_and_calls_nothing(store, tmp_path, capl
     assert caplog.records == []  # no key was looked for
 
 
-def test_the_default_subreddit_is_fantasybball():
-    assert SocialSettings().subreddits == ("fantasybball",)
+def test_the_settings_come_from_adds_with_one_set_of_names_and_defaults(tmp_path):
+    defaults = SocialSettings.from_config(AddsConfig())
+    assert defaults == SocialSettings(
+        subreddits=("fantasybball",), scrapecreators_key_file=None, social_daily_calls=50
+    )
+    adds = AddsConfig(
+        subreddits=["nba", "fantasybball"],
+        scrapecreators_key_file="~/keys/.env",
+        social_daily_calls=7,
+    )
+    s = SocialSettings.from_config(adds)
+    assert s.subreddits == ("nba", "fantasybball")
+    assert s.scrapecreators_key_file == Path("~/keys/.env").expanduser()
+    assert s.social_daily_calls == 7
+    assert {f.name for f in fields(SocialSettings)} <= {f.name for f in fields(AddsConfig)}
+
+
+def test_from_config_reads_through_the_given_transport(store, key_file):
+    t = Transport(REDDIT)
+    adds = AddsConfig(scrapecreators_key_file=str(key_file))
+    posts = Social.from_config(adds, store, t).latest(SINCE)
+    assert len(t.requests) == 1 and len(posts) == 24
 
 
 # --- the key file ------------------------------------------------------------------------

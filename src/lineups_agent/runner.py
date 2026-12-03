@@ -364,8 +364,10 @@ class _Pass:
         alerts: AlertSink,
         cfg: Config,
         pregame: bool,
+        on_roster: Callable[[LeagueInfo, TeamPage], None] | None = None,
     ) -> None:
         self.session = session
+        self.on_roster = on_roster
         self.account = account
         self.now = now
         self.store = store
@@ -503,6 +505,11 @@ class _Pass:
                 self.gp[lid] = {}
         t = _Target(league, fdate, url, self.gp.get(lid, {}), pregame)
         page = self._parse(t, html)
+        if self.on_roster is not None:
+            try:
+                self.on_roster(league, page)
+            except Exception as exc:  # noqa: BLE001 - upkeep never costs a lineup
+                self._log("roster_hook_failed", {"league": lid, "error": repr(exc)})
         if not _editable(page):  # e.g. today in a "Daily - Tomorrow" league
             self._log(
                 "league_pass",
@@ -995,9 +1002,11 @@ def run_pass(
     cfg: Config,
     pregame: bool = False,
     only_leagues: set[str] | None = None,
+    on_roster: Callable[[LeagueInfo, TeamPage], None] | None = None,
 ) -> list[LeagueOutcome]:
     """One pass over ``leagues`` for ``fdates`` (first = today, the rest pre-set,
-    rules-only). In shadow mode nothing is submitted.
+    rules-only). In shadow mode nothing is submitted. ``on_roster`` sees each team page
+    read (the droppable list's upkeep); its failure is logged and the pass goes on.
 
     ``NeedsLogin`` alerts ``login:<account>`` and returns what was done so far;
     ``PageBudgetExceeded`` and ``BrowserBusy`` stop the pass too.
@@ -1018,6 +1027,7 @@ def run_pass(
         alerts=alerts,
         cfg=cfg,
         pregame=pregame,
+        on_roster=on_roster,
     )
     result = "error"
     try:

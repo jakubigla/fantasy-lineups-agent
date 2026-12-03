@@ -1,5 +1,6 @@
 """Command line entry point (``lineups``): login, discover, run-once, adds-once,
-daemon, status, mode, notes, droppable, install/uninstall and chat-serve."""
+daemon, status, mode, adds-mode, adds-replay, notes, droppable, install/uninstall and
+chat-serve."""
 
 from __future__ import annotations
 
@@ -16,8 +17,8 @@ from pathlib import Path
 from typing import Any, get_args
 from zoneinfo import ZoneInfo
 
-from lineups_agent import adds_once, daemon, paths, runner
-from lineups_agent.adviser.claude import Adviser
+from lineups_agent import adds_once, adds_runner, daemon, paths, runner
+from lineups_agent.adviser.claude import AddAdviser, Adviser
 from lineups_agent.browser.login import login
 from lineups_agent.browser.session import (
     AddDropUnconfirmed,
@@ -34,6 +35,7 @@ from lineups_agent.engine.notes import NotesStore
 from lineups_agent.notify import Alerts
 from lineups_agent.paths import Account
 from lineups_agent.scheduler import fantasy_date
+from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.state import StateStore
 from lineups_agent.yahoo.parsers import ParseError
 
@@ -77,6 +79,13 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="show mode, heartbeat, logins and alerts")
     mode = sub.add_parser("mode", help="switch between shadow and live")
     mode.add_argument("mode", choices=("shadow", "live"))
+    adds_mode = sub.add_parser("adds-mode", help="switch overnight roto adds off or to shadow")
+    adds_mode.add_argument("mode", choices=("off", "shadow", "live"))
+    replay = sub.add_parser("adds-replay", help="re-run the add decisions of a recorded night")
+    replay.add_argument("date", help="the fantasy date (YYYY-MM-DD) of the night")
+    replay.add_argument(
+        "--claude", action="store_true", help="ask the real Claude (counts against its cap)"
+    )
     notes = sub.add_parser("notes", help="manage notes").add_subparsers(
         dest="notes_command", required=True
     )
@@ -410,6 +419,17 @@ def _status() -> int:
     for acct, v in r["logins"].items():
         print(f"login {acct}: " + (f"{v['result']} at {v['at']}" if v else "no pass yet"))
     print(f"claude:  {r['claude']['used_today']}/{r['claude']['cap']} calls today")
+    a = r["adds"]
+    last = a["last_watch_pass"]
+    if last:
+        print(
+            f"adds watch: last pass {last['at']} ({last['result']}): "
+            f"{last.get('events', 0)} events, {last.get('leagues', 0)} leagues read, "
+            f"{last.get('adds', 0)} adds decided; Claude {a['claude_used_today']}/"
+            f"{a['claude_cap']} add calls today"
+        )
+    else:
+        print("adds watch: no pass yet")
     print(f"alerts (24h): {len(r['alerts'])}")
     for a in r["alerts"]:
         tag = "" if a["notified"] else (" (quiet)" if a["sent"] else " (repeat)")
@@ -425,6 +445,43 @@ def _mode(value: str) -> int:
         print(f"error: {r['error']}")
         return 1
     print(f"mode is now {r['mode']}. {r['message']}")
+    return 0
+
+
+def _adds_mode(value: str) -> int:
+    from lineups_agent import chat_server as cs
+
+    r = cs.set_mode(value, target="adds")
+    if "error" in r:
+        print(f"error: {r['error']}")
+        return 1
+    print(f"adds mode is now {r['mode']}. {r['message']}")
+    return 0
+
+
+def _adds_replay(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    fdate = date.fromisoformat(args.date)
+    store = StateStore(paths.state_db()) if args.claude else None
+    try:
+        adviser = (
+            AddAdviser(cfg.claude, store, cfg.adds.claude_daily_cap) if store is not None else None
+        )
+        passes = adds_runner.replay(
+            paths.data_dir() / "nights",
+            fdate,
+            BoxScoreStore().season(),
+            adviser,
+            timeout_s=cfg.claude.day_timeout_s,
+        )
+    finally:
+        if store is not None:
+            store.close()
+    if not passes:
+        print(f"no recorded watch passes for {fdate.isoformat()}")
+        return 1
+    for line in adds_runner.replay_lines(passes):
+        print(line)
     return 0
 
 
@@ -579,6 +636,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _status()
     if args.command == "mode":
         return _mode(args.mode)
+    if args.command == "adds-mode":
+        return _adds_mode(args.mode)
+    if args.command == "adds-replay":
+        return _adds_replay(args)
     if args.command == "notes":
         return _notes(args)
     if args.command == "droppable":
