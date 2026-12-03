@@ -108,23 +108,40 @@ def team_with(side: str, **changes) -> dict:
     return data
 
 
-@pytest.mark.parametrize("periods", [[{"period": 1}], [{"period": 1, "score": "x"}], [None], 7])
-def test_points_by_period_that_cannot_be_read_are_left_out_with_one_line(periods, caplog):
+def unreadable(caplog, data: dict, why: str) -> None:
     with caplog.at_level(logging.WARNING):
-        box = parse_boxscore(team_with("homeTeam", periods=periods))
+        box = parse_boxscore(data)
     assert box.home_periods == () and box.away_periods == (26, 38, 18, 29)
     assert len(box.players) == len(parse_boxscore(boxscore_with()).players)
-    [line] = caplog.messages
-    assert line.startswith("nba.com: could not read MIL's points by period in box score 0022600300")
+    assert caplog.messages == [
+        f"nba.com: could not read MIL's points by period in box score 0022600300 ({why})"
+    ]
 
 
-@pytest.mark.parametrize("periods", [None, "", []])
-def test_no_points_by_period_yet_are_none_and_log_nothing(periods, caplog):
-    with caplog.at_level(logging.WARNING):
-        box = parse_boxscore(team_with("homeTeam", periods=periods))
-    assert box.home_periods == () and caplog.messages == []
+@pytest.mark.parametrize(
+    ("periods", "why"),
+    [
+        ([{"period": 1}], "KeyError: 'score'"),
+        ([{"period": 1, "score": "x"}], "ValueError: invalid literal for int() with base 10: 'x'"),
+        ([None], "TypeError: 'NoneType' object is not subscriptable"),
+        (7, "TypeError: 'int' object is not iterable"),
+        (None, "TypeError: periods is null"),
+    ],
+)
+def test_points_by_period_that_cannot_be_read_are_left_out_with_one_line(periods, why, caplog):
+    unreadable(caplog, team_with("homeTeam", periods=periods), why)
+
+
+def test_a_box_score_without_points_by_period_is_left_out_with_one_line(caplog):
+    # NBA.com renaming or dropping the key: every recorded box score has it on both teams.
     del (data := team_with("homeTeam"))["game"]["homeTeam"]["periods"]
-    assert parse_boxscore(data).home_periods == ()
+    unreadable(caplog, data, "KeyError: 'periods'")
+
+
+def test_no_points_by_period_listed_is_none_and_logs_nothing(caplog):
+    with caplog.at_level(logging.WARNING):
+        box = parse_boxscore(team_with("homeTeam", periods=[]))
+    assert box.home_periods == () and caplog.messages == []
 
 
 SCHEDULE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"

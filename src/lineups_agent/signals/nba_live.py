@@ -192,10 +192,13 @@ def _player(raw: dict, team: str) -> NbaPlayerLine:
 
 
 def _periods(team: dict, game_id: str) -> tuple[int, ...]:
-    """A team's points by period; () when there are none yet, or when they can't be read,
-    which logs one line."""
+    """A team's points by period; () when NBA.com lists none, or when they are missing or
+    can't be read, which logs one line."""
     try:
-        return tuple(int(p["score"]) for p in team.get("periods") or ())
+        periods = team["periods"]
+        if periods is None:
+            raise TypeError("periods is null")
+        return tuple(int(p["score"]) for p in periods)
     except (KeyError, TypeError, ValueError) as e:
         log.warning(
             "nba.com: could not read %s's points by period in box score %s (%s: %s)",
