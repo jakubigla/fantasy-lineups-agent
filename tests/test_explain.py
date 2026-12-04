@@ -76,7 +76,13 @@ def test_applied_bench_note_benches_him():
 
 def test_claude_bench_benches_him():
     rows = [make_row("a", ALL, slot="PG", tip="20:00")]
-    assert why(rows, {"a": "BN"}, answer=answer(bench=["a"])) == {"a": f"{CLAUDE}benched him"}
+    got = why(rows, {"a": "BN"}, answer=answer(bench=["a"]), roto=True)
+    assert got == {"a": f"{CLAUDE}benched him"}
+
+
+def test_claude_bench_is_never_claimed_in_h2h_which_ignores_it_without_a_note():
+    rows = [make_row("a", ALL, slot="PG", tip="20:00")]
+    assert why(rows, {"a": "BN"}, answer=answer(bench=["a"])) == {"a": FIT}
 
 
 def test_roto_floor_sends_his_fill_back_to_bn():

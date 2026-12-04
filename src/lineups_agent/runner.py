@@ -933,7 +933,9 @@ class _Pass:
                 starters=work.starters,
                 notes=self.notes.active(t.fdate, t.league.league_id),
                 ahead=frozenset(s for s, v in pace["slots"].items() if v[2]) if pace else (),
+                roto=t.league.scoring == "roto",
             )
+            texts = {str(n.id): n.text for n in ctx.notes}
             payload = {
                 "league": t.league.league_id,
                 "league_name": t.league.name,
@@ -943,7 +945,7 @@ class _Pass:
                 "rows": detail_rows(page, plan.lineup),
                 "reasons": reasons(page, plan, moves, work.answer, ctx),
                 "advice": work.answer.reason if work.answer is not None else None,
-                "notes_applied": list(plan.notes_applied),
+                "notes_applied": [texts.get(i, i) for i in plan.notes_applied],
                 "kept": {
                     "benched": sorted(plan.kept.benched),
                     "started": sorted(plan.kept.started),

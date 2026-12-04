@@ -37,6 +37,7 @@ class Context:
     starters: Collection[str] = frozenset()  # engine.manual.user_starters
     notes: Sequence[Note] = ()
     ahead: Collection[str] = frozenset()
+    roto: bool = False  # roto honours Claude's bench list without a note; H2H never does
 
 
 def _active(slot: str) -> bool:
@@ -182,8 +183,6 @@ class _Explainer:
         note = self.note(r, ("bench", "guidance"))
         if note is not None:
             return note
-        if r.yahoo_id in self.claude_bench:
-            return f"{CLAUDE}benched him"
         if r.yahoo_id in self.floor:
             rank = _rank(r)
             ranked = f"rank {rank}" if rank is not None else "no rank"
@@ -200,6 +199,8 @@ class _Explainer:
             return f"{CLAUDE}picked {_names(comers)} over him"
         if comers and all(_rank_key(c) < _rank_key(r) for c in comers):
             return f"ranked behind {_names(comers)}, who start"
+        if self.ctx.roto and r.yahoo_id in self.claude_bench:
+            return f"{CLAUDE}benched him"  # no rule explains it: roto honoured Claude's bench
         return FIT
 
     def started(self, r: RosterRow, m: Move) -> str:

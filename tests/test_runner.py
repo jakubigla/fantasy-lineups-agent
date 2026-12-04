@@ -1897,13 +1897,13 @@ def test_detail_carries_the_notes_applied_and_the_kept_choices(store, notes, ale
         make_row("s", ("Util", "BN"), tip="20:00", rank=30),
     ]
     store.save_lineup("L1", FDATE, {"k": "BN", "n": "Util", "s": "BN"})
-    note = notes.add("bench", "n", None, "rest him", FDATE)
+    notes.add("bench", "n", None, "rest him", FDATE)
     session = FakeSession(
         {url(league): synthetic.add(form_page(rows, {"PG": 1, "Util": 1, "BN": 2}))}
     )
     run(session, [league], store, notes, alerts, SHADOW)
     detail = detail_of(store)
-    assert detail["notes_applied"] == [str(note.id)]
+    assert detail["notes_applied"] == ["rest him"]  # the note, not its id
     assert detail["kept"] == {"benched": [], "started": ["k"]}
     assert detail["reasons"]["n"] == "your bench note: rest him"
 
@@ -1960,6 +1960,30 @@ def test_roto_detail_reads_pace_from_the_page(store, notes, alerts, synthetic):
     session = FakeSession({url(league): synthetic.add(page, {"Util": (60, 82)})})
     run(session, [league], store, notes, alerts, SHADOW)
     assert detail_of(store)["reasons"] == {"f": "Util is ahead of games-played pace"}
+
+
+@pytest.mark.parametrize(("roto", "expected"), [(True, True), (False, False)])
+def test_detail_tells_the_reasons_which_scoring_the_league_has(
+    store, notes, alerts, synthetic, monkeypatch, roto, expected
+):
+    seen = []
+    real = runner.reasons
+
+    def spy(page, plan, moves, answer, ctx):
+        seen.append(ctx.roto)
+        return real(page, plan, moves, answer, ctx)
+
+    monkeypatch.setattr(runner, "reasons", spy)
+    if roto:
+        league = roto_league()
+        store.save_fills("R1", FDATE, Fills(frozenset({"f"}), frozenset()))
+        rows = [make_row("f", ("Util", "BN"), slot="Util", tip="20:00", rank=120)]
+        page = form_page(rows, {"PG": 1, "Util": 1, "BN": 2}, league_id="R1")
+        session = FakeSession({url(league): synthetic.add(page, {"Util": (60, 82)})})
+        run(session, [league], store, notes, alerts, SHADOW)
+    else:
+        live_out_sub(store, notes, alerts, synthetic)
+    assert seen == [expected]
 
 
 def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monkeypatch):
