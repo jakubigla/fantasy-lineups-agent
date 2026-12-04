@@ -83,8 +83,8 @@ def log(store, kind, payload, minutes=0, account="h2h"):
     store.log(kind, {"account": account, **payload}, NOW - timedelta(hours=2, minutes=-minutes))
 
 
-def build(store, st=None, now=NOW):
-    return model.build(model.snapshot(store, st or status(), now, TZ))
+def build(store, st=None, now=NOW, on_ac=True):
+    return model.build(model.snapshot(store, st or status(), now, TZ, on_ac=lambda: on_ac))
 
 
 def judge(store, key, verdict="agree", league="1001", account="h2h", kind="lineup", minute=0):
@@ -354,6 +354,18 @@ def test_the_header_reads_status_and_shows_only_must_act_alerts_in_full(store):
     assert h.other_alerts == 2
 
 
+@pytest.mark.parametrize(("on_ac", "shown"), [(True, []), (False, ["battery"])])
+def test_a_battery_alert_is_over_once_the_mac_is_on_ac(store, on_ac, shown):
+    alert = {"key": "battery", "title": "Laptop on battery", "body": "plug it in", "at": "2026-12-03T20:02:00+01:00"}  # fmt: skip
+    h = build(store, status(alerts=[alert]), on_ac=on_ac).header
+    assert [a.key for a in h.must_act] == shown and h.other_alerts == 0
+
+
+def test_the_snapshot_asks_pmset_whether_the_mac_is_on_ac(store, monkeypatch):
+    monkeypatch.setattr(model.power, "on_ac_power", lambda: False)
+    assert model.snapshot(store, status(), NOW, TZ).on_ac is False
+
+
 def test_the_header_names_a_busy_step_and_a_daemon_that_is_gone(store):
     busy = build(
         store, status(daemon={"state": "busy", "busy": "watch", "busy_s": 90, "heartbeat_age_s": 5})
@@ -561,10 +573,12 @@ def test_the_droppable_list_is_the_roto_leagues_own_or_none_when_unreadable(stor
         Droppable(2, "2002", "Player N", "agent"),
         Droppable(3, "1001", "Player O", "owner"),  # an H2H league has no adds
     ]
-    cp = model.build(model.snapshot(store, status(), NOW, TZ, droppable=rows, adds_cap=1))
+    cp = model.build(
+        model.snapshot(store, status(), NOW, TZ, droppable=rows, adds_cap=1, on_ac=lambda: True)
+    )
     assert [d.player for d in cp.league("roto", "2001").droppable] == ["Player M"]
     assert cp.league("h2h", "1001").droppable == () and cp.adds_cap == 1
-    gone = model.build(model.snapshot(store, status(), NOW, TZ, droppable=None))
+    gone = model.build(model.snapshot(store, status(), NOW, TZ, droppable=None, on_ac=lambda: True))
     assert gone.league("roto", "2001").droppable is None
 
 

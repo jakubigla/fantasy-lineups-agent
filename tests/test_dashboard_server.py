@@ -34,6 +34,7 @@ KEY = lineup_key("h2h", "1001", FD, MOVES)
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    monkeypatch.setattr("lineups_agent.power.on_ac_power", lambda: True)  # no pmset in tests
     return tmp_path
 
 

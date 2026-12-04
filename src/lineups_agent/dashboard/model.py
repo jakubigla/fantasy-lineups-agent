@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from lineups_agent import power
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.models import BENCH, IL_SLOTS, Verdict
 from lineups_agent.notify import NOTIFY_KEYS
@@ -404,6 +405,7 @@ class Snapshot:
     settings: Mapping[str, str] | None = None
     droppable: Sequence[Droppable] | None = ()
     adds_cap: int = ADDS_CAP
+    on_ac: bool = True  # the Mac is on AC power now: a battery alert is over
 
 
 def snapshot(
@@ -415,8 +417,10 @@ def snapshot(
     *,
     droppable: Sequence[Droppable] | None = (),
     adds_cap: int = ADDS_CAP,
+    on_ac: Callable[[], bool] = lambda: power.on_ac_power(),
 ) -> Snapshot:
-    """Read the cockpit's inputs from the state DB."""
+    """Read the cockpit's inputs from the state DB, and whether the Mac is on AC (``on_ac``,
+    ``pmset``)."""
     day = now.astimezone(tz).date()  # the page counters' day
     return Snapshot(
         events=store.events(now - WINDOW, KINDS),
@@ -429,6 +433,7 @@ def snapshot(
         settings=store.latest_settings((now - WINDOW).date()),
         droppable=droppable,
         adds_cap=adds_cap,
+        on_ac=on_ac(),
     )
 
 
@@ -928,8 +933,11 @@ def _must_act(key: str) -> bool:
     return key in NOTIFY_KEYS or key.startswith(MUST_ACT_PREFIXES)
 
 
-def _resolved(key: str, at: datetime, ok_since: dict[str, datetime]) -> bool:
-    """A login alert is over once a later pass of that account went through."""
+def _resolved(key: str, at: datetime, ok_since: dict[str, datetime], on_ac: bool) -> bool:
+    """A login alert is over once a later pass of that account went through; the battery
+    alert once the Mac is on AC power."""
+    if key == "battery":
+        return on_ac
     account = key.removeprefix("login:")
     return key.startswith("login:") and account in ok_since and ok_since[account] > at
 
@@ -955,7 +963,7 @@ def _header(snap: Snapshot, tz: ZoneInfo) -> Header:
         key = a["key"] or ""
         if not _must_act(key):
             others += 1
-        elif not _resolved(key, _at(a["at"], tz), ok_since):  # type: ignore[arg-type]
+        elif not _resolved(key, _at(a["at"], tz), ok_since, snap.on_ac):  # type: ignore[arg-type]
             latest[key] = a
     must = tuple(
         AlertView(a["key"], a["title"] or "", a.get("body") or "", _at(a["at"], tz))  # type: ignore[arg-type]
