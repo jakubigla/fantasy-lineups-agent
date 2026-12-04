@@ -93,7 +93,8 @@ def _header(h: Header, now: datetime) -> str:
     beat = f" {_ago(h.heartbeat_age_s)}" if h.heartbeat_age_s is not None else ""
     logins = "".join(
         f'<span class="pair"><span class="lamp {_lamp(lg.result or "")}"></span>'
-        f'<span class="v">{_e(lg.account)}</span><span class="dim">{_e(_login_word(lg.result))}</span></span>'
+        f'<span class="v">{_e(lg.account)}</span><span class="dim">{_e(_login_word(lg.result))}'
+        f"{_e(' · ' + _when(lg.at, now)) if lg.at else ''}</span></span>"
         for lg in h.logins
     )
     pages = "".join(
@@ -128,7 +129,7 @@ def _header(h: Header, now: datetime) -> str:
 </ul>
 </div>
 <dl class="stats">
-<div><dt>Yahoo logins</dt><dd>{logins}</dd></div>
+<div><dt>Last lineup pass</dt><dd>{logins}</dd></div>
 <div><dt>Claude calls today</dt><dd><span class="v num">{h.claude_used}</span><span class="of">of {h.claude_cap}</span></dd></div>
 <div><dt>Yahoo pages today</dt><dd>{pages}<span class="of">of {h.page_cap} each</span></dd></div>
 <div><dt>Last adds watch</dt><dd>{watch}</dd></div>

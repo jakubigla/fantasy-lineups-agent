@@ -109,6 +109,7 @@ def test_the_header_shows_the_mode_the_daemon_logins_and_usage():
     assert "Lineups cockpit" in body and "mode-shadow" in body
     assert "daemon running" in body and "40s ago" in body
     assert "logged in" in body and "login needed" in body
+    assert "Last lineup pass" in body and f"logged in · {NOW:%H:%M}" in body  # story 2: freshness
     assert ">119<" in body and ">492<" in body and "of 600 each" in body
     assert "of 20" in body and "no pass yet" in body
 
