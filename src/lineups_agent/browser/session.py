@@ -93,11 +93,12 @@ Its limits:
   at startup. The tests show none of them reaching anything; Chrome could tie them
   to another setting in a later version.
 - That a 103 Early Hints response starts nothing rests on Chrome's switches that turn
-  HTTP/2 and QUIC off, and on Chrome ignoring a 103 over HTTP/1.1 (a feature, off by
-  default, would turn them on there). The tests show a 103 over HTTP/1.1 starting no
-  request or connection, and no QUIC even where Chrome is told to use it, on the
-  Chrome ``tested_chrome`` names. Only Yahoo's server can send a 103, for a top-frame
-  navigation; no page script can.
+  HTTP/2 and QUIC off, and on Chrome ignoring a 103 over HTTP/1.1, which the session
+  pins by turning ``EnableEarlyHintsOnHttp11`` off (``DISABLED_FEATURES``) over any
+  variations seed. The tests show a 103 over HTTP/1.1 starting no request or
+  connection, with or without a seed that turns that feature on, and no QUIC even
+  where Chrome is told to use it, on the Chrome ``tested_chrome`` names. Only Yahoo's
+  server can send a 103, for a top-frame navigation; no page script can.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -129,7 +130,7 @@ import random
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -190,8 +191,35 @@ IGNORE_CERTIFICATE_ERRORS_ARG = "--ignore-certificate-errors"
 # Every connection over HTTP/1.1: no HTTP/2, no HTTP/3 (QUIC). Chrome acts on a 103 Early
 # Hints response to a top-frame navigation over either, fetching its preloads and opening
 # its preconnects from the browser process, unseen by the route hook and every Fetch
-# session; over HTTP/1.1 it ignores one (#49).
+# session; over HTTP/1.1 it ignores one while EnableEarlyHintsOnHttp11 is off
+# (DISABLED_FEATURES) (#49).
 HTTP1_ONLY_ARGS = ("--disable-http2", "--disable-quic")
+# Playwright's own --disable-features list (playwright 1.65.2, chromiumSwitches.ts), in its
+# order: Chrome reads only the last --disable-features, so the session hands Playwright's
+# argument back with its own features added (``disable_features_args``). A test checks it
+# against what the installed Playwright passes.
+PLAYWRIGHT_DISABLED_FEATURES = (
+    "AvoidUnnecessaryBeforeUnloadCheckSync",
+    "DestroyProfileOnBrowserClose",
+    "HttpsUpgrades",
+    "HttpsFirstBalancedModeAutoEnable",
+    "LensOverlay",
+    "MediaRouter",
+    "PaintHolding",
+    "ThirdPartyStoragePartitioning",
+    "AvoidCorsURLLoaderRestartOnRedirect",
+    "TcpPortRandomizationWin",
+    "OptimizationHints",
+    "NetworkTimeServiceQuerying",
+    "AimEnabled",
+    "PreconnectToSearch",
+    "msForceBrowserSignIn",
+    "msEdgeUpdateLaunchServicesPreferredVersion",
+)
+# Chrome features the session turns off, whatever a variations seed stored in the profile
+# (the login window's plain Chrome may fetch one) says: EnableEarlyHintsOnHttp11 would
+# make Chrome act on a 103 over HTTP/1.1 too (#49).
+DISABLED_FEATURES = ("EnableEarlyHintsOnHttp11",)
 # Chrome's "open the New Tab page" startup setting: never restore previous tabs.
 RESTORE_NEW_TAB_PAGE = 5
 # Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender,
@@ -442,6 +470,16 @@ class ProfileLock:
 
 def chrome_binary() -> Path:
     return Path(os.environ.get(CHROME_ENV) or CHROME_BIN)
+
+
+def disable_features_args(features: Iterable[str]) -> tuple[str, str]:
+    """Playwright's own ``--disable-features`` argument, to leave out (``ignore_default_args``),
+    and the one to pass instead: Playwright's features, then each of ``features`` not among
+    them. Chrome reads only the last ``--disable-features``, so a second one would turn
+    Playwright's features back on."""
+    own = ",".join(PLAYWRIGHT_DISABLED_FEATURES)
+    merged = ",".join(dict.fromkeys([*PLAYWRIGHT_DISABLED_FEATURES, *features]))
+    return f"--disable-features={own}", f"--disable-features={merged}"
 
 
 class MissingRoster(ValueError):
@@ -866,13 +904,14 @@ class BrowserSession:
             disable_session_restore(profile)
             playwright = sync_playwright().start()
             stack.callback(playwright.stop)
+            playwrights_features, features = disable_features_args(DISABLED_FEATURES)
             options: dict[str, Any] = {
                 "executable_path": str(chrome_binary()),
                 "headless": True,
                 "service_workers": "block",  # route() cannot see SW traffic
-                "ignore_default_args": [MOCK_KEYCHAIN_ARG],
+                "ignore_default_args": [MOCK_KEYCHAIN_ARG, playwrights_features],
             }
-            args = list(HTTP1_ONLY_ARGS)
+            args = [*HTTP1_ONLY_ARGS, features]
             if self._proxy is not None:
                 options["proxy"] = self._proxy
             if self._ignore_https_errors:

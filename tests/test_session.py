@@ -12,6 +12,7 @@ everything to that server, so its redirects are a real server's, not fulfilled o
 
 import base64
 import dataclasses
+import gzip
 import json
 import os
 import shlex
@@ -1476,13 +1477,11 @@ def test_a_check_page_that_is_no_secure_context_starts_no_session(home, proxy, m
     assert stub.seen == [] and not any(CHECK_HOST in seen for seen in LocalProxy.seen)
 
 
-class _NetLoggedPlaywright:
-    """sync_playwright() whose Chrome writes a net log to ``path`` and resolves no host
-    (every lookup fails inside Chrome, so none leaves the machine, while the log still
-    records each one Chrome asks for)."""
+class _ArgsPlaywright:
+    """sync_playwright() whose Chrome also gets ``args``, after the session's own."""
 
-    def __init__(self, path: Path) -> None:
-        self.args = [f"--log-net-log={path}", "--host-resolver-rules=MAP * ~NOTFOUND"]
+    def __init__(self, *args: str) -> None:
+        self.args = list(args)
 
     def start(self):
         playwright = real_sync_playwright().start()
@@ -1493,6 +1492,15 @@ class _NetLoggedPlaywright:
 
         chromium = SimpleNamespace(launch_persistent_context=logged)
         return SimpleNamespace(chromium=chromium, stop=playwright.stop)
+
+
+class _NetLoggedPlaywright(_ArgsPlaywright):
+    """sync_playwright() whose Chrome writes a net log to ``path`` and resolves no host
+    (every lookup fails inside Chrome, so none leaves the machine, while the log still
+    records each one Chrome asks for)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"--log-net-log={path}", "--host-resolver-rules=MAP * ~NOTFOUND")
 
 
 def _looked_up_or_connected(netlog: Path) -> set[str]:
@@ -1819,10 +1827,58 @@ def early_hints(proxy, yahoo_cert, monkeypatch):
     return proxy
 
 
+def _varint(n: int) -> bytes:
+    out = b""
+    while True:
+        low, n = n & 0x7F, n >> 7
+        out += bytes([low | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _field(number: int, value: int | str | bytes) -> bytes:
+    if isinstance(value, int):
+        return _varint(number << 3) + _varint(value)
+    data = value.encode() if isinstance(value, str) else value
+    return _varint(number << 3 | 2) + _varint(len(data)) + data
+
+
+def variations_seed(path: Path, feature: str) -> list[str]:
+    """Write an unsigned variations seed with one study that turns ``feature`` on for every
+    client, as a Google field trial stored in the profile would; return the Chrome
+    arguments that load it."""
+    experiment = _field(1, "Enabled") + _field(2, 100) + _field(12, _field(1, feature))
+    platforms = b"".join(_field(5, platform) for platform in range(12))
+    study = (
+        _field(1, f"Test{feature}")
+        + _field(7, 0)  # session consistency
+        + _field(8, "Enabled")
+        + _field(9, experiment)
+        + _field(10, platforms)
+    )
+    seed = gzip.compress(_field(1, "test") + _field(2, study))
+    path.write_text(
+        json.dumps(
+            {
+                "variations_compressed_seed": base64.b64encode(seed).decode(),
+                "variations_seed_signature": "",
+            }
+        )
+    )
+    return [f"--variations-test-seed-path={path}", "--accept-empty-variations-seed-signature"]
+
+
 @pytest.mark.browser
-def test_a_103_early_hint_starts_no_request_or_connection_unjudged(home, early_hints):
+@pytest.mark.parametrize("seeded", [False, True], ids=["no-seed", "seed-turns-103-on-over-http1"])
+def test_a_103_early_hint_starts_no_request_or_connection_unjudged(
+    home, early_hints, monkeypatch, seeded
+):
     # Chrome fetched the 103's preloads from the browser process, past the route hook and
-    # every Fetch session, and opened its preconnects with preloading off (#49).
+    # every Fetch session, and opened its preconnects with preloading off (#49). Over
+    # HTTP/1.1 it did the same once a stored variations seed turned EnableEarlyHintsOnHttp11 on.
+    if seeded:
+        seed = variations_seed(home / "seed.json", "EnableEarlyHintsOnHttp11")
+        monkeypatch.setattr(session_mod, "sync_playwright", lambda: _ArgsPlaywright(*seed))
     page = TEAM_HTML.replace("</body>", f"<script>fetch('{HINTS_RAN}');</script></body>")
     stub = Stub({TEAM_URL: html(page), HINTS_RAN: html("ran")}, real=True)
     routed: list[str] = []
@@ -3362,13 +3418,16 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home
     chrome = fake_chrome(monkeypatch)
     with BrowserSession("h2h", OWN, FAST):
         pass
-    # HTTP/1.1 only: Chrome acts on a 103 Early Hints over HTTP/2 or HTTP/3, unseen.
+    # HTTP/1.1 only: Chrome acts on a 103 Early Hints over HTTP/2 or HTTP/3, unseen; and
+    # not over HTTP/1.1 either, whatever a variations seed says. Playwright's own
+    # --disable-features is passed back with that feature added.
+    playwrights, merged = session_mod.disable_features_args(["EnableEarlyHintsOnHttp11"])
     assert chrome.options == {
         "executable_path": "/chrome",
         "headless": True,
         "service_workers": "block",
-        "ignore_default_args": ["--use-mock-keychain"],
-        "args": ["--disable-http2", "--disable-quic"],
+        "ignore_default_args": ["--use-mock-keychain", playwrights],
+        "args": ["--disable-http2", "--disable-quic", merged],
     }
     proxy = {"server": "http://127.0.0.1:1"}
     seams = fake_chrome(monkeypatch)
@@ -3379,8 +3438,50 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home
         **chrome.options,
         "proxy": proxy,
         "ignore_https_errors": True,
-        "args": ["--disable-http2", "--disable-quic", "--ignore-certificate-errors"],
+        "args": ["--disable-http2", "--disable-quic", merged, "--ignore-certificate-errors"],
     }
+
+
+def test_disable_features_args_name_each_feature_once():
+    own, merged = session_mod.disable_features_args(["MediaRouter", "Extra", "Extra"])
+    playwrights = list(session_mod.PLAYWRIGHT_DISABLED_FEATURES)
+    assert own == "--disable-features=" + ",".join(playwrights)
+    assert merged == "--disable-features=" + ",".join([*playwrights, "Extra"])
+
+
+def chrome_recording_argv(folder: Path) -> tuple[Path, Path]:
+    """A stand-in Chrome that writes the arguments it was started with to a file and exits,
+    so a launch fails right after: (the executable, that file)."""
+    argv = folder / "argv.txt"
+    chrome = folder / "chrome"
+    chrome.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(str(argv))}\nexit 1\n")
+    chrome.chmod(0o755)
+    return chrome, argv
+
+
+def disabled_features(argv: Path) -> list[list[str]]:
+    """Each --disable-features argument Chrome got, as its list of features."""
+    prefix = "--disable-features="
+    lines = argv.read_text().splitlines()
+    return [line.removeprefix(prefix).split(",") for line in lines if line.startswith(prefix)]
+
+
+def test_the_session_keeps_every_feature_playwright_turns_off_and_adds_its_own(
+    home, tmp_path, monkeypatch
+):
+    # Chrome reads only the last --disable-features: a second one would turn Playwright's
+    # features (no network-time or search preconnects, no CORS-redirect restarts) back on.
+    chrome, argv = chrome_recording_argv(tmp_path)
+    with real_sync_playwright() as playwright, suppress(PlaywrightError):
+        playwright.chromium.launch_persistent_context(
+            str(tmp_path / "plain"), executable_path=str(chrome), headless=True
+        )
+    (playwrights,) = disabled_features(argv)  # what the installed Playwright passes
+    monkeypatch.setenv(session_mod.CHROME_ENV, str(chrome))
+    with pytest.raises(PlaywrightError):
+        BrowserSession("h2h", OWN, FAST).__enter__()
+    (features,) = disabled_features(argv)  # one, and every one of Playwright's is in it
+    assert features == [*playwrights, "EnableEarlyHintsOnHttp11"]
 
 
 EVERY_REQUEST = {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}
