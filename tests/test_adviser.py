@@ -26,7 +26,6 @@ from lineups_agent.adviser.claude import (
     MAX_SAYS_CHARS,
     MAX_SOURCES,
     MAX_TITLE_CHARS,
-    MAX_WEB_READS,
     NO_H2H_ADVISOR,
     AddAdviser,
     AdviceAnswer,
@@ -37,6 +36,7 @@ from lineups_agent.adviser.claude import (
 from lineups_agent.adviser.packet import build_packet, packet_hash
 from lineups_agent.config import ClaudeConfig
 from lineups_agent.engine.notes import Note
+from lineups_agent.engine.validate import check_sources
 from lineups_agent.models import (
     AddAnswer,
     ChoicePoint,
@@ -1020,8 +1020,8 @@ def test_only_a_tools_own_successful_result_enters_the_tool_log():
     )
 
 
-def test_the_tool_log_keeps_each_url_once_fetched_first_capped_and_titles_cut():
-    many = [f"https://a.example.com/{n}" for n in range(MAX_WEB_READS + 5)]
+def test_the_tool_log_keeps_each_url_once_fetched_first_and_titles_cut():
+    many = [f"https://a.example.com/{n}" for n in range(65)]
     text = _lines(
         _use("s1", "WebSearch", query="q"),
         _seen("s1", _found(*many, "https://a.example.com/" + "x" * 3000, title="T" * 500)),
@@ -1030,9 +1030,28 @@ def test_the_tool_log_keeps_each_url_once_fetched_first_capped_and_titles_cut():
         END,
     )
     _, web = parse_stream(text)
-    assert len(web) == MAX_WEB_READS and web[0] == WebRead("fetch", many[3])
+    assert len(web) == len(many) and web[0] == WebRead("fetch", many[3])
     assert [w.url for w in web[1:4]] == many[:3] and len({w.url for w in web}) == len(web)
     assert all(len(w.title) == MAX_TITLE_CHARS for w in web[1:])
+
+
+def test_a_search_result_past_what_a_decision_records_still_backs_a_citation():
+    """Real searches return about 25 URLs each: three of them cross the record's cap, and a
+    page the third returned is still one the call saw."""
+    text = _lines(
+        *(
+            m
+            for n in range(3)
+            for m in (
+                _use(f"s{n}", "WebSearch", query="q"),
+                _seen(f"s{n}", _found(*(f"https://news.example.com/{n}/{i}" for i in range(25)))),
+            )
+        ),
+        END,
+    )
+    _, web = parse_stream(text)
+    cited = Source("web", "https://news.example.com/2/24", "says")
+    assert len(web) == 75 and check_sources((cited,), {"posts": []}, web)[0].verified
 
 
 def test_a_url_too_long_to_cite_stays_out_of_the_tool_log():

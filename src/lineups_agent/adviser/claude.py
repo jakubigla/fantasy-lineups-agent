@@ -180,11 +180,12 @@ ADD_ANSWER_SCHEMA: dict = {
     "additionalProperties": False,
 }
 # Kept of an answer and its tool log: the first sources, each line cut; the call's fetched
-# pages, then its search results, each URL once, URLs and titles only.
+# pages, then its search results, each URL once (none longer than a ref may be), URLs and
+# titles only. The whole log is what citations are checked against; the decision's record
+# keeps a capped part of it (``adds_runner.WEB_KEPT``).
 MAX_SOURCES = 10
 MAX_SAYS_CHARS = 300
 MAX_REF_CHARS = 2048
-MAX_WEB_READS = 60
 MAX_TITLE_CHARS = 200
 
 ADD_INSTRUCTIONS = """\
@@ -292,7 +293,7 @@ def _answer(out: object, stdout: str) -> object:
 def parse_stream(stdout: str) -> tuple[object, tuple[WebRead, ...]]:
     """A ``stream-json`` run's last ``result`` object and its tool log: each page a
     WebFetch read (2xx only) and each URL a WebSearch returned, fetched pages first, each
-    URL once, at most ``MAX_WEB_READS``. A line that is not a JSON object is skipped; a
+    URL once, none longer than ``MAX_REF_CHARS``. A line that is not a JSON object is skipped; a
     stream with no ``result`` (cut short) is ``_Fallback("unparsable")``."""
     calls: dict[str, tuple[str, object]] = {}  # tool_use id -> (tool, input)
     fetched: list[WebRead] = []
@@ -328,7 +329,7 @@ def parse_stream(stdout: str) -> tuple[object, tuple[WebRead, ...]]:
     for read in (*fetched, *found):
         if len(read.url) <= MAX_REF_CHARS:
             log.setdefault(read.url, read)
-    return result, tuple(log.values())[:MAX_WEB_READS]
+    return result, tuple(log.values())
 
 
 def _blocks(msg: dict) -> list[dict]:

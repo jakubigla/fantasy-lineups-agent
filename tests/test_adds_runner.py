@@ -51,6 +51,7 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import AddsConfig, Config
+from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
 from lineups_agent.models import AddAnswer, Event, SocialPost, Source, WebRead
@@ -1683,6 +1684,38 @@ def test_a_decision_claude_was_asked_for_logs_what_it_decided_on(home):
 
 def test_a_decision_claude_was_not_asked_for_logs_no_inputs(home):
     assert adds_runner._inputs(None) is None
+
+
+def test_a_decision_records_the_tool_logs_first_urls_and_every_cited_one_past_them(home):
+    seen = tuple(
+        WebRead("search", f"https://news.example.com/{i}", f"title {i}") for i in range(75)
+    )
+    cited = Source("web", seen[-1].url + "/", "Turner is out")  # normalized as checked
+    unseen = Source("web", "https://made.example/up", "invented")
+    said = replace(ANSWER, sources=(cited, unseen), web=seen)
+    w = World(home, adviser=Adviser(said))
+    (d,) = w.run().decisions
+    assert d.decision.add is not None and d.decision.sources[0].verified
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    kept = [x["url"] for x in logged["payload"]["web"]]
+    assert kept == [x.url for x in seen[: adds_runner.WEB_KEPT]] + [seen[-1].url]
+    # The answer keeps the whole log, so a replay checks the citation the same way.
+    (_, (again,)) = replay(home / "nights", FDATE, ())[0]
+    assert again.decision.sources == d.decision.sources
+    # On the card: the cited page past the cap, as a verified source with its link.
+    status = {
+        "mode": "shadow",
+        "adds_mode": "shadow",
+        "alerts": [],
+        "daemon": {"state": "running", "heartbeat_age_s": 1},
+        "logins": {"h2h": None, "roto": None},
+        "claude": {"used_today": 1, "cap": 20},
+        "adds": {"last_watch_pass": None, "pages": {"cap": 600}},
+    }
+    snap = dashboard.snapshot(w.store, status, NOW, WARSAW, on_ac=lambda: True)
+    (card,) = dashboard.build(snap).cards
+    first = card.sources[0]
+    assert (first.url, first.verified, first.by) == (cited.ref, True, "news.example.com")
 
 
 def test_a_decision_records_its_checked_sources_drop_reason_and_tool_log(home):
