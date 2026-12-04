@@ -1,6 +1,6 @@
 ---
 name: lineups
-description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "adds live", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop". Stores notes the agent follows and the droppable list, reads status and last night's summary, switches shadow/live and the overnight adds mode (off/shadow/live). This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "adds live", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop", "open the dashboard", "show me what you'd do", "let me judge the plans". Stores notes the agent follows and the droppable list, reads status and last night's summary, opens the cockpit to judge the agent's plans, switches shadow/live and the overnight adds mode (off/shadow/live). This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
 ---
 
 # Lineups agent chat
@@ -67,6 +67,20 @@ so re-acquiring him never makes him droppable again: list him again if he should
   ("Overnight adds (live)") each line is what it added and dropped and why, or why a save did not
   hold, with the outcome in brackets; each roster change also raised a `roster:` notification.
 - "what did the lineup agent do last night" -> `last_night()`. Summarise its Markdown and give the path.
+
+## The cockpit
+
+- "open the dashboard", "open the cockpit", "show me what you'd do", "let me judge the plans",
+  "what would you change tonight" -> `open_dashboard()`. It starts the local cockpit server if
+  none runs, opens it in the user's browser and returns the URL. Give the URL in one line, e.g.
+  "Opened the cockpit: <url>", so they can open it again; if `opened` is false, say the browser
+  did not open and to use the link.
+- The cockpit shows each plan the agent would make (shadow) or made (live) with a reason per move
+  and the roster before and after, plus the roto adds, for the user to mark Agree or "I'd do it
+  differently". Their verdicts and agreement rate stay in the cockpit: they change nothing the
+  agent does, and this chat does not read or set them.
+- If the result has `error`, say so plainly; `uv run lineups dashboard` in a terminal does the
+  same and prints the URL.
 
 ## Going live
 

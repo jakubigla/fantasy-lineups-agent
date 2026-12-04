@@ -42,3 +42,12 @@ def summaries_dir() -> Path:
 
 def log_file() -> Path:
     return data_dir() / "agent.log"
+
+
+def dashboard_file() -> Path:
+    """The running cockpit server's pid, port, token and start (``dashboard.server``)."""
+    return data_dir() / "dashboard.json"
+
+
+def dashboard_log() -> Path:
+    return data_dir() / "dashboard.log"
