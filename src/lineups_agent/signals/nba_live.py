@@ -12,10 +12,11 @@ Shapes, from recorded responses (``tests/fixtures/nba/``): the scoreboard is
 ``homeTeam``/``awayTeam`` each holding ``teamTricode`` and ``players``. A player row has
 ``starter`` ("1"/"0"), ``status`` ("ACTIVE"/"INACTIVE"), ``oncourt``/``played`` ("1"/"0"),
 ``position`` (starters only), ``notPlayingReason``/``notPlayingDescription`` when he sits,
-and ``statistics`` with ``minutes`` as an ISO 8601 duration ("PT14M54.00S"). A final box
-score read days later can leave out the players who were inactive. The schedule is
-``{"leagueSchedule": {"gameDates": [{"games": [...]}]}}``; a game there has
-``gameDateTimeUTC`` for its tip, and no team tricodes until its teams are known.
+and ``statistics`` with ``minutes`` as an ISO 8601 duration ("PT14M54.00S"). A box score's
+team also has ``periods``, each with its ``score``; periods that can't be read are left out
+with one log line, not an error. A final box score read days later can leave out the players who were
+inactive. The schedule is ``{"leagueSchedule": {"gameDates": [{"games": [...]}]}}``; a game
+there has ``gameDateTimeUTC`` for its tip, and no team tricodes until its teams are known.
 """
 
 import logging
@@ -190,6 +191,25 @@ def _player(raw: dict, team: str) -> NbaPlayerLine:
     )
 
 
+def _periods(team: dict, game_id: str) -> tuple[int, ...]:
+    """A team's points by period; () when NBA.com lists none, or when they are missing or
+    can't be read, which logs one line."""
+    try:
+        periods = team["periods"]
+        if periods is None:
+            raise TypeError("periods is null")
+        return tuple(int(p["score"]) for p in periods)
+    except (KeyError, TypeError, ValueError) as e:
+        log.warning(
+            "nba.com: could not read %s's points by period in box score %s (%s: %s)",
+            team.get("teamTricode"),
+            game_id,
+            type(e).__name__,
+            e,
+        )
+        return ()
+
+
 def parse_boxscore(data: Any) -> NbaBoxScore:
     try:
         raw = data["game"]
@@ -198,6 +218,11 @@ def parse_boxscore(data: Any) -> NbaBoxScore:
             for side in ("awayTeam", "homeTeam")
             for p in raw[side].get("players", [])
         )
-        return NbaBoxScore(game=_game(raw), players=players)
+        return NbaBoxScore(
+            game=_game(raw),
+            players=players,
+            home_periods=_periods(raw["homeTeam"], str(raw["gameId"])),
+            away_periods=_periods(raw["awayTeam"], str(raw["gameId"])),
+        )
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise SourceError(f"box score layout changed ({type(e).__name__}: {e})") from None

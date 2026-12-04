@@ -440,6 +440,8 @@ def _box_from(raw: dict) -> NbaBoxScore:
     return NbaBoxScore(
         game=_game_from(raw["game"]),
         players=tuple(NbaPlayerLine(**p) for p in raw["players"]),
+        home_periods=tuple(raw.get("home_periods", ())),
+        away_periods=tuple(raw.get("away_periods", ())),
     )
 
 

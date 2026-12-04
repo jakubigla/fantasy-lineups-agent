@@ -98,6 +98,50 @@ def test_boxscore_reads_starters_minutes_and_who_sat():
     assert by_name["Kenrich Williams"].fouls == 5
     burries = by_name["Brayden Burries"]
     assert (burries.fgm, burries.fga, burries.ftm, burries.fta) == (6, 15, 7, 9)
+    # MIL 119, OKC 111.
+    assert (box.home_periods, box.away_periods) == ((27, 31, 34, 27), (26, 38, 18, 29))
+
+
+def team_with(side: str, **changes) -> dict:
+    data = json.loads(recorded("boxscore_0022600300.json"))
+    data["game"][side] |= changes
+    return data
+
+
+def unreadable(caplog, data: dict, why: str) -> None:
+    with caplog.at_level(logging.WARNING):
+        box = parse_boxscore(data)
+    assert box.home_periods == () and box.away_periods == (26, 38, 18, 29)
+    assert len(box.players) == len(parse_boxscore(boxscore_with()).players)
+    assert caplog.messages == [
+        f"nba.com: could not read MIL's points by period in box score 0022600300 ({why})"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("periods", "why"),
+    [
+        ([{"period": 1}], "KeyError: 'score'"),
+        ([{"period": 1, "score": "x"}], "ValueError: invalid literal for int() with base 10: 'x'"),
+        ([None], "TypeError: 'NoneType' object is not subscriptable"),
+        (7, "TypeError: 'int' object is not iterable"),
+        (None, "TypeError: periods is null"),
+    ],
+)
+def test_points_by_period_that_cannot_be_read_are_left_out_with_one_line(periods, why, caplog):
+    unreadable(caplog, team_with("homeTeam", periods=periods), why)
+
+
+def test_a_box_score_without_points_by_period_is_left_out_with_one_line(caplog):
+    # NBA.com renaming or dropping the key: every recorded box score has it on both teams.
+    del (data := team_with("homeTeam"))["game"]["homeTeam"]["periods"]
+    unreadable(caplog, data, "KeyError: 'periods'")
+
+
+def test_no_points_by_period_listed_is_none_and_logs_nothing(caplog):
+    with caplog.at_level(logging.WARNING):
+        box = parse_boxscore(team_with("homeTeam", periods=[]))
+    assert box.home_periods == () and caplog.messages == []
 
 
 SCHEDULE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"

@@ -15,11 +15,15 @@ them, his usual minutes and points (with fewer, he has no usual line):
   long rest. Outside the window a game still on never counts: before it a resting starter
   is often as far behind at the half, and after it a starter on the bench in the 4th may
   be resting. Either way the event has the same key, so a pass that saw it in-game sees it
-  again at the final, not a second one. His backups stand to gain: those who gained minutes in the
-  games he (with any other regular out tonight) missed this season, by ``impact.beneficiaries`` over
-  ``history``, if they are available tonight. Without such games, teammates who came off the
-  bench tonight, whose position overlaps his, then those whose position is unknown, most
-  minutes first. The event's ``gains`` says which it was.
+  again at the final, not a second one. A starter who left early or may be hurt is no
+  ``starter_out`` in a blowout, a game whose teams are ``blowout_margin`` points or more
+  apart: now in a game still on, and after the 3rd at the final (the box score doesn't say
+  when he left; the 3rd is when the in-game rule judges). Without the score, a game is
+  never a blowout. His backups stand to gain: those who gained minutes in the games he
+  (with any other regular out tonight) missed this season, by ``impact.beneficiaries``
+  over ``history``, if they are available tonight. Without such games, teammates who came
+  off the bench tonight, whose position overlaps his, then those whose position is unknown,
+  most minutes first. The event's ``gains`` says which it was.
 - ``returning``: active tonight after missing his team's previous game injured, or, for a
   starter tonight, for any reason (personal leave, a suspension).
 - ``lineup_change``: a starter tonight who did not start his team's previous game.
@@ -79,6 +83,13 @@ class EventThresholds:
     hurt_behind_minutes: float = 6.0
     hurt_window: tuple[float, float] = (27.0, 36.0)  # minutes of game clock played
     hurt_foul_trouble: int = 3  # fouls that keep a starter on the bench in the window
+    # Starters benched in a decided game (#51). On the same replay, both rules together,
+    # each starter judged by whether he missed his team's next game: at 25 points (now
+    # in-game, after the 3rd at the final) about 11 who played it go unreported, and 3 who
+    # missed it, for 1 or 2 games (Brandon Miller, De'Aaron Fox, Steven Adams). At 20, also
+    # Jalen Duren and Ivica Zubac, out 5 games or more, hurt in the 1st half of a close game
+    # that got away later, for under 3 more who played; at 15, 8 who missed it against 15.
+    blowout_margin: int = 25
     breakout_minutes: float = 30.0
     breakout_points: int = 25
     breakout_minutes_gain: float = 10.0  # over his usual minutes
@@ -207,6 +218,7 @@ def detect(
                 return given
             return _expand([p.position or past.position(p.person_id, g) or ""])
 
+        blowout = _margin(box, after=3 if g.status == FINAL else None) >= t.blowout_margin
         for team in (g.away, g.home):
             players = [p for p in box.players if p.team == team]
             prev = past.previous(team, g)
@@ -221,13 +233,23 @@ def detect(
                 return beneficiaries(season, team, out, settings=t.impact)
 
             for p in players:
-                events += _player_events(p, g, players, prev, usual, t, position_of, learn)
+                events += _player_events(p, g, blowout, players, prev, usual, t, position_of, learn)
     return tuple(events)
+
+
+def _margin(box: NbaBoxScore, *, after: int | None = None) -> int:
+    """Points between the teams after the first ``after`` periods, or now; 0 without both
+    teams' scores."""
+    home, away = box.home_periods[:after], box.away_periods[:after]
+    if not home or not away:
+        return 0
+    return abs(sum(home) - sum(away))
 
 
 def _player_events(
     p: NbaPlayerLine,
     g: NbaGame,
+    blowout: bool,
     players: list[NbaPlayerLine],
     prev: dict[int, NbaPlayerLine] | None,
     usual: dict[int, _Usual],
@@ -268,12 +290,13 @@ def _player_events(
         and g.status == FINAL
         and p.fouls < FOUL_OUT
         and p.technicals < EJECTED
+        and not blowout
     ):
         limit = mine.minutes * t.left_early_share if mine else t.left_early_minutes
         if p.minutes < limit:
             usual_note = f" (usually {mine.minutes:.0f})" if mine else ""
             out_reason = f"left early: {p.minutes:.0f} min{usual_note}, {g.status_text}"
-    elif p.starter and p.played and g.status == LIVE and mine is not None:
+    elif p.starter and p.played and g.status == LIVE and mine is not None and not blowout:
         out_reason = _hurt_in_game(p, g, mine, t)
     if out_reason is not None:
         gains = _learned(p, players, learn(p), t)

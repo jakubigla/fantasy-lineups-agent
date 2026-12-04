@@ -212,6 +212,11 @@ class NbaPlayerLine:
 class NbaBoxScore:
     game: NbaGame
     players: tuple[NbaPlayerLine, ...]
+    # Each team's points by period, the 1st first, overtimes after the 4th (a period still
+    # to play is 0): their sum is its score. () when not given, as in the history store,
+    # whose layout leaves them out.
+    home_periods: tuple[int, ...] = ()
+    away_periods: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
