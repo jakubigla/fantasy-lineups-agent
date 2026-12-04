@@ -236,6 +236,12 @@ nothing in the fixtures. Careful: the Maximum Games legend contains
 "Once you **exceed the maximum**", one letter away from that pattern. Prefer checking a
 visible `#Alerts .Alert:not(.Hidden)` once real warning text is known.
 
+Unproven: whether Yahoo blocks lineup saves while a player who is no longer out sits in IL.
+`h2h/team_57007.html` (2026-11-26) has a `Q` player in IL, with the `editroster` form and no
+warning, but Yahoo offers IL to some `Q` players, so that roster may simply be legal. No
+recorded page has a player with no status in IL. The first IL swap held for such a player
+(#58) will show it: check on Yahoo that the lineup still saves and whether a warning appears.
+
 ### Roster-save message
 
 `p#top-rostersave-msg.rostersave-msg` holds a single space on GET. A second

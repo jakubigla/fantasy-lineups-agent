@@ -11,7 +11,7 @@ import json
 import os
 from collections.abc import Callable, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Protocol, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -33,6 +33,7 @@ from lineups_agent.engine.h2h import KEPT_OVERRIDE, plan_h2h
 from lineups_agent.engine.il_swaps import (
     editable_ids,
     find_swaps,
+    held_swaps,
     illegal_resolved,
     swapped_view,
 )
@@ -52,6 +53,7 @@ from lineups_agent.models import (
     BENCH,
     IL_SLOTS,
     Account,
+    ILSwap,
     KeptChoices,
     LeagueInfo,
     Lineup,
@@ -82,6 +84,10 @@ _EVENT_WINDOW = timedelta(days=7)
 REJECTED = "rejected"
 MAX_REJECTED = 2
 SWAP_REJECTED = "il_swap_rejected"  # a save with an IL swap Yahoo did not keep
+# A held swap's "until <date>" / "through <date>", cached per league, date and player, so
+# every pass that night writes the one summary line the first one did.
+IL_HELD = "il_held"
+ILLEGAL_HELD = "roster flagged illegal by Yahoo; "
 
 GamesPlayed = dict[str, tuple[int, int]]
 T = TypeVar("T")
@@ -275,6 +281,17 @@ class _Work:
 
 
 @dataclass(frozen=True)
+class _Held:
+    """A swap held on one league and date, for the summary line."""
+
+    outcome: LeagueOutcome
+    il_id: str
+    name: str
+    plays: bool  # he has a game but would sit on BN; else he has none that date
+    illegal: bool  # Yahoo flags the roster illegal
+
+
+@dataclass(frozen=True)
 class _Written:
     wrote: bool
     problems: list[str]
@@ -347,6 +364,16 @@ def _rejected_key(league_id: str, page: TeamPage, lineup: Lineup) -> str:
     return f"{REJECTED}:{league_id}:{digest}"
 
 
+def _held_alone(held: Sequence[ILSwap], moves: Sequence[Move]) -> bool:
+    """``moves`` are only the rows of ``held`` swaps (and there is a move)."""
+    rows = {s.out_id for s in held} | {s.il_id for s in held}
+    return bool(moves) and all(m.yahoo_id in rows for m in moves)
+
+
+def _plays(page: TeamPage, yahoo_id: str) -> bool:
+    return any(r.yahoo_id == yahoo_id and r.game is not None for r in page.rows)
+
+
 def _shown_date(page: TeamPage) -> str | None:
     return dict(page.form.hidden).get("date") if page.form else None
 
@@ -381,10 +408,18 @@ class _Pass:
         self.outcomes: list[LeagueOutcome] = []
         self.failed: set[str] = set()  # leagues skipped for the rest of the pass
         self.gp: dict[str, GamesPlayed] = {}
+        self.read: dict[str, dict[date, TeamPage]] = {}  # league -> date -> first page read
+        self.held: list[_Held] = []
 
     # -- driver ----------------------------------------------------------------
 
     def run(self, leagues: Sequence[LeagueInfo], fdates: Sequence[date]) -> None:
+        try:
+            self._run(leagues, fdates)
+        finally:
+            self._note_held()
+
+    def _run(self, leagues: Sequence[LeagueInfo], fdates: Sequence[date]) -> None:
         if not fdates:
             return
         first, presets = fdates[0], fdates[1:]
@@ -505,6 +540,7 @@ class _Pass:
                 self.gp[lid] = {}
         t = _Target(league, fdate, url, self.gp.get(lid, {}), pregame)
         page = self._parse(t, html)
+        self.read.setdefault(lid, {})[fdate] = page
         if self.on_roster is not None:
             try:
                 self.on_roster(league, page)
@@ -526,7 +562,8 @@ class _Pass:
         # choices) but never writes that key; see ``shadow:<league>`` below.
         saved = self.store.saved_lineup(lid, fdate)
         starters = user_starters(lineup_of(page), self.store.latest_fills(lid, fdate))
-        return _Work(t, page, saved, starters, self._plan(t, page, saved, None, starters))
+        plan, page = self._plan(t, page, saved, None, starters)
+        return _Work(t, page, saved, starters, plan)
 
     def _plan(
         self,
@@ -535,12 +572,34 @@ class _Pass:
         saved: Lineup | None,
         answer: AdviceAnswer | None,
         starters: frozenset[str],
-    ) -> Plan:
+    ) -> tuple[Plan, TeamPage]:
         """Plan ``page``; ``kept`` comes from ``kept_choices(saved, lineup_of(page),
         playable)`` inside the planner (``saved`` is the real saved lineup, in shadow mode too).
         ``starters`` is the user's lineup the planner keeps (``user_starters``).
 
-        The planners see ``self._view(t, page)``: an out player Yahoo lets go to
+        Returns the plan and the page it was planned on: ``page`` with each IL
+        swap whose returning player the plan would sit on BN held
+        (``TeamPage.held_il``), planned again without it, so validate, the form
+        and the baseline see the plan's swaps. Not on a page Yahoo flags
+        illegal, where nothing saves without the swaps (``_finish``).
+        """
+        page = replace(page, held_il=frozenset())
+        while True:
+            plan = self._plan_view(t, page, saved, answer, starters)
+            sits = frozenset(s.il_id for s in find_swaps(page) if plan.lineup.get(s.il_id) == BENCH)
+            if page.roster_illegal or not sits:
+                return plan, page
+            page = replace(page, held_il=page.held_il | sits)
+
+    def _plan_view(
+        self,
+        t: _Target,
+        page: TeamPage,
+        saved: Lineup | None,
+        answer: AdviceAnswer | None,
+        starters: frozenset[str],
+    ) -> Plan:
+        """The planners see ``self._view(t, page)``: an out player Yahoo lets go to
         IL already sits in the slot of the player leaving it, who starts on BN. If
         that roster can't be planned (no room on BN), the real page is planned.
         """
@@ -685,7 +744,7 @@ class _Pass:
             if w.answer is None:
                 continue
             try:
-                w.plan = self._plan(w.target, w.page, w.saved, w.answer, w.starters)
+                w.plan, w.page = self._plan(w.target, w.page, w.saved, w.answer, w.starters)
                 w.fallback_reason = None
             except Exception as exc:  # noqa: BLE001 - keep the rules plan
                 self._log(
@@ -799,7 +858,19 @@ class _Pass:
         lid, fdate = t.league.league_id, t.fdate
         problems = validate(page, plan.lineup)
         moves, wrote = diff(page, plan.lineup), False
-        if problems:
+        idle, sits, alone = held_swaps(page), page.held_il, False
+        if page.roster_illegal:
+            # Nothing saves on an illegal page without the swaps that fix it: one
+            # that gains nothing is held only when it is the plan's only change.
+            sitting = [
+                s for s in find_swaps(page) if s not in idle and plan.lineup.get(s.il_id) == BENCH
+            ]
+            alone = _held_alone([*idle, *sitting], moves)
+            idle = idle if alone else ()
+            sits = frozenset(s.il_id for s in sitting) if alone else frozenset()
+        if alone:
+            moves = []  # nothing to save
+        elif problems:
             self._invalid(t, problems)
         elif self.shadow:
             self.store.save_lineup(f"shadow:{lid}", fdate, plan.lineup)
@@ -822,24 +893,55 @@ class _Pass:
             moves = diff(page, plan.lineup)
         warnings = self._warn(t, page, plan)
         hand = plan.kept.benched | plan.kept.started
-        self._record(
-            LeagueOutcome(
-                league_id=lid,
-                fdate=fdate,
-                moves=moves,
-                kept=plan.kept,
-                used_claude=work.answer is not None,
-                fallback_reason=work.fallback_reason,
-                wrote=wrote,
-                shadow=self.shadow,
-                problems=[*warnings, *problems],
-                tips=_tips(work.page),
-                names={r.yahoo_id: r.name for r in page.rows if r.yahoo_id in hand},
-                overridden=frozenset(
-                    w.split(":", 1)[1] for w in plan.warnings if w.startswith(f"{KEPT_OVERRIDE}:")
-                ),
-            )
+        outcome = LeagueOutcome(
+            league_id=lid,
+            fdate=fdate,
+            moves=moves,
+            kept=plan.kept,
+            used_claude=work.answer is not None,
+            fallback_reason=work.fallback_reason,
+            wrote=wrote,
+            shadow=self.shadow,
+            problems=[*warnings, *problems],
+            tips=_tips(work.page),
+            names={r.yahoo_id: r.name for r in page.rows if r.yahoo_id in hand},
+            overridden=frozenset(
+                w.split(":", 1)[1] for w in plan.warnings if w.startswith(f"{KEPT_OVERRIDE}:")
+            ),
         )
+        self._record(outcome)
+        idle_ids = {s.il_id for s in idle}
+        self.held += [
+            _Held(outcome, r.yahoo_id, r.name, r.yahoo_id in sits, work.page.roster_illegal)
+            for r in work.page.rows
+            if r.yahoo_id in idle_ids or r.yahoo_id in sits
+        ]
+
+    def _note_held(self) -> None:
+        """A summary line for each swap held this pass. A player with no game gets
+        his next one on the later pages this pass read; the first pass to write
+        that for a league, date and player caches it, and later passes (a pre-game
+        check reads one date) reuse it, so the night's summary keeps one line."""
+        for h in self.held:
+            lid, fdate = h.outcome.league_id, h.outcome.fdate
+            if h.plays:
+                why = "would sit on the bench"
+            else:
+                key = f"{IL_HELD}:{h.il_id}"
+                when = self.store.cached_answer(lid, fdate, key)
+                if when is None:
+                    read = self.read[lid]
+                    later = sorted(d for d in read if d > fdate)
+                    found = next((d for d in later if _plays(read[d], h.il_id)), None)
+                    when = f"until {found}" if found else f"through {max([fdate, *later])}"
+                    self.store.cache_answer(lid, fdate, key, when)
+                why = f"has no game {when}"
+            flag = ILLEGAL_HELD if h.illegal else ""
+            h.outcome.problems.append(f"{flag}IL swap held: {h.name} {why}")
+            self._log(
+                "il_swap_held",
+                {"league": lid, "fdate": fdate.isoformat(), "player": h.il_id, "why": why},
+            )
 
     def _invalid(self, t: _Target, problems: Sequence[str]) -> None:
         lid = t.league.league_id
@@ -946,7 +1048,7 @@ class _Pass:
                 break
             if _illegal_blocks(fresh):
                 raise self._illegal(league)
-            fresh_plan = self._plan(t, fresh, saved, work.answer, work.starters)
+            fresh_plan, fresh = self._plan(t, fresh, saved, work.answer, work.starters)
             problems = validate(fresh, fresh_plan.lineup)
             if problems:
                 self._invalid(t, problems)

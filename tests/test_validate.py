@@ -156,6 +156,14 @@ def test_swap_accepted():
     assert validate(p, swapped(p, cade="IL", allen="Util")) == []
 
 
+def test_swap_the_runner_held_rejected():
+    p = replace(swap_page(), held_il=frozenset({"allen"}))
+    problems = validate(p, swapped(p, cade="IL", allen="Util"))
+    assert "player allen is in IL and must not move" in problems
+    assert "player cade must not move into IL" in problems
+    assert "allen" not in dict(form_fields(p, swapped(p, cade="BN")))
+
+
 def test_swap_partly_applied_rejected():
     p = swap_page()
     assert any("cade" in s for s in validate(p, swapped(p, cade="IL")))
