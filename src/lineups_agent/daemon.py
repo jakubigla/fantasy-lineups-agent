@@ -399,7 +399,6 @@ class Daemon:
                 self._summarised = date.fromisoformat(night)
 
     def _nap(self, seconds: float) -> None:
-        self._doing = (None, self._monotonic())
         slept = 0.0
         while slept < seconds and not self._stop:
             step = min(NAP_S, seconds - slept)
@@ -429,19 +428,18 @@ class Daemon:
 
     def _heartbeat(self) -> None:
         """A ``heartbeat`` row, unless one went out in the last minute. Called from the
-        loop and from the heartbeat thread, so it reads only snapshots and never raises."""
+        loop and from the heartbeat thread, so it never raises."""
         with contextlib.suppress(Exception):
             ts = self._clock()
             if self._last_beat is not None and ts - self._last_beat < HEARTBEAT_S:
                 return
             self._last_beat = ts
             what, since = self._doing
-            events = list(self._events)
-            upcoming = sorted(e.at for e in events)
+            upcoming = sorted(e.at for e in self._events)
             self._log(
                 "heartbeat",
                 {
-                    "events": len(events),
+                    "events": len(self._events),
                     "retries": len(self._retries),
                     "next": upcoming[0].isoformat() if upcoming else None,
                     "night": self._night.isoformat() if self._night else None,
