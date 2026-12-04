@@ -687,3 +687,12 @@ def test_a_sources_name_and_an_earlier_failure_are_escaped():
     part = page(replace(cockpit(), sources=(v,))).split('id="sources"')[1].split("</section>")[0]
     assert "B&lt;b&gt;&amp;M" in part and "<b>" not in part
     assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; co" in part and "<script>" not in part
+
+
+def test_a_source_carried_from_an_earlier_night_says_so_and_counts_as_failing():
+    v = model.SourceView(model.SourceHealth("Reddit", "off", 0, "no API key"), EARLY, (), True)
+    part = page(replace(cockpit(), sources=(v,))).split('id="sources"')[1].split("</section>")[0]
+    assert "1 failing" in part
+    assert "read at 02:10, an earlier night: not read yet tonight" in part
+    tonight = page(replace(cockpit(), sources=(replace(v, carried=False),)))
+    assert "not read yet tonight" not in tonight

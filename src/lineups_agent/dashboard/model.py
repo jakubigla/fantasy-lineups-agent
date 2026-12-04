@@ -375,6 +375,8 @@ class SourceView:
     health: SourceHealth
     at: datetime  # the pass the line is from
     earlier: tuple[SourceFailure, ...]  # latest first; never the latest line itself
+    # Not read yet tonight (tonight's first pass stopped before it): the night before's line.
+    carried: bool = False
 
 
 @dataclass(frozen=True)
@@ -575,17 +577,14 @@ def _night(events: Sequence[dict]) -> Night:
 def _sources(events: Sequence[dict], night: date | None) -> tuple[SourceView, ...]:
     """Each source's latest line on the later of ``night`` and the newest night a pass read
     them (tonight's passes read the sources before tonight's first decision), the most
-    recently read first, with its failing lines before that."""
+    recently read first, with its failing lines before that. A source tonight's passes have
+    not read yet (the first one stopped before it) shows its latest line of the night
+    before, marked ``carried``."""
     passes = [e for e in events if e["kind"] == health.EVENT]
     newest = max((e["payload"].get("fdate") or "" for e in passes), default="")
     fdate = max(night.isoformat() if night else "", newest)
-    lines: dict[str, list[tuple[datetime, SourceHealth]]] = defaultdict(list)
-    for e in passes:
-        if e["payload"].get("fdate") != fdate:
-            continue
-        for raw in e["payload"].get("sources") or ():
-            if (h := SourceHealth.from_json(raw)) is not None:
-                lines[h.source].append((e["at"], h))
+    before = max((f for e in passes if (f := e["payload"].get("fdate") or "") < fdate), default="")
+    lines = _lines(passes, fdate)
     views = []
     for seen in lines.values():
         at, latest = seen[-1]
@@ -599,7 +598,23 @@ def _sources(events: Sequence[dict], night: date | None) -> tuple[SourceView, ..
             reverse=True,
         )
         views.append(SourceView(latest, at, tuple(earlier)))
+    if lines:  # tonight has begun: a source not read yet keeps the night before's line
+        for source, seen in _lines(passes, before).items():
+            if source not in lines:
+                views.append(SourceView(seen[-1][1], seen[-1][0], (), carried=True))
     return tuple(sorted(views, key=lambda v: v.at, reverse=True))
+
+
+def _lines(passes: Sequence[dict], fdate: str) -> dict[str, list[tuple[datetime, SourceHealth]]]:
+    """Each source's lines on ``fdate``, oldest first, in the order the passes read them."""
+    lines: dict[str, list[tuple[datetime, SourceHealth]]] = defaultdict(list)
+    for e in passes:
+        if e["payload"].get("fdate") != fdate:
+            continue
+        for raw in e["payload"].get("sources") or ():
+            if (h := SourceHealth.from_json(raw)) is not None:
+                lines[h.source].append((e["at"], h))
+    return lines
 
 
 def _groups(decisions: Sequence[dict]) -> tuple[ReasonGroup, ...]:

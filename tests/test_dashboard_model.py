@@ -870,3 +870,20 @@ def test_a_decided_night_newer_than_every_source_read_shows_no_older_sources(sto
     log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
     sources(store, "2026-12-05", [X_OK], minutes=0)
     assert build(store).sources == ()
+
+
+def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store):
+    """V2-2: last night every pass read Reddit as off; tonight's first pass stopped after X."""
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    log(store, "adds_decision", {"league": "2001", "fdate": yesterday, "reason": "x"}, 0, "roto")
+    sources(store, "2026-12-04", [BLUESKY_NONE], minutes=-60)  # two nights ago: never carried
+    sources(store, yesterday, [X_DOWN, REDDIT_OFF], minutes=0)
+    sources(store, tonight, [X_OK], minutes=30)  # stopped after X
+    cp = build(store)
+    assert [(v.health.line, v.carried) for v in cp.sources] == [
+        ("X: 35 posts", False),  # read tonight: last night's failure is not carried
+        ("Reddit: off: no API key", True),
+    ]
+    reddit = cp.sources[1]
+    assert reddit.at == (NOW - timedelta(hours=2)).astimezone(TZ) and reddit.earlier == ()
+    assert cp.sources[0].earlier == ()

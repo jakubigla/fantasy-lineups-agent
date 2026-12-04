@@ -596,6 +596,7 @@ def _source(v: SourceView, now: datetime) -> str:
     lamp = "on" if h.status == "ok" else "off" if h.failing else "none"
     tone = " bad" if h.failing else ""
     said = h.line.removeprefix(f"{h.source}: ")
+    carried = ", an earlier night: not read yet tonight" if v.carried else ""
     earlier = "".join(
         f'<span class="dim">Earlier: {_e(f.line)}, {_e(_passes(f.passes))}, the last at '
         f"{_e(_when(f.last, now))}</span>"
@@ -604,7 +605,7 @@ def _source(v: SourceView, now: datetime) -> str:
     return (
         f'<li class="src{tone}"><span class="who"><span class="lamp {lamp}" aria-hidden="true">'
         f"</span>{_e(h.source)}</span><span>{_e(said)}</span>"
-        f'<span class="dim">read at {_e(_when(v.at, now))}</span>{earlier}</li>'
+        f'<span class="dim">read at {_e(_when(v.at, now))}{carried}</span>{earlier}</li>'
     )
 
 
