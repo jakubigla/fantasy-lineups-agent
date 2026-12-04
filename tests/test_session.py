@@ -31,6 +31,10 @@ from types import SimpleNamespace
 from typing import ClassVar
 from urllib.parse import parse_qs, urlencode
 
+import h2.config
+import h2.connection
+import h2.events
+import h2.exceptions
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright as real_sync_playwright
@@ -639,8 +643,8 @@ class LocalProxy(BaseHTTPRequestHandler):
 
 
 @pytest.fixture(scope="session")
-def yahoo_tls(tmp_path_factory) -> ssl.SSLContext:
-    """A server context with a throwaway self-signed certificate for the Yahoo host."""
+def yahoo_cert(tmp_path_factory) -> tuple[Path, Path]:
+    """A throwaway self-signed certificate for the Yahoo host: (cert, key)."""
     folder = tmp_path_factory.mktemp("tls")
     key, cert = folder / "key.pem", folder / "cert.pem"
     subprocess.run(
@@ -650,8 +654,14 @@ def yahoo_tls(tmp_path_factory) -> ssl.SSLContext:
         check=True,
         capture_output=True,
     )
+    return cert, key
+
+
+@pytest.fixture(scope="session")
+def yahoo_tls(yahoo_cert) -> ssl.SSLContext:
+    """A server context with that certificate."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
+    context.load_cert_chain(*yahoo_cert)
     return context
 
 
@@ -1545,13 +1555,11 @@ def test_a_check_page_that_is_no_secure_context_starts_no_session(home, proxy, m
     assert stub.seen == [] and not any(CHECK_HOST in seen for seen in LocalProxy.seen)
 
 
-class _NetLoggedPlaywright:
-    """sync_playwright() whose Chrome writes a net log to ``path`` and resolves no host
-    (every lookup fails inside Chrome, so none leaves the machine, while the log still
-    records each one Chrome asks for)."""
+class _ArgsPlaywright:
+    """sync_playwright() whose Chrome also gets ``args``, after the session's own."""
 
-    def __init__(self, path: Path) -> None:
-        self.args = [f"--log-net-log={path}", "--host-resolver-rules=MAP * ~NOTFOUND"]
+    def __init__(self, *args: str) -> None:
+        self.args = list(args)
 
     def start(self):
         playwright = real_sync_playwright().start()
@@ -1562,6 +1570,15 @@ class _NetLoggedPlaywright:
 
         chromium = SimpleNamespace(launch_persistent_context=logged)
         return SimpleNamespace(chromium=chromium, stop=playwright.stop)
+
+
+class _NetLoggedPlaywright(_ArgsPlaywright):
+    """sync_playwright() whose Chrome writes a net log to ``path`` and resolves no host
+    (every lookup fails inside Chrome, so none leaves the machine, while the log still
+    records each one Chrome asks for)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"--log-net-log={path}", "--host-resolver-rules=MAP * ~NOTFOUND")
 
 
 def _looked_up_or_connected(netlog: Path) -> set[str]:
@@ -1897,6 +1914,240 @@ def test_a_dns_prefetch_off_yahoo_resolves_nothing(home, tmp_path, monkeypatch):
         session._wait(3000)
     assert f"GET {HINTS_RAN}" in stub.seen
     assert speculative_lookups(netlog) == []
+
+
+# A 103 Early Hints response to the team page: a preload of a same-host action URL, a
+# preconnect off Yahoo (one CORS-mode) and preloads off Yahoo and on a login host. Chrome
+# acts on one from the browser process, for a top-frame navigation over HTTP/2 or later.
+EARLY_HINTS = ", ".join(
+    [
+        f"<{DROP_URL}?pid=1>; rel=preload; as=script",
+        "<https://hints103.evil.example>; rel=preconnect",
+        "<https://hints103cors.evil.example>; rel=preconnect; crossorigin",
+        "<https://preload103.evil.example/x.js>; rel=preload; as=script",
+        "<https://login.yahoo.com/eh.js>; rel=preload; as=script",
+    ]
+)
+FANTASY_TUNNEL = "basketball.fantasysports.yahoo.com:443"
+
+
+class EarlyHintsYahooOrigin(YahooOrigin):
+    """YahooOrigin over HTTP/1.1 that sends the team page's 103 before its answer."""
+
+    def _answer(self):
+        if self.command == "GET" and f"https://{self.headers['Host']}{self.path}" == TEAM_URL:
+            self.send_response_only(103)
+            self.send_header("Link", EARLY_HINTS)
+            self.end_headers()
+            self.wfile.flush()
+            LocalProxy.seen.append("103 over http/1.1")
+        super()._answer()
+
+    do_GET = do_POST = do_HEAD = _answer
+
+
+def serve_h2(tunnel: ssl.SSLSocket) -> None:
+    """The Yahoo host over HTTP/2, answering from the session's ``Stub`` as YahooOrigin
+    does; the team page's answer comes 0.3 s after its 103."""
+    conn = h2.connection.H2Connection(
+        h2.config.H2Configuration(client_side=False, header_encoding="utf-8")
+    )
+    conn.initiate_connection()
+    tunnel.sendall(conn.data_to_send())
+    streams: dict[int, tuple[dict[str, str], bytes]] = {}
+    with suppress(OSError, h2.exceptions.ProtocolError):
+        while data := tunnel.recv(65536):
+            for event in conn.receive_data(data):
+                if isinstance(event, h2.events.RequestReceived):
+                    streams[event.stream_id] = (dict(event.headers), b"")
+                elif isinstance(event, h2.events.DataReceived):
+                    headers, body = streams[event.stream_id]
+                    streams[event.stream_id] = (headers, body + event.data)
+                    conn.acknowledge_received_data(len(event.data), event.stream_id)
+                elif isinstance(event, h2.events.StreamEnded):
+                    headers, body = streams.pop(event.stream_id)
+                    answer_h2(conn, tunnel, event.stream_id, headers, body)
+            tunnel.sendall(conn.data_to_send())
+
+
+def answer_h2(conn, tunnel, stream_id: int, headers: dict[str, str], body: bytes) -> None:
+    method, url = headers[":method"], f"https://{headers[':authority']}{headers[':path']}"
+    LocalProxy.seen.append(f"H2 {method} {url}")
+    if method == "GET" and url == TEAM_URL:
+        conn.send_headers(stream_id, [(":status", "103"), ("link", EARLY_HINTS)])
+        tunnel.sendall(conn.data_to_send())
+        LocalProxy.seen.append("103 over h2")
+        time.sleep(0.3)  # Chrome acts on the hints before the page comes
+    plain = {k: v for k, v in headers.items() if not k.startswith(":")}
+    status, extra, text = LocalProxy.yahoo.answer(method, url, body.decode() or None, plain)
+    payload = text.encode()
+    response = [(":status", str(status)), *((k.lower(), v) for k, v in extra.items())]
+    conn.send_headers(stream_id, [*response, ("content-length", str(len(payload)))])
+    conn.send_data(stream_id, payload, end_stream=True)
+
+
+@pytest.fixture
+def early_hints(proxy, yahoo_cert, monkeypatch):
+    """The proxy's fantasy-host tunnel offers HTTP/2 and HTTP/1.1 and sends the team page
+    a 103 Early Hints over either; each tunnel's protocol is recorded as ``ALPN <it>``."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*yahoo_cert)
+    tls.set_alpn_protocols(["h2", "http/1.1"])
+    plain_connect = LocalProxy.do_CONNECT
+
+    def do_connect(self):
+        if self.path != FANTASY_TUNNEL or LocalProxy.yahoo is None:
+            plain_connect(self)
+            return
+        LocalProxy.seen.append(f"CONNECT {self.path}")
+        self.send_response(200, "Connection Established")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            tunnel = tls.wrap_socket(self.connection, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        with tunnel:
+            protocol = tunnel.selected_alpn_protocol()
+            LocalProxy.seen.append(f"ALPN {protocol}")
+            if protocol == "h2":
+                serve_h2(tunnel)
+            else:
+                EarlyHintsYahooOrigin(tunnel, self.client_address, self.server)
+
+    monkeypatch.setattr(LocalProxy, "do_CONNECT", do_connect)
+    return proxy
+
+
+def _varint(n: int) -> bytes:
+    out = b""
+    while True:
+        low, n = n & 0x7F, n >> 7
+        out += bytes([low | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _field(number: int, value: int | str | bytes) -> bytes:
+    if isinstance(value, int):
+        return _varint(number << 3) + _varint(value)
+    data = value.encode() if isinstance(value, str) else value
+    return _varint(number << 3 | 2) + _varint(len(data)) + data
+
+
+def variations_seed(path: Path, feature: str) -> list[str]:
+    """Write an unsigned variations seed with one study that turns ``feature`` on for every
+    client, as a Google field trial stored in the profile would; return the Chrome
+    arguments that load it."""
+    experiment = _field(1, "Enabled") + _field(2, 100) + _field(12, _field(1, feature))
+    platforms = b"".join(_field(5, platform) for platform in range(12))
+    study = (
+        _field(1, f"Test{feature}")
+        + _field(7, 0)  # session consistency
+        + _field(8, "Enabled")
+        + _field(9, experiment)
+        + _field(10, platforms)
+    )
+    seed = gzip.compress(_field(1, "test") + _field(2, study))
+    path.write_text(
+        json.dumps(
+            {
+                "variations_compressed_seed": base64.b64encode(seed).decode(),
+                "variations_seed_signature": "",
+            }
+        )
+    )
+    return [f"--variations-test-seed-path={path}", "--accept-empty-variations-seed-signature"]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("seeded", [False, True], ids=["no-seed", "seed-turns-103-on-over-http1"])
+def test_a_103_early_hint_starts_no_request_or_connection_unjudged(
+    home, early_hints, monkeypatch, seeded
+):
+    # Chrome fetched the 103's preloads from the browser process, past the route hook and
+    # every Fetch session, and opened its preconnects with preloading off (#49). Over
+    # HTTP/1.1 it did the same once a stored variations seed turned EnableEarlyHintsOnHttp11 on.
+    if seeded:
+        seed = variations_seed(home / "seed.json", "EnableEarlyHintsOnHttp11")
+        monkeypatch.setattr(session_mod, "sync_playwright", lambda: _ArgsPlaywright(*seed))
+    page = TEAM_HTML.replace("</body>", f"<script>fetch('{HINTS_RAN}');</script></body>")
+    stub = Stub({TEAM_URL: html(page), HINTS_RAN: html("ran")}, real=True)
+    routed: list[str] = []
+    to_origin = stub.handle
+
+    def handle(route, request) -> None:  # the guard let it on: judged
+        routed.append(f"{request.method} {request.url.split('#', 1)[0]}")
+        to_origin(route, request)
+
+    stub.handle = handle
+    blocks: list = []
+    with open_session(stub, early_hints, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: f"GET {HINTS_RAN}" in stub.seen)
+        session._wait(3000)  # a hinted request or connection would have come by now
+    assert any(line.startswith("103 over") for line in LocalProxy.seen)  # the hints went
+    assert f"GET {HINTS_RAN}" in stub.seen  # and the page ran
+    unjudged = [seen for seen in stub.seen if seen not in routed]
+    assert unjudged == []
+    assert no_trace_of("evil.example") and no_trace_of("login.yahoo.com")
+
+
+@pytest.fixture
+def fantasy_port(yahoo_cert):
+    """One local port for the fantasy host, reached with no proxy as in use: over UDP it
+    records every datagram (a QUIC handshake would be one), over TCP it serves
+    EarlyHintsYahooOrigin over TLS."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*yahoo_cert)
+    while True:
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", 0))
+        port = udp.getsockname()[1]
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", port), EarlyHintsYahooOrigin)
+            break
+        except OSError:  # that port is taken over TCP
+            udp.close()
+    httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    udp.settimeout(0.1)
+    datagrams: list[bytes] = []
+    done = threading.Event()
+
+    def listen() -> None:
+        while not done.is_set():
+            with suppress(OSError):
+                datagrams.append(udp.recvfrom(2048)[0])
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    LocalProxy.seen = []
+    yield port, datagrams
+    done.set()
+    listener.join()
+    udp.close()
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.mark.browser
+def test_no_page_read_goes_over_quic_even_where_chrome_is_told_to(home, fantasy_port, monkeypatch):
+    # Chrome acted on a 103 over HTTP/3 just as over HTTP/2 (#49): a host that offers
+    # QUIC (here, forced on for the fantasy host) got a QUIC handshake at once.
+    port, datagrams = fantasy_port
+    playwright = _NetLoggedPlaywright(home / "netlog.json")
+    playwright.args += [
+        f"--host-resolver-rules=MAP {FANTASY_TUNNEL} 127.0.0.1:{port}, MAP * ~NOTFOUND",
+        f"--origin-to-force-quic-on={FANTASY_TUNNEL}",
+    ]
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: playwright)
+    stub = Stub({TEAM_URL: html(TEAM_HTML)}, real=True)
+    with open_session(stub, None) as session:  # no proxy: QUIC never goes through one
+        result = session.fetch(TEAM_URL)
+    assert 'name="6057"' in result.html  # read over TCP, HTTP/1.1
+    assert "103 over http/1.1" in LocalProxy.seen
+    assert datagrams == []
 
 
 @pytest.mark.browser
@@ -3359,11 +3610,16 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home
     chrome = fake_chrome(monkeypatch)
     with BrowserSession("h2h", OWN, FAST):
         pass
+    # HTTP/1.1 only: Chrome acts on a 103 Early Hints over HTTP/2 or HTTP/3, unseen; and
+    # not over HTTP/1.1 either, whatever a variations seed says. Playwright's own
+    # --disable-features is passed back with that feature added.
+    playwrights, merged = session_mod.disable_features_args(["EnableEarlyHintsOnHttp11"])
     assert chrome.options == {
         "executable_path": "/chrome",
         "headless": True,
         "service_workers": "block",
-        "ignore_default_args": ["--use-mock-keychain"],
+        "ignore_default_args": ["--use-mock-keychain", playwrights],
+        "args": ["--disable-http2", "--disable-quic", merged],
     }
     proxy = {"server": "http://127.0.0.1:1"}
     seams = fake_chrome(monkeypatch)
@@ -3374,8 +3630,50 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home
         **chrome.options,
         "proxy": proxy,
         "ignore_https_errors": True,
-        "args": ["--ignore-certificate-errors"],
+        "args": ["--disable-http2", "--disable-quic", merged, "--ignore-certificate-errors"],
     }
+
+
+def test_disable_features_args_name_each_feature_once():
+    own, merged = session_mod.disable_features_args(["MediaRouter", "Extra", "Extra"])
+    playwrights = list(session_mod.PLAYWRIGHT_DISABLED_FEATURES)
+    assert own == "--disable-features=" + ",".join(playwrights)
+    assert merged == "--disable-features=" + ",".join([*playwrights, "Extra"])
+
+
+def chrome_recording_argv(folder: Path) -> tuple[Path, Path]:
+    """A stand-in Chrome that writes the arguments it was started with to a file and exits,
+    so a launch fails right after: (the executable, that file)."""
+    argv = folder / "argv.txt"
+    chrome = folder / "chrome"
+    chrome.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(str(argv))}\nexit 1\n")
+    chrome.chmod(0o755)
+    return chrome, argv
+
+
+def disabled_features(argv: Path) -> list[list[str]]:
+    """Each --disable-features argument Chrome got, as its list of features."""
+    prefix = "--disable-features="
+    lines = argv.read_text().splitlines()
+    return [line.removeprefix(prefix).split(",") for line in lines if line.startswith(prefix)]
+
+
+def test_the_session_keeps_every_feature_playwright_turns_off_and_adds_its_own(
+    home, tmp_path, monkeypatch
+):
+    # Chrome reads only the last --disable-features: a second one would turn Playwright's
+    # features (no network-time or search preconnects, no CORS-redirect restarts) back on.
+    chrome, argv = chrome_recording_argv(tmp_path)
+    with real_sync_playwright() as playwright, suppress(PlaywrightError):
+        playwright.chromium.launch_persistent_context(
+            str(tmp_path / "plain"), executable_path=str(chrome), headless=True
+        )
+    (playwrights,) = disabled_features(argv)  # what the installed Playwright passes
+    monkeypatch.setenv(session_mod.CHROME_ENV, str(chrome))
+    with pytest.raises(PlaywrightError):
+        BrowserSession("h2h", OWN, FAST).__enter__()
+    (features,) = disabled_features(argv)  # one, and every one of Playwright's is in it
+    assert features == [*playwrights, "EnableEarlyHintsOnHttp11"]
 
 
 def launch_reading_profile(chrome: _FakeChrome, profile: Path) -> dict:

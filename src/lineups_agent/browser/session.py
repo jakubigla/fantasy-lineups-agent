@@ -6,16 +6,19 @@ anything denied is aborted before it leaves the machine and reported to
 marks the agent itself trying something forbidden, while routine blocks
 (foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Anything allowed is
 reported, once handed on, to ``on_request(method, url)``: an observer, for a request log; it
-can't change or stop a request. Traffic the route hook cannot see is shut off: service workers are
-blocked at launch, Worker, SharedWorker, WebSocketStream, WebTransport, WebRTC's
-RTCPeerConnection (and webkitRTCPeerConnection, RTCDataChannel, RTCRtpSender) and
-every worklet entry point (``Worklet.prototype.addModule``, ``audioWorklet``, the
-``CSS`` worklets) are removed from every frame by an init script (a SharedWorker's
-requests skip context routes; a dedicated worker's WebSockets reach neither the
-route hook nor the hop guard, and Playwright lets a worker run before the hop guard
-can hold it; the route hook's WebSocket replacement doesn't cover WebSocketStream or
-WebTransport; WebRTC goes out over UDP; Chrome won't let the hop guard hold a
-worklet, which would run anyway and be reported as an alarming block), a frame's
+can't change or stop a request. Traffic the route hook cannot see is shut off: every
+connection is HTTP/1.1, as Chrome acts on a 103 Early Hints response only over HTTP/2
+or HTTP/3, fetching its preloads and opening its preconnects from the browser process,
+unseen by every guard (``HTTP1_ONLY_ARGS``); service workers are blocked at launch;
+Worker, SharedWorker, WebSocketStream, WebTransport, WebRTC's RTCPeerConnection (and
+webkitRTCPeerConnection, RTCDataChannel, RTCRtpSender) and every worklet entry point
+(``Worklet.prototype.addModule``, ``audioWorklet``, the ``CSS`` worklets) are removed
+from every frame by an init script (a SharedWorker's requests skip context routes; a
+dedicated worker's WebSockets reach neither the route hook nor the hop guard, and
+Playwright lets a worker run before the hop guard can hold it; the route hook's
+WebSocket replacement doesn't cover WebSocketStream or WebTransport; WebRTC goes out
+over UDP; Chrome won't let the hop guard hold a worklet, which would run anyway and be
+reported as an alarming block), a frame's
 WebSockets are closed, popups are closed, and Chrome is told not to restore old tabs
 at startup (they would load before the route hook exists) and not to preload pages
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
@@ -96,10 +99,13 @@ Its limits:
   header) rest on the same profile setting as preloading, which the session checks
   at startup. The tests show none of them reaching anything; Chrome could tie them
   to another setting in a later version.
-- A 103 Early Hints response is not judged: Chrome opens its preconnects with
-  preloading off and fetches its preloads from the browser process, unseen by the
-  route hook and the hop guard (#49). Only Yahoo's server can send one, for a
-  top-frame navigation over HTTP/2; no page script can.
+- That a 103 Early Hints response starts nothing rests on Chrome's switches that turn
+  HTTP/2 and QUIC off, and on Chrome ignoring a 103 over HTTP/1.1, which the session
+  pins by turning ``EnableEarlyHintsOnHttp11`` off (``DISABLED_FEATURES``) over any
+  variations seed. The tests show a 103 over HTTP/1.1 starting no request or
+  connection, with or without a seed that turns that feature on, and no QUIC even
+  where Chrome is told to use it, on the Chrome ``tested_chrome`` names. Only Yahoo's
+  server can send a 103, for a top-frame navigation; no page script can.
 - Chrome's own traffic: on the Chrome ``tested_chrome`` names, a session's net log
   shows no lookup or connection but its pages', from launch through a page read and
   three idle minutes (the browser tests show a launch and a read). That rests on the
@@ -153,7 +159,7 @@ import random
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -211,13 +217,45 @@ LINEUP_FORM = "form#roster-edit-form"
 MOCK_KEYCHAIN_ARG = "--use-mock-keychain"
 # Test seam only (``ignore_https_errors``): a local TLS server stands in for Yahoo.
 IGNORE_CERTIFICATE_ERRORS_ARG = "--ignore-certificate-errors"
+# Every connection over HTTP/1.1: no HTTP/2, no HTTP/3 (QUIC). Chrome acts on a 103 Early
+# Hints response to a top-frame navigation over either, fetching its preloads and opening
+# its preconnects from the browser process, unseen by the route hook and every Fetch
+# session; over HTTP/1.1 it ignores one while EnableEarlyHintsOnHttp11 is off
+# (DISABLED_FEATURES) (#49).
+HTTP1_ONLY_ARGS = ("--disable-http2", "--disable-quic")
+# Playwright's own --disable-features list (playwright 1.65.2, chromiumSwitches.ts), in its
+# order: Chrome reads only the last --disable-features, so the session hands Playwright's
+# argument back with its own features added (``disable_features_args``). A test checks it
+# against what the installed Playwright passes.
+PLAYWRIGHT_DISABLED_FEATURES = (
+    "AvoidUnnecessaryBeforeUnloadCheckSync",
+    "DestroyProfileOnBrowserClose",
+    "HttpsUpgrades",
+    "HttpsFirstBalancedModeAutoEnable",
+    "LensOverlay",
+    "MediaRouter",
+    "PaintHolding",
+    "ThirdPartyStoragePartitioning",
+    "AvoidCorsURLLoaderRestartOnRedirect",
+    "TcpPortRandomizationWin",
+    "OptimizationHints",
+    "NetworkTimeServiceQuerying",
+    "AimEnabled",
+    "PreconnectToSearch",
+    "msForceBrowserSignIn",
+    "msEdgeUpdateLaunchServicesPreferredVersion",
+)
+# Chrome features the session turns off, whatever a variations seed stored in the profile
+# (the login window's plain Chrome may fetch one) says: EnableEarlyHintsOnHttp11 would
+# make Chrome act on a 103 over HTTP/1.1 too (#49).
+DISABLED_FEATURES = ("EnableEarlyHintsOnHttp11",)
 # Chrome's "open the New Tab page" startup setting: never restore previous tabs.
 RESTORE_NEW_TAB_PAGE = 5
 # Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender,
 # and no <link rel=preconnect> (markup, script or the page's Link header) or
-# dns-prefetch; a 103 Early Hints preconnect still goes out (module docstring). Those
-# go from the browser process or a target of their own, unseen by the route hook and
-# by the hop guard.
+# dns-prefetch; a 103 Early Hints preconnect ignores it (HTTP1_ONLY_ARGS stop those).
+# Those go from the browser process or a target of their own, unseen by the route hook
+# and by the hop guard.
 NO_PRELOADING = 2
 # Chrome's own services that send Google what the profile's pages hold, from the
 # browser process, unseen by every guard; each off in the profile, as Chrome's
@@ -481,6 +519,16 @@ class ProfileLock:
 
 def chrome_binary() -> Path:
     return Path(os.environ.get(CHROME_ENV) or CHROME_BIN)
+
+
+def disable_features_args(features: Iterable[str]) -> tuple[str, str]:
+    """Playwright's own ``--disable-features`` argument, to leave out (``ignore_default_args``),
+    and the one to pass instead: Playwright's features, then each of ``features`` not among
+    them. Chrome reads only the last ``--disable-features``, so a second one would turn
+    Playwright's features back on."""
+    own = ",".join(PLAYWRIGHT_DISABLED_FEATURES)
+    merged = ",".join(dict.fromkeys([*PLAYWRIGHT_DISABLED_FEATURES, *features]))
+    return f"--disable-features={own}", f"--disable-features={merged}"
 
 
 class MissingRoster(ValueError):
@@ -937,19 +985,22 @@ class BrowserSession:
             forget_variations_seed(profile)
             playwright = sync_playwright().start()
             stack.callback(playwright.stop)
+            playwrights_features, features = disable_features_args(DISABLED_FEATURES)
             options: dict[str, Any] = {
                 "executable_path": str(chrome_binary()),
                 "headless": True,
                 "service_workers": "block",  # route() cannot see SW traffic
-                "ignore_default_args": [MOCK_KEYCHAIN_ARG],
+                "ignore_default_args": [MOCK_KEYCHAIN_ARG, playwrights_features],
             }
+            args = [*HTTP1_ONLY_ARGS, features]
             if self._proxy is not None:
                 options["proxy"] = self._proxy
             if self._ignore_https_errors:
                 options["ignore_https_errors"] = True
                 # Playwright's setting misses a cross-site frame's own network
                 # partition: there only Chrome's flag accepts the test certificate.
-                options["args"] = [IGNORE_CERTIFICATE_ERRORS_ARG]
+                args.append(IGNORE_CERTIFICATE_ERRORS_ARG)
+            options["args"] = args
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             self._report_chrome(context)
