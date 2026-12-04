@@ -822,6 +822,22 @@ def test_the_nights_sources_show_each_latest_line_and_any_failure_earlier_that_n
     assert got["Reddit"].health.failing and got["Reddit"].earlier == ()  # the same line all night
 
 
+def test_earlier_lines_name_only_failures_latest_first_and_a_source_read_last_goes_last(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
+    x_few = {**X_OK, "count": 3}
+    x_cap = {**X_DOWN, "status": "off", "reason": "monthly budget reached"}
+    sources(store, FD, [x_few, BLUESKY_NONE], minutes=0)  # an ok line: never "earlier"
+    sources(store, FD, [X_DOWN], minutes=10)
+    sources(store, FD, [x_cap], minutes=20)
+    sources(store, FD, [X_OK], minutes=30)
+    cp = build(store)
+    assert [v.health.source for v in cp.sources] == ["X", "Bluesky"]  # Bluesky read at 0 only
+    assert [f.line for f in cp.sources[0].earlier] == [
+        "X: off: monthly budget reached",
+        "X: failed: could not read @a: HTTP 503",
+    ]
+
+
 def test_without_a_decided_night_the_sources_are_the_latest_nights(store):
     sources(store, "2026-12-05", [X_DOWN], minutes=0)
     sources(store, FD, [X_OK], minutes=10)

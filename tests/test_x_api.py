@@ -655,8 +655,9 @@ def test_x_with_its_budget_reached_is_off_in_the_poll_and_after(store, token_fil
     source = x_api(store, token_file, Transport(), timeline_accounts=("UnderdogNBA",))
     source.latest(SINCE)
     assert source.health == SourceHealth("X", "off", reason="monthly budget reached")
-    source.latest(SINCE)  # the month's stored stop
-    assert source.health == SourceHealth("X", "off", reason="monthly budget reached")
+    later = x_api(store, token_file, Transport(), timeline_accounts=("UnderdogNBA",))
+    later.latest(SINCE)  # the month's stored stop, before any call
+    assert later.health == SourceHealth("X", "off", reason="monthly budget reached")
 
 
 def test_x_reports_its_first_failure_with_the_posts_it_still_read(store, token_file):
