@@ -264,15 +264,18 @@ def recorded_posts() -> list[SocialPost]:
     return parse_reddit(json.loads(path.read_text()))
 
 
-def test_a_recorded_post_is_passed_on_as_text_linked_by_full_name():
-    linked = link_posts(recorded_posts(), ["Cade Cunningham", "Alex Sarr", "Tyrese Haliburton"])
+def test_a_recorded_post_is_passed_on_as_text_linked_by_full_name_or_surname():
+    players = {"Cade Cunningham": "DET", "Alex Sarr": "WAS", "Tyrese Haliburton": "IND"}
+    linked = link_posts(recorded_posts(), players)
     by_player = {name: lp.post for lp in linked for name in lp.players}
     assert by_player["Cade Cunningham"].text.startswith(
         "Cade Cunningham (knee) listed questionable for Wednesday."
     )
     assert by_player["Alex Sarr"].url.endswith("/1yb121y/")
-    # "Lineup alert: Pacers will start Haliburton, Nembhard, ...": surnames only, no link.
-    assert "Tyrese Haliburton" not in by_player
+    # Surnames only, with his team named.
+    assert by_player["Tyrese Haliburton"].text.startswith(
+        "Lineup alert: Pacers will start Haliburton, Nembhard"
+    )
 
 
 def post(text: str) -> SocialPost:
@@ -295,8 +298,15 @@ def test_names_match_across_case_accents_and_possessives(text):
     assert "Kel'el Ware" in lp.players
 
 
-def test_a_name_inside_another_word_or_a_partial_name_does_not_link():
-    assert link_posts([post("Tyler Herrod starts"), post("Herro is out")], ["Tyler Herro"]) == ()
+def test_a_name_or_surname_inside_another_word_or_a_first_name_alone_does_not_link():
+    texts = ["Tyler Herrod starts", "Herrod is out", "Herros are out", "Tyler is out"]
+    assert link_posts([post(t) for t in texts], {"Tyler Herro": "MIA"}) == ()
+
+
+def namesakes(names: list[str]) -> list[str]:
+    """``names`` and, for each, a namesake who shares his surname, so that no surname
+    links on its own and only full names are tested."""
+    return [*names, *(f"Namesake {name.split(maxsplit=1)[1]}" for name in names)]
 
 
 def test_a_post_naming_two_players_lists_both_once():
@@ -434,7 +444,7 @@ def test_a_name_never_spans_a_separator(text, players):
         "P.J. Washington",
         "Shai Gilgeous-Alexander",
     ]
-    linked = link_posts([post(text)], names)
+    linked = link_posts([post(text)], namesakes(names))
     assert (linked[0].players if linked else ()) == players
 
 
@@ -456,8 +466,104 @@ def test_any_character_a_name_cannot_hold_separates_two_names(text):
     # Only characters a name holds may sit between its words: a separator such as " - " or
     # "&", or a quote mark not between two letters, must not join DeAndre Jordan and the
     # surname after it into a third player, Jordan McLaughlin.
-    linked = link_posts([post(text)], ["Jordan McLaughlin", "DeAndre Jordan"])
+    linked = link_posts([post(text)], namesakes(["Jordan McLaughlin", "DeAndre Jordan"]))
     assert linked[0].players == ("DeAndre Jordan",)
+
+
+# --- posts by surname (#79) ----------------------------------------------------------------
+
+# Two Williamses on two teams, and Sensabaugh, whose surname nobody else has.
+WILLIAMSES = {"Jalen Williams": "OKC", "Mark Williams": "PHX", "Brice Sensabaugh": "UTA"}
+
+
+@pytest.mark.parametrize(
+    ("text", "players"),
+    [
+        ("Lineup alert: Thunder will start Gilgeous-Alexander, Williams, Holmgren", ("Jalen",)),
+        ("Lineup alert: Suns will start Booker, Williams", ("Mark",)),
+        ("Oklahoma City's Williams (wrist) is out", ("Jalen",)),
+        ("Williams (ankle) is questionable. More from Phoenix later", ("Mark",)),
+        ("Williams starts tonight", ()),
+        ("Thunder at Suns: Williams is out", ()),
+        ("Jazz: Williams and Sensabaugh both start", ("Brice Sensabaugh",)),
+    ],
+)
+def test_a_surname_links_by_the_team_named_or_by_being_the_only_one(text, players):
+    expected = tuple(p if " " in p else f"{p} Williams" for p in players)
+    linked = link_posts([post(text)], WILLIAMSES)
+    assert (linked[0].players if linked else ()) == expected
+
+
+def test_a_lineup_alert_by_surnames_links_the_player_whose_team_it_names():
+    text = "Lineup alert: Jazz will start George, Peterson, Sensabaugh, Bailey, Nurkic on Thursday"
+    players = {"Brice Sensabaugh": "UTA", "Cole Sensabaugh": "MIA", "Kevin Porter Jr.": "MIL"}
+    [lp] = link_posts([post(text)], players)
+    assert lp.players == ("Brice Sensabaugh",)
+
+
+@pytest.mark.parametrize(
+    ("text", "players"),
+    [
+        ("Gilgeous-Alexander scores 40", ("Shai Gilgeous-Alexander",)),
+        ("Alexander-Walker starts", ("Nickeil Alexander-Walker",)),
+        ("Alexander (knee) is out", ()),
+        ("Gilgeous, Alexander and Walker", ()),
+        ("Jackson Jr. is out", ("Jaren Jackson Jr.",)),
+        ("Da Silva starts", ("Tristan Da Silva",)),
+        ("Silva starts", ()),
+        ("Nene starts", ("Nene",)),  # a one-word name is his full name
+    ],
+)
+def test_a_surname_is_every_word_after_the_first_less_a_suffix_within_one_phrase(text, players):
+    names = [
+        "Shai Gilgeous-Alexander",
+        "Nickeil Alexander-Walker",
+        "Jaren Jackson Jr.",
+        "Tristan Da Silva",
+        "Nene",
+    ]
+    linked = link_posts([post(text)], names)
+    assert (linked[0].players if linked else ()) == players
+
+
+def test_two_namesakes_on_the_team_named_link_neither():
+    players = {"Jaren Jackson Jr.": "MEM", "GG Jackson II": "MEM", "Jalen Williams": "OKC"}
+    assert link_posts([post("Grizzlies: Jackson is out")], players) == ()
+
+
+@pytest.mark.parametrize(
+    ("code", "team"),
+    [
+        ("UTAH", "Jazz"),
+        ("uta", "Utah"),
+        ("PHO", "Suns"),
+        ("GS", "Golden State"),
+        ("SA", "Spurs"),
+        ("NY", "Knicks"),
+        ("BRK", "Nets"),
+        ("NO", "New Orleans"),
+        ("WSH", "Wizards"),
+        ("CHO", "Hornets"),
+        (" LAL ", "Lakers"),
+        ("POR", "Trail Blazers"),
+    ],
+)
+def test_every_spelling_of_a_tricode_names_its_team(code, team):
+    players = {"Alan Smith": code, "Bert Smith": "TOR"}
+    [lp] = link_posts([post(f"{team}: Smith starts tonight")], players)
+    assert lp.players == ("Alan Smith",)
+
+
+def test_los_angeles_names_both_of_its_teams():
+    players = {"Alan Smith": "LAL", "Bert Smith": "LAC", "Carl Smith": "TOR"}
+    assert link_posts([post("Los Angeles: Smith starts tonight")], players) == ()
+
+
+def test_a_post_naming_a_player_in_full_and_by_surname_lists_him_once():
+    [lp] = link_posts(
+        [post("Brice Sensabaugh scores 30. Sensabaugh again")], {"Brice Sensabaugh": "UTA"}
+    )
+    assert lp.players == ("Brice Sensabaugh",)
 
 
 @pytest.mark.parametrize(

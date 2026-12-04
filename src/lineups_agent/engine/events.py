@@ -440,19 +440,107 @@ def _segments(text: str) -> list[str]:
     return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
 
 
-def link_posts(posts: Iterable[SocialPost], players: Iterable[str]) -> tuple[LinkedPost, ...]:
-    """Posts that name at least one of ``players`` in full, each with the names it holds.
-    A name matches within one phrase: never across a comma, full stop or other separator."""
-    names: dict[str, str] = {}
-    for name in players:
-        names.setdefault(normalize_name(name), name)
+# The 30 teams by the tricode Yahoo and NBA.com both use: city, nickname and its short forms,
+# as ``normalize_name`` spells them. Los Angeles names both of its teams.
+_TEAMS: dict[str, tuple[str, ...]] = {
+    "ATL": ("atlanta", "hawks"),
+    "BOS": ("boston", "celtics"),
+    "BKN": ("brooklyn", "nets"),
+    "CHA": ("charlotte", "hornets"),
+    "CHI": ("chicago", "bulls"),
+    "CLE": ("cleveland", "cavaliers", "cavs"),
+    "DAL": ("dallas", "mavericks", "mavs"),
+    "DEN": ("denver", "nuggets"),
+    "DET": ("detroit", "pistons"),
+    "GSW": ("golden state", "warriors"),
+    "HOU": ("houston", "rockets"),
+    "IND": ("indiana", "pacers"),
+    "LAC": ("los angeles", "clippers"),
+    "LAL": ("los angeles", "lakers"),
+    "MEM": ("memphis", "grizzlies"),
+    "MIA": ("miami", "heat"),
+    "MIL": ("milwaukee", "bucks"),
+    "MIN": ("minnesota", "timberwolves", "wolves"),
+    "NOP": ("new orleans", "pelicans"),
+    "NYK": ("new york", "knicks"),
+    "OKC": ("oklahoma city", "thunder"),
+    "ORL": ("orlando", "magic"),
+    "PHI": ("philadelphia", "76ers", "sixers"),
+    "PHX": ("phoenix", "suns"),
+    "POR": ("portland", "trail blazers", "blazers"),
+    "SAC": ("sacramento", "kings"),
+    "SAS": ("san antonio", "spurs"),
+    "TOR": ("toronto", "raptors"),
+    "UTA": ("utah", "jazz"),
+    "WAS": ("washington", "wizards"),
+}
+# Other sites' spellings of a tricode (ESPN's, Basketball Monster's), read as the one above.
+_TEAM_SPELLINGS = {
+    "BRK": "BKN",
+    "CHO": "CHA",
+    "GS": "GSW",
+    "NO": "NOP",
+    "NY": "NYK",
+    "PHO": "PHX",
+    "SA": "SAS",
+    "UTAH": "UTA",
+    "WSH": "WAS",
+}
+# A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def _team(tricode: str) -> str:
+    code = tricode.strip().upper()
+    return _TEAM_SPELLINGS.get(code, code)
+
+
+def _surname(name: str) -> str:
+    """Every word of ``name`` after the first, less a suffix, as ``normalize_name`` spells
+    it: "Shai Gilgeous-Alexander" is "gilgeous alexander", "Tristan Da Silva" "da silva";
+    "" for a one-word name."""
+    words = name.split()[1:]
+    while words and normalize_name(words[-1]) in _SUFFIXES:
+        words.pop()
+    return normalize_name(" ".join(words))
+
+
+def _named(key: str, parts: Sequence[str]) -> bool:
+    return any(f" {key} " in part for part in parts)
+
+
+def link_posts(
+    posts: Iterable[SocialPost], players: Mapping[str, str] | Iterable[str]
+) -> tuple[LinkedPost, ...]:
+    """Posts that name at least one of ``players``, each with the full names it holds.
+
+    ``players`` maps each name to his NBA team's tricode, or is the names alone. A post
+    names a player by his full name, or by his surname when it also names his team (city
+    or nickname, anywhere in the post) or no other player has that surname; a surname two
+    of them share, with neither's team named (or both), names neither. A name or surname
+    matches within one phrase: never across a comma, full stop or other separator.
+    """
+    teams = players if isinstance(players, Mapping) else dict.fromkeys(players, "")
+    names: dict[str, tuple[str, str]] = {}
+    for name, team in teams.items():
+        names.setdefault(normalize_name(name), (name, _team(team)))
     names.pop("", None)
+    by_surname: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for name, team in names.values():
+        if surname := _surname(name):
+            by_surname[surname].append((name, team))
     linked = []
     for post in posts:
         parts = _segments(post.text)
-        found = tuple(
-            name for key, name in names.items() if any(f" {key} " in part for part in parts)
-        )
+        named = {code for code, words in _TEAMS.items() if any(_named(w, parts) for w in words)}
+        found = {name for key, (name, _) in names.items() if _named(key, parts)}
+        for surname, holders in by_surname.items():
+            if not _named(surname, parts):
+                continue
+            pick = [name for name, team in holders if team in named] or [n for n, _ in holders]
+            if len(pick) == 1:
+                found.add(pick[0])
         if found:
-            linked.append(LinkedPost(post=post, players=found))
+            ordered = tuple(name for name, _ in names.values() if name in found)
+            linked.append(LinkedPost(post=post, players=ordered))
     return tuple(linked)
