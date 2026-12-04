@@ -369,6 +369,7 @@ def test_status_prints_the_last_watch_pass(capsys):
         (None, "daemon:  not running"),
         ({"busy": None, "busy_s": 4}, "daemon:  running (heartbeat 30s ago)"),
         ({}, "daemon:  running (heartbeat 30s ago)"),
+        ({"busy": "tick", "busy_s": 30}, "daemon:  running (heartbeat 30s ago)"),
         ({"busy": "watch", "busy_s": 1079}, "daemon:  busy: watch for 17 min (heartbeat 30s ago)"),
         (
             {"busy": "day_pass h2h", "busy_s": 7800},

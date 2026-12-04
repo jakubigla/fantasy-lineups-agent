@@ -6,6 +6,7 @@ import pytest
 
 from lineups_agent import chat_server as cs
 from lineups_agent import paths
+from lineups_agent.config import Limits
 from lineups_agent.state import StateStore
 
 
@@ -115,20 +116,26 @@ def beat(busy, busy_s, ago_s=30) -> dict:
     [
         (None, "not running"),  # no beat in five minutes: the process is gone
         (beat(None, 12), {"state": "running", "heartbeat_age_s": 30}),
+        # A step shows as busy only once it has run over a minute.
+        (beat("tick", cs.BUSY_AFTER_S), {"state": "running", "heartbeat_age_s": 30}),
+        (
+            beat("watch", cs.BUSY_AFTER_S + 1),
+            {"state": "busy", "busy": "watch", "busy_s": 61, "heartbeat_age_s": 30},
+        ),
         (
             beat("watch", 1020),
             {"state": "busy", "busy": "watch", "busy_s": 1020, "heartbeat_age_s": 30},
         ),
         (
-            beat("watch", cs.HUNG_AFTER_S),
+            beat("watch", 7200),
             {"state": "busy", "busy": "watch", "busy_s": 7200, "heartbeat_age_s": 30},
         ),
         (
-            beat("watch", cs.HUNG_AFTER_S + 1),
+            beat("watch", 7201),
             {"state": "not running", "hung": "watch", "hung_s": 7201, "heartbeat_age_s": 30},
         ),
         (
-            beat(None, cs.HUNG_AFTER_S + 1),
+            beat(None, 7201),
             {
                 "state": "not running",
                 "hung": "the main loop",
@@ -143,8 +150,28 @@ def beat(busy, busy_s, ago_s=30) -> dict:
         ),
     ],
 )
-def test_daemon_state(last, state):
-    assert cs.daemon_state(last, NOW) == state
+def test_the_last_beat_says_whether_the_daemon_runs_is_busy_or_is_gone(last, state):
+    assert cs.daemon_state(last, NOW, 7200) == state
+
+
+@pytest.mark.parametrize(("pages", "hung_after"), [(400, 7200), (600, 9000)])
+def test_a_step_is_hung_only_past_a_whole_days_pages(pages, hung_after):
+    """400 pages at 9 + 3 s and the margin is 6600 s: the two-hour floor. 600 is 9000 s."""
+    assert cs.hung_after_s(Limits(yahoo_daily_pages=pages)) == hung_after
+
+
+def test_status_reads_hung_against_the_configured_page_budget(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: NOW)
+    paths.config_file().parent.mkdir(parents=True, exist_ok=True)
+    paths.config_file().write_text("[limits]\nyahoo_daily_pages = 600\n")
+    st = StateStore(paths.state_db())
+    st.log("heartbeat", {"busy": "day_pass h2h", "busy_s": 9000}, NOW - timedelta(seconds=30))
+    st.close()
+    assert cs.status()["daemon"]["state"] == "busy"
+    st = StateStore(paths.state_db())
+    st.log("heartbeat", {"busy": "day_pass h2h", "busy_s": 9001}, NOW - timedelta(seconds=20))
+    st.close()
+    assert cs.status()["daemon"]["state"] == "not running"
 
 
 def test_status_reads_the_last_beat(monkeypatch):

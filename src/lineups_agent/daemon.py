@@ -332,6 +332,7 @@ class Daemon:
         self._collecting: list[tuple[Account, LeagueOutcome, bool]] | None = None
         self._summarised: date | None = None
         self._last_beat: float | None = None
+        self._beat_failing = False  # a beat failed and was logged; the next good one clears it
         # What the loop is doing (the innermost step, None between steps) and since when
         # (monotonic): read by the heartbeat thread, replaced whole, never mutated.
         self._doing: tuple[str | None, float] = (None, monotonic())
@@ -428,15 +429,16 @@ class Daemon:
 
     def _heartbeat(self) -> None:
         """A ``heartbeat`` row, unless one went out in the last minute. Called from the
-        loop and from the heartbeat thread, so it never raises."""
-        with contextlib.suppress(Exception):
+        loop and from the heartbeat thread, so it never raises; the first of a run of failed
+        beats is a warning in agent.log, since status then says the daemon is not running."""
+        try:
             ts = self._clock()
             if self._last_beat is not None and ts - self._last_beat < HEARTBEAT_S:
                 return
             self._last_beat = ts
             what, since = self._doing
             upcoming = sorted(e.at for e in self._events)
-            self._log(
+            self._store.log(
                 "heartbeat",
                 {
                     "events": len(self._events),
@@ -446,7 +448,13 @@ class Daemon:
                     "busy": what,
                     "busy_s": max(0, round(self._monotonic() - since)),
                 },
+                self._now(),
             )
+            self._beat_failing = False
+        except Exception as exc:
+            if not self._beat_failing:
+                log.warning("heartbeat not written, so status may say not running: %r", exc)
+            self._beat_failing = True
 
     def _pop_due(self, kinds: Iterable[str] | None = None) -> tuple[Event, int] | None:
         """The earliest due event (or retry), removed. Due pre-game checks of the

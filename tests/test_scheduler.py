@@ -889,9 +889,11 @@ def test_a_history_fetch_longer_than_the_heartbeat_window_reads_as_busy(make, st
     h = make(dt(2026, 11, 25, 13, 0), tips={}, cfg=SHADOW_CFG, watcher=w)
     w.h = h
     h.daemon.run_forever()
-    assert w.seen == [
+    # Running for the first minute, then busy with the watch pass for the rest.
+    assert w.seen[0] == (1, {"state": "running", "heartbeat_age_s": 0})
+    assert w.seen[1:] == [
         (m, {"state": "busy", "busy": "watch", "busy_s": m * 60, "heartbeat_age_s": 0})
-        for m in range(1, 18)
+        for m in range(2, 18)
     ]
     assert cs.HEARTBEAT_MAX_AGE_S < 17 * 60  # past the window the old status allowed
     # Done and stopped: the thread stops with the loop, so the daemon then reads as gone.
@@ -946,6 +948,53 @@ def test_a_heartbeat_never_raises(make):
     h.daemon._monotonic = lambda: 1 / 0  # the thread must outlive any one bad beat
     h.daemon._heartbeat()
     assert h.events("heartbeat") == []
+
+
+def test_a_mac_sleep_mid_step_adds_nothing_to_busy_s(make):
+    """Busy time is the monotonic clock's, which stops while the Mac sleeps: a noon pass
+    slept through with the lid shut never wakes up reading as hung."""
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    d = h.daemon
+
+    def step():
+        h.clock.advance(60)
+        h.clock.jump(8 * 3600)  # the Mac sleeps eight hours mid-step
+        d._heartbeat()
+
+    d._guard("day_pass h2h", step)
+    p = h.events("heartbeat")[-1]["payload"]
+    assert (p["busy"], p["busy_s"]) == ("day_pass h2h", 60)
+
+
+def test_a_failing_heartbeat_is_logged_once_per_run_of_failures(make, caplog):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    d = h.daemon
+    real = h.store.log
+    failing = True
+
+    def store_log(kind, payload, at):
+        if failing and kind == "heartbeat":
+            raise OSError("disk full")
+        real(kind, payload, at)
+
+    h.store.log = store_log
+
+    def warnings() -> int:
+        return sum("heartbeat not written" in r.getMessage() for r in caplog.records)
+
+    with caplog.at_level("WARNING", logger="lineups_agent.daemon"):
+        for _ in range(3):
+            h.clock.advance(60)
+            d._heartbeat()
+        assert warnings() == 1 and h.events("heartbeat") == []
+        failing = False
+        h.clock.advance(60)
+        d._heartbeat()
+        assert len(h.events("heartbeat")) == 1
+        failing = True
+        h.clock.advance(60)
+        d._heartbeat()
+        assert warnings() == 2  # a new run of failures after a good beat is logged again
 
 
 def test_stop_flag_ends_the_loop(make):

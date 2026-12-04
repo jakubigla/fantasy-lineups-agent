@@ -100,8 +100,9 @@ day's budget.
 
 `uv run lineups status` shows the mode, daemon heartbeat, logins, the Chrome the sessions run
 (and whether the browser tests passed on it) and recent alerts. The daemon reads as `running`,
-`busy: <step> for N min` during a long step (such as fetching the season's box scores after a
-restart), or `not running`: gone, or hung in one step for over two hours, which a restart clears.
+`busy: <step> for N min` once a step has run over a minute (such as fetching the season's box
+scores after a restart), or `not running`: gone, or hung in one step for longer than a whole
+day's Yahoo pages could take (`[limits]`, at least two hours), which a restart clears.
 
 ## Talk to it
 

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from mcp.server.mcpserver import MCPServer
 
 from lineups_agent import paths, tested_chrome
-from lineups_agent.config import SETTABLE_ADDS_MODES, load_config
+from lineups_agent.config import SETTABLE_ADDS_MODES, Limits, load_config
 from lineups_agent.config import set_adds_mode as _set_adds_mode
 from lineups_agent.config import set_mode as _set_mode
 from lineups_agent.engine.droppable import Droppable, DroppableStore
@@ -25,10 +25,13 @@ from lineups_agent.scheduler import fantasy_date
 from lineups_agent.state import StateStore
 
 HEARTBEAT_MAX_AGE_S = 300
-# A step that has made no progress for this long is hung, though its heartbeat thread
-# still beats. The longest a step runs is about an hour (a whole day's 400 pages at the
-# slowest pacing), so two hours leaves room.
-HUNG_AFTER_S = 2 * 3600
+# A step shows as busy once it has run this long; a shorter one is just running.
+BUSY_AFTER_S = 60
+# A step that has made no progress for ``hung_after_s`` is hung, though its heartbeat thread
+# still beats: longer than one account pass could take reading the whole day's page budget.
+HUNG_FLOOR_S = 2 * 3600
+PAGE_LOAD_S = 3  # a page's own load, on top of the pacing delay
+HUNG_MARGIN_S = 30 * 60  # Claude calls (three of day_timeout_s) and the rest of the pass
 _PICKUP = "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart."
 ADDS_OWN_MODE = (
     "This mode governs lineup saves only: overnight roto adds keep their own mode, {adds}"
@@ -164,24 +167,32 @@ def remove_droppable(id: int) -> dict:
         return {"removed": False, "id": id, "error": str(exc)}
 
 
-def daemon_state(beat: dict | None, now: datetime) -> Any:
+def hung_after_s(limits: Limits) -> int:
+    """How long a step may go without progress before it is hung: the whole day's Yahoo
+    pages at the slowest pacing plus each page's load, a margin, and never under two hours.
+    400 pages (the default) gives the floor; 600 gives 2.5 hours."""
+    pages = limits.yahoo_daily_pages * (limits.delay_max_s + PAGE_LOAD_S)
+    return max(HUNG_FLOOR_S, round(pages) + HUNG_MARGIN_S)
+
+
+def daemon_state(beat: dict | None, now: datetime, hung_after: int) -> Any:
     """The daemon from its last heartbeat (None: none in the last five minutes, so the
-    process is gone): ``running``, ``busy`` with a step that has run a while, or
-    ``not running`` when that step has made no progress for ``HUNG_AFTER_S``, since the
-    heartbeat thread beats on through a hang. A beat without ``busy_s`` (a daemon from
-    before it) is running."""
+    process is gone): ``running``, ``busy`` with a step that has run over ``BUSY_AFTER_S``,
+    or ``not running`` when that step has made no progress for ``hung_after`` seconds,
+    since the heartbeat thread beats on through a hang. A beat without ``busy_s`` (a daemon
+    from before it) is running."""
     if beat is None:
         return "not running"
     age = max(0, round((now - beat["at"]).total_seconds()))
-    what, busy_s = beat["payload"].get("busy"), beat["payload"].get("busy_s")
-    if busy_s is not None and busy_s > HUNG_AFTER_S:
+    what, busy_s = beat["payload"].get("busy"), beat["payload"].get("busy_s") or 0
+    if busy_s > hung_after:
         return {
             "state": "not running",
             "hung": what or "the main loop",
             "hung_s": busy_s,
             "heartbeat_age_s": age,
         }
-    if what is not None:
+    if what is not None and busy_s > BUSY_AFTER_S:
         return {"state": "busy", "busy": what, "busy_s": busy_s, "heartbeat_age_s": age}
     return {"state": "running", "heartbeat_age_s": age}
 
@@ -197,7 +208,7 @@ def status() -> dict:
         store = StateStore(paths.state_db())
         try:
             beats = store.events(now - timedelta(seconds=HEARTBEAT_MAX_AGE_S), ["heartbeat"])
-            daemon = daemon_state(beats[-1] if beats else None, now)
+            daemon = daemon_state(beats[-1] if beats else None, now, hung_after_s(cfg.limits))
             logins: dict[str, Any] = dict.fromkeys(ACCOUNTS)
             for e in store.events(now - timedelta(days=7), ["pass"]):
                 acct = e["payload"].get("account")
