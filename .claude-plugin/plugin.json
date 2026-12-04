@@ -1,6 +1,6 @@
 {
   "name": "fantasy-lineups",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Talk to the fantasy-lineups agent that sets your Yahoo Fantasy NBA lineups overnight: store notes like \"rest Wemby tonight\", check status, read last night's summary, switch shadow/live. The plugin touches only local files: it can't add, drop or trade players. Only the agent, in the roto account with adds mode live, may add a free agent and drop a player from your droppable list.",
   "author": { "name": "Jakub Igla" },
   "repository": "https://github.com/jakubigla/fantasy-lineups-agent",
