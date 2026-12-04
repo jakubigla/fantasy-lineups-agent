@@ -1268,3 +1268,80 @@ def test_a_hyphen_splits_a_word_so_a_capitalised_team_after_it_is_named():
     players = {"Jalen Williams": "OKC", "Mark Williams": "PHX"}
     [lp] = link_posts([post("pre-Thunder shootaround: Williams (wrist) is out")], players)
     assert lp.players == ("Jalen Williams",)
+
+
+# --- PR #80's second review ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "player"),
+    [
+        ("Jaren Jackson (knee) is out", {"Jaren Jackson Jr.": "MEM"}, "Jaren Jackson Jr."),
+        (
+            "Jaren Jackson (knee) is out vs. the Lakers",
+            {"Jaren Jackson Jr.": "MEM"},
+            "Jaren Jackson Jr.",
+        ),
+        (
+            "Mikel Brown was very good against the Heat",
+            {"Mikel Brown Jr.": "BKN"},
+            "Mikel Brown Jr.",
+        ),
+        (
+            "Trey Murphy scores 30 against the Lakers",
+            {"Trey Murphy III": "NOP"},
+            "Trey Murphy III",
+        ),
+        (
+            "Jaren Jackson (knee) is out",
+            {"Jaren Jackson Jr.": "MEM", "GG Jackson II": "MEM"},
+            "Jaren Jackson Jr.",
+        ),
+        (
+            "Mikel Brown was very good",
+            {"Mikel Brown Jr.": "BKN", "Jaylen Brown": "BOS"},
+            "Mikel Brown Jr.",
+        ),
+    ],
+)
+def test_his_full_name_without_its_suffix_names_him_whatever_team_or_namesake(
+    text, players, player
+):
+    [lp] = link_posts([post(text)], players)
+    assert lp.players == (player,)
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        ("Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ("P.J. Washington",)),
+        (
+            "Mavs: Washington (ankle) is out tonight",
+            {"P.J. Washington": "DAL"},
+            ("P.J. Washington",),
+        ),
+        (
+            "Lineup alert: Mavericks will start Irving, Thompson, Flagg, Washington, Davis",
+            {"Johnny Davis": "WAS", "P.J. Washington": "DAL"},
+            ("P.J. Washington",),
+        ),
+        (
+            "Washington, Gafford and Lively will start; Davis rests",
+            {"Johnny Davis": "WAS", "Anthony Davis": "DAL", "P.J. Washington": "DAL"},
+            ("P.J. Washington",),
+        ),
+        (
+            "Mavericks: Thompson, P.J. Washington and Davis start",
+            {"Johnny Davis": "WAS", "Anthony Davis": "DAL", "P.J. Washington": "DAL"},
+            ("Anthony Davis", "P.J. Washington"),
+        ),
+        (
+            "Orlando Robinson and Carter start tonight",
+            {"Orlando Robinson": "CHI", "Wendell Carter Jr.": "ORL", "Jevon Carter": "CHI"},
+            ("Orlando Robinson",),
+        ),
+    ],
+)
+def test_a_team_word_inside_a_listed_players_name_names_no_team(text, players, linked):
+    [lp] = link_posts([post(text)], players)
+    assert lp.players == linked
