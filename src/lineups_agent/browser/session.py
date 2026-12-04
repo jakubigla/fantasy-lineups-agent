@@ -20,13 +20,15 @@ WebSockets are closed, popups are closed, and Chrome is told not to restore old 
 at startup (they would load before the route hook exists) and not to preload pages
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
 dns-prefetch go from the browser process or a target of their own, unseen by any
-guard). Chrome's own services that send Google what the profile's pages hold are
-turned off in the profile too (``GOOGLE_SERVICES_OFF``): Safe Browsing, which fetched
-its key from www.gstatic.com at every launch, and Autofill and the password manager,
-which sent each form's signature to Google as a page with one loaded. The session
-does not start unless Chrome reports preloading off by that setting, asked before the
-session navigates anywhere (with it on, Chrome would look
-up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
+guard). Chrome's own services that would send Google what the profile's pages hold
+are turned off in the profile too (``GOOGLE_SERVICES_OFF``): Safe Browsing, which
+fetches a key from www.gstatic.com at launch and then looks up the pages visited, and
+Autofill and the password manager, which send each form's signature to Google as its
+page loads. Nor does a session start from a variations seed (Google's field trials,
+which can turn on what is off by default) stored in the profile: it deletes any before
+Chrome starts (``forget_variations_seed``). The session does not start unless Chrome
+reports the preloading setting off, asked before the session navigates anywhere (with
+it on, Chrome would look up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
 Protected Audience's entry points, is gone from its first page
 (``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
 session. That page is answered by a route of its own, before the hop guard starts,
@@ -97,17 +99,27 @@ Its limits:
   preloading off and fetches its preloads from the browser process, unseen by the
   route hook and the hop guard (#49). Only Yahoo's server can send one, for a
   top-frame navigation over HTTP/2; no page script can.
-- Chrome's own traffic: on the Chrome ``tested_chrome`` names, its net log shows no
-  lookup or connection but the session's own, from launch through a page read and
+- Chrome's own traffic: on the Chrome ``tested_chrome`` names, a session's net log
+  shows no lookup or connection but its pages', from launch through a page read and
   three idle minutes (the browser tests show a launch and a read). That rests on the
   profile settings above and on Playwright's launch flags
   (``--disable-background-networking``, ``--disable-component-update``, the features
-  it disables), which an update of either may change. The session does not check
-  these settings at startup: Chrome reports none of them, and what they stop carries
-  no cookie and can't reach Yahoo. With Safe Browsing off, Chrome shows no malware or
-  phishing warning in these profiles, whose pages are only Yahoo's, through the guard.
-  ``lineups login``'s plain Chrome reads the same settings but runs no guard and no
-  Playwright flags.
+  it disables), which an update of either may change. The session does not check the
+  settings at startup: Chrome reports none of them, and what they stop carries no
+  cookie and can't reach Yahoo. With Safe Browsing off, a session's Chrome shows no
+  malware or phishing warning, on pages that are only Yahoo's, through the guard.
+- ``lineups login``'s plain Chrome runs no guard and, of Playwright's flags, only
+  ``--disable-background-networking`` and ``--disable-component-update``, which stop
+  its variations seed and component updates. It keeps Safe Browsing on, as the owner
+  types the Yahoo password there (Autofill and password saving stay off). Measured
+  on the tested Chrome, it still asks Google, unseen, at launch: the network time
+  (clients2.google.com), ListAccounts (accounts.google.com), folae (www.google.com)
+  and Safe Browsing's key (www.gstatic.com), and after ten seconds the optimization
+  guide's models (optimizationguide-pa.googleapis.com); then the login pages' own
+  Safe Browsing lookups. Playwright stops all but Safe Browsing in a session with the
+  features it turns off or on, which login does not pass. None of it is a variations
+  seed, and the next session turns Safe Browsing off and deletes any seed again before
+  its Chrome starts.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -217,6 +229,14 @@ GOOGLE_SERVICES_OFF = (
     ("autofill.credit_card_enabled", False),
     ("credentials_enable_service", False),
 )
+# What Chrome keeps of a variations seed (Google's server-side field trials, which can
+# turn on a feature that is off by default) in the user-data dir, by their literal
+# names: the seed, the safe seed and the variations it last ran with, as files, and the
+# rest in Local State's keys under this prefix. A plain Chrome on the profile without
+# --disable-background-networking (``lineups login`` before #54) fetches one.
+VARIATIONS_SEED_FILES = ("VariationsSeedV2", "VariationsSafeSeedV2", "Variations")
+VARIATIONS_STATE_PREFIX = "variations_"
+LOCAL_STATE = "Local State"
 # Removed from every frame before any page script runs: what opens a connection
 # no guard sees. A SharedWorker's requests never reach context.route; a dedicated
 # worker's WebSockets reach neither Fetch nor route_web_socket, and Playwright lets
@@ -602,9 +622,11 @@ def detect_auth_problem(final_url: str, html: str, rules: GuardRules | None = No
     return None
 
 
-def disable_session_restore(profile_dir: Path) -> None:
-    """Make Chrome open a New Tab page at startup instead of restoring old tabs, turn
-    preloading off, and turn off the Google services of ``GOOGLE_SERVICES_OFF``.
+def disable_session_restore(profile_dir: Path, *, safe_browsing: bool = False) -> None:
+    """Write the profile's settings before Chrome starts: a New Tab page at startup
+    instead of the old tabs, preloading off, and the Google services of
+    ``GOOGLE_SERVICES_OFF`` off, but for Safe Browsing when ``safe_browsing`` (the login
+    window, where the owner types the Yahoo password; the next session turns it off).
 
     Merges into ``Default/Preferences`` (created if missing), keeping every other key.
     """
@@ -617,18 +639,15 @@ def disable_session_restore(profile_dir: Path) -> None:
             loaded = {}  # Chrome would discard an unreadable file too
         if isinstance(loaded, dict):
             prefs = loaded
-    session = prefs.get("session")
-    if not isinstance(session, dict):
-        session = {}
-    session["restore_on_startup"] = RESTORE_NEW_TAB_PAGE
-    session["startup_urls"] = []
-    prefs["session"] = session
-    net = prefs.get("net")
-    if not isinstance(net, dict):
-        net = {}
-    net["network_prediction_options"] = NO_PRELOADING
-    prefs["net"] = net
-    for name, value in GOOGLE_SERVICES_OFF:
+    settings: list[tuple[str, object]] = [
+        ("session.restore_on_startup", RESTORE_NEW_TAB_PAGE),
+        ("session.startup_urls", []),
+        ("net.network_prediction_options", NO_PRELOADING),
+        *GOOGLE_SERVICES_OFF,
+    ]
+    if safe_browsing:
+        settings.append(("safebrowsing.enabled", True))
+    for name, value in settings:
         *parents, leaf = name.split(".")
         node = prefs
         for key in parents:
@@ -640,6 +659,27 @@ def disable_session_restore(profile_dir: Path) -> None:
     tmp = prefs_path.with_name(prefs_path.name + ".lineups-tmp")
     tmp.write_text(json.dumps(prefs), encoding="utf-8")
     tmp.replace(prefs_path)
+
+
+def forget_variations_seed(profile_dir: Path) -> None:
+    """Delete the variations seed Chrome stored in ``profile_dir`` (a user-data dir), so
+    a session starts with Chrome's own defaults and no field trial: the files of
+    ``VARIATIONS_SEED_FILES``, and Local State's ``variations_`` keys, keeping every other
+    key. A Local State Chrome can't read is left alone: Chrome discards it, seed and all."""
+    profile = Path(profile_dir)
+    for name in VARIATIONS_SEED_FILES:
+        (profile / name).unlink(missing_ok=True)
+    local_state = profile / LOCAL_STATE
+    try:
+        loaded = json.loads(local_state.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(loaded, dict):
+        return
+    kept = {k: v for k, v in loaded.items() if not k.startswith(VARIATIONS_STATE_PREFIX)}
+    tmp = local_state.with_name(LOCAL_STATE + ".lineups-tmp")
+    tmp.write_text(json.dumps(kept), encoding="utf-8")
+    tmp.replace(local_state)
 
 
 class PreloadingOn(RuntimeError):
@@ -890,6 +930,7 @@ class BrowserSession:
             # The lock comes first so a second instance never starts Chrome.
             stack.enter_context(ProfileLock(profile))
             disable_session_restore(profile)
+            forget_variations_seed(profile)
             playwright = sync_playwright().start()
             stack.callback(playwright.stop)
             options: dict[str, Any] = {
