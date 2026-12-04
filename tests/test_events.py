@@ -1347,10 +1347,18 @@ def test_a_team_word_inside_a_listed_players_name_names_no_team(text, players, l
     assert lp.players == linked
 
 
-def test_a_team_word_anywhere_in_a_listed_name_names_no_team():
-    players = {"Kyle Denver Brown": "MIA", "Jalen Williams": "OKC"}
-    [lp] = link_posts([post("Kyle Denver Brown and Williams start")], players)
-    assert lp.players == ("Kyle Denver Brown", "Jalen Williams")
+@pytest.mark.parametrize(
+    ("text", "player"),
+    [
+        ("Kyle Denver Brown and Williams start", "Kyle Denver Brown"),
+        ("Alan Hart-Phoenix and Williams start", "Alan Hart-Phoenix"),
+        ("Hart-Phoenix and Williams start", "Alan Hart-Phoenix"),
+    ],
+)
+def test_a_team_word_anywhere_in_a_listed_name_names_no_team(text, player):
+    players = {"Kyle Denver Brown": "MIA", "Alan Hart-Phoenix": "MIA", "Jalen Williams": "OKC"}
+    [lp] = link_posts([post(text)], players)
+    assert lp.players == (player, "Jalen Williams")
 
 
 def test_a_name_that_is_only_a_suffix_names_nobody_in_another_post():
