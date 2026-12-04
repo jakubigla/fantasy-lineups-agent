@@ -28,6 +28,16 @@ from lineups_agent.browser.session import (
 from lineups_agent.paths import Account
 
 YAHOO_LOGIN_URL = "https://login.yahoo.com/"
+# No automation flag: Yahoo and Google refuse sign-in in an automated browser. No
+# component updates land in the profile. Background networking stays on, so Safe
+# Browsing's lists are current while the owner types the password; the variations seed
+# it also fetches is deleted before every session (``forget_variations_seed``).
+LOGIN_CHROME_ARGS = (
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--new-window",
+    "--disable-component-update",
+)
 # Time Chrome gets after SIGTERM to flush cookies to disk before it is killed.
 CHROME_QUIT_TIMEOUT_S = 15
 CHROME_POLL_INTERVAL_S = 0.2
@@ -175,15 +185,10 @@ def _login_locked(
     if _profile_in_use(profile):
         print(PROFILE_IN_USE, file=sys.stderr)
         return 1
-    disable_session_restore(profile)
-    argv = [
-        str(binary),
-        f"--user-data-dir={profile}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--new-window",
-        YAHOO_LOGIN_URL,
-    ]
+    # Safe Browsing stays on here, for the owner typing the password; the next
+    # session turns it off again before its Chrome starts.
+    disable_session_restore(profile, safe_browsing=True)
+    argv = [str(binary), f"--user-data-dir={profile}", *LOGIN_CHROME_ARGS, YAHOO_LOGIN_URL]
     previous = {sig: signal.signal(sig, _on_quit_signal) for sig in QUIT_SIGNALS}
     try:
         try:

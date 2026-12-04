@@ -63,6 +63,7 @@ from lineups_agent.browser.session import (
     add_form_problem,
     detect_auth_problem,
     disable_session_restore,
+    forget_variations_seed,
     il_player_slots,
 )
 from lineups_agent.config import Limits
@@ -176,6 +177,80 @@ def test_disable_session_restore_turns_preloading_off(tmp_path, net, kept):
     disable_session_restore(tmp_path)
     # Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender.
     assert json.loads(prefs.read_text())["net"] == {**kept, "network_prediction_options": 2}
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            {"safebrowsing": {"enabled": True, "keep": 1}, "autofill": {"keep": 2}},
+            {"safebrowsing": {"enabled": False, "keep": 1}, "autofill": {"keep": 2}},
+        ),
+        ({"safebrowsing": "garbled", "autofill": 3}, {"safebrowsing": {"enabled": False}}),
+    ],
+)
+def test_disable_session_restore_turns_googles_services_off(tmp_path, before, after):
+    prefs = tmp_path / "Default" / "Preferences"
+    prefs.parent.mkdir()
+    prefs.write_text(json.dumps({**before, "credentials_enable_service": True}))
+    disable_session_restore(tmp_path)
+    data = json.loads(prefs.read_text())
+    # Safe Browsing, and every kind of Autofill (each sends forms to Google on its own).
+    assert data["safebrowsing"] == after["safebrowsing"]
+    assert data["autofill"] == {
+        **after.get("autofill", {}),
+        "profile_enabled": False,
+        "credit_card_enabled": False,
+    }
+    assert data["credentials_enable_service"] is False
+
+
+def test_disable_session_restore_leaves_safe_browsing_on_for_the_login_window(tmp_path):
+    disable_session_restore(tmp_path, safe_browsing=True)
+    data = json.loads((tmp_path / "Default" / "Preferences").read_text())
+    assert data["safebrowsing"] == {"enabled": True}
+    # Autofill and password saving stay off there too.
+    assert data["autofill"] == {"profile_enabled": False, "credit_card_enabled": False}
+    assert data["credentials_enable_service"] is False
+
+
+def test_forget_variations_seed_deletes_the_seed_files_and_keys_and_keeps_the_rest(tmp_path):
+    for name in ("VariationsSeedV2", "VariationsSafeSeedV2", "Variations", "First Run"):
+        (tmp_path / name).write_bytes(b"x")
+    state = {
+        "variations_seed_serial_number": "s",
+        "variations_sticky_studies": "Study/Group",
+        "variations_compressed_seed": "seed",
+        "browser": {"variations_kept": 1},
+        "profile": {"info_cache": {}},
+    }
+    (tmp_path / "Local State").write_text(json.dumps(state))
+    forget_variations_seed(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["First Run", "Local State"]
+    assert json.loads((tmp_path / "Local State").read_text()) == {
+        "browser": {"variations_kept": 1},
+        "profile": {"info_cache": {}},
+    }
+
+
+def test_forget_variations_seed_leaves_a_directory_of_a_seed_files_name(tmp_path):
+    (tmp_path / "Variations").mkdir()
+    (tmp_path / "VariationsSeedV2").write_bytes(b"x")
+    forget_variations_seed(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Variations"]
+
+
+@pytest.mark.parametrize("local_state", [None, "{not json", "[1]"])
+def test_forget_variations_seed_leaves_a_missing_or_unreadable_local_state(tmp_path, local_state):
+    (tmp_path / "VariationsSeedV2").write_bytes(b"x")
+    if local_state is not None:
+        (tmp_path / "Local State").write_text(local_state)
+    forget_variations_seed(tmp_path)
+    assert not (tmp_path / "VariationsSeedV2").exists()
+    if local_state is None:
+        assert not (tmp_path / "Local State").exists()
+    else:  # Chrome discards a file it can't read
+        assert (tmp_path / "Local State").read_text() == local_state
 
 
 def test_detect_auth_problem():
@@ -390,6 +465,9 @@ def test_login_opens_plain_chrome_on_the_account_profile(chrome_env, capsys):
         "--no-first-run",
         "--no-default-browser-check",
         "--new-window",
+        # Its components would land in the profile the session reads. Background
+        # networking stays on: Safe Browsing's lists (its seed goes before each session).
+        "--disable-component-update",
         "https://login.yahoo.com/",
     ]
     for flag in ("remote-debugging", "enable-automation", "headless", "mock-keychain"):
@@ -1540,6 +1618,120 @@ def test_the_check_pages_host_is_never_looked_up_or_connected_to(home, monkeypat
         with session:
             pass
     assert CHECK_HOST not in _looked_up_or_connected(netlog)
+
+
+# A form beside the lineup's, as every Yahoo page the session reads has (a search box, a
+# filter): with Autofill on, Chrome sends Google its signature as the page loads.
+FORMS_HTML = TEAM_HTML.replace(
+    "<body>",
+    '<body><form action="/search"><input name="p" type="search"></form>'
+    '<form><input name="a"><input name="b"><input name="c"></form>',
+)
+
+
+@pytest.mark.browser
+def test_a_sessions_chrome_looks_up_or_connects_to_no_host_of_its_own(home, monkeypatch):
+    # Left on, Safe Browsing fetches its key from www.gstatic.com at launch, and Autofill
+    # sends each form's signature to content-autofill.googleapis.com: outside every guard.
+    netlog = home / "netlog.json"
+    playwright = _NetLoggedPlaywright(netlog)
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: playwright)
+    stub = Stub({TEAM_URL: html(FORMS_HTML)})
+    session = BrowserSession("h2h", OWN, FAST, sleep=lambda s: None, before_guard=stub.install)
+    with session:
+        assert "roster-edit-form" in session.fetch(TEAM_URL).html
+        session._wait(2000)  # Autofill asks within a few hundred ms of the load
+    assert stub.seen == [f"GET {TEAM_URL}"]  # the read itself was answered here
+    assert _looked_up_or_connected(netlog) == set()
+
+
+SEED_STUDY = "LineupsAgentTestStudy"
+
+
+def _proto(number: int, value: int | str | bytes) -> bytes:
+    """One protobuf field: a varint for an int, length-delimited otherwise."""
+
+    def varint(n: int) -> bytes:
+        out = b""
+        while True:
+            low, n = n & 0x7F, n >> 7
+            out += bytes([low | (0x80 if n else 0)])
+            if not n:
+                return out
+
+    if isinstance(value, int):
+        return varint(number << 3) + varint(value)
+    data = value.encode() if isinstance(value, str) else value
+    return varint(number << 3 | 2) + varint(len(data)) + data
+
+
+def write_variations_seed(path: Path) -> None:
+    """A variations seed in the JSON ``--variations-test-seed-path`` reads: one study,
+    on for every platform, that turns a feature on, as one Google serves would. It is
+    unsigned, so Chrome takes it only with --accept-empty-variations-seed-signature."""
+    experiment = _proto(1, "Enabled") + _proto(2, 100) + _proto(12, _proto(1, "LineupsAgentTest"))
+    platforms = b"".join(_proto(5, platform) for platform in range(12))
+    study = (
+        _proto(1, SEED_STUDY)
+        + _proto(7, 0)
+        + _proto(8, "Enabled")
+        + _proto(9, experiment)
+        + _proto(10, platforms)
+    )
+    seed = _proto(1, "lineups-agent-test") + _proto(2, study)
+    compressed = base64.b64encode(gzip.compress(seed)).decode()
+    path.write_text(
+        json.dumps({"variations_compressed_seed": compressed, "variations_seed_signature": ""})
+    )
+
+
+ACCEPT_UNSIGNED_SEED = "--accept-empty-variations-seed-signature"
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("forgotten", [True, False], ids=["forgotten", "kept"])
+def test_a_session_runs_no_field_trial_of_a_seed_stored_in_its_profile(
+    home, tmp_path, monkeypatch, forgotten
+):
+    # The login window's plain Chrome (its argv and settings, headless and on a blank
+    # page) stores Google's seed, whose field trials can turn on what the guard relies
+    # on being off: a seed the test hands it here.
+    seed, profile = tmp_path / "seed.json", paths.profile_dir("h2h")
+    write_variations_seed(seed)
+    disable_session_restore(profile, safe_browsing=True)
+    login_chrome = subprocess.Popen(
+        [str(session_mod.chrome_binary()), f"--user-data-dir={profile}"]
+        + [*login_mod.LOGIN_CHROME_ARGS, "--headless=new", "--host-resolver-rules=MAP * ~NOTFOUND"]
+        + [f"--variations-test-seed-path={seed}", ACCEPT_UNSIGNED_SEED, "about:blank"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(150):
+            if (profile / "VariationsSeedV2").exists():
+                break
+            time.sleep(0.1)
+    finally:
+        login_chrome.terminate()
+        try:
+            login_chrome.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            login_chrome.kill()
+            login_chrome.wait()
+    # Stored by Chrome itself, where it keeps a seed (``VARIATIONS_SEED_FILES``).
+    assert (profile / "VariationsSeedV2").exists(), "the login Chrome stored no seed in 15 s"
+    if not forgotten:
+        monkeypatch.setattr(session_mod, "forget_variations_seed", lambda profile_dir: None)
+    netlog = home / "netlog.json"
+    chrome = _NetLoggedPlaywright(netlog)
+    chrome.args.append(ACCEPT_UNSIGNED_SEED)  # as Chrome takes Google's signed seed
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: chrome)
+    with BrowserSession("h2h", OWN, FAST, sleep=lambda s: None) as session:
+        session._page.goto("chrome://version/?show-variations-cmd")
+        trials = session._page.inner_text("body")
+    assert "Command-line variations" in trials  # the page lists the trials Chrome runs
+    assert (SEED_STUDY in trials) is not forgotten
+    assert _looked_up_or_connected(netlog) == set()  # nor does the session fetch a seed
 
 
 # A later Chrome with Shared Storage or Protected Audience, stood in for by a script that
@@ -3482,6 +3674,49 @@ def test_the_session_keeps_every_feature_playwright_turns_off_and_adds_its_own(
         BrowserSession("h2h", OWN, FAST).__enter__()
     (features,) = disabled_features(argv)  # one, and every one of Playwright's is in it
     assert features == [*playwrights, "EnableEarlyHintsOnHttp11"]
+
+
+def launch_reading_profile(chrome: _FakeChrome, profile: Path) -> dict:
+    """What the profile holds as Chrome starts: its Preferences, Local State and files."""
+    seen: dict = {}
+    launch = chrome.launch
+
+    def reading(where, **options):
+        seen["files"] = sorted(p.name for p in profile.iterdir())
+        seen["prefs"] = json.loads((profile / "Default" / "Preferences").read_text())
+        seen["local_state"] = json.loads((profile / "Local State").read_text())
+        return launch(where, **options)
+
+    chrome.launch = reading
+    return seen
+
+
+def test_a_session_starts_chrome_with_no_stored_variations_seed(home, monkeypatch):
+    profile = paths.profile_dir("h2h")
+    profile.mkdir(parents=True)
+    for name in ("VariationsSeedV2", "VariationsSafeSeedV2", "Variations"):
+        (profile / name).write_bytes(b"seed")
+    (profile / "Local State").write_text(json.dumps({"variations_seed_date": 1, "keep": 2}))
+    seen = launch_reading_profile(fake_chrome(monkeypatch), profile)
+    with BrowserSession("h2h", OWN, FAST):
+        pass
+    assert seen["files"] == [".lineups.lock", "Default", "Local State"]
+    assert seen["local_state"] == {"keep": 2}
+
+
+def test_safe_browsing_is_on_in_the_login_window_and_off_again_in_the_next_session(
+    chrome_env, monkeypatch
+):
+    assert login_mod.login("roto", stdin_is_tty=True, read_line=lambda _: None) == 0
+    profile = paths.profile_dir("roto")
+    login_prefs = json.loads((profile / "Default" / "Preferences").read_text())
+    assert login_prefs["safebrowsing"]["enabled"] is True
+    (profile / "Local State").write_text("{}")
+    seen = launch_reading_profile(fake_chrome(monkeypatch), profile)
+    with BrowserSession("roto", OWN, FAST):
+        pass
+    assert seen["prefs"]["safebrowsing"]["enabled"] is False
+    assert seen["prefs"]["autofill"] == login_prefs["autofill"]
 
 
 EVERY_REQUEST = {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}
