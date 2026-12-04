@@ -33,7 +33,7 @@ from lineups_agent.discover import discover
 from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.notify import Alerts
-from lineups_agent.paths import Account
+from lineups_agent.paths import Account, Profile
 from lineups_agent.scheduler import fantasy_date
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.state import StateStore
@@ -56,8 +56,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lineups")
     sub = parser.add_subparsers(dest="command", required=True)
     # Always headed: a human has to type credentials.
-    login_cmd = sub.add_parser("login", help="log in to Yahoo in the account's Chrome")
-    login_cmd.add_argument("account", choices=get_args(Account))
+    login_cmd = sub.add_parser(
+        "login", help="log in to Yahoo (h2h, roto) or Basketball Monster (bbm) in its Chrome"
+    )
+    login_cmd.add_argument("account", choices=get_args(Profile))
     disc = sub.add_parser("discover", help="save sanitized Yahoo pages for fixtures")
     disc.add_argument("account", choices=get_args(Account))
     disc.add_argument("--team", action="append", default=[], metavar="L:T", type=_team)
