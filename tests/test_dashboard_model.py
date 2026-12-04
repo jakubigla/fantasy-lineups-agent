@@ -512,6 +512,7 @@ def test_a_nights_passes_without_an_add_are_grouped_by_reason_latest_first(store
         (NO_GAIN, "no free agent gained"),
         ("no add: 2 adds in this league today, cap 2", "cap reached"),
         ("no add: one good night, no role change", "one good night, no role change"),
+        ("no add, Claude's choice rejected: no source backs it", "no verified source"),
     ],
 )
 def test_a_no_add_reason_reads_in_plain_words(reason, plain):
@@ -744,12 +745,83 @@ def test_inputs_read_leniently_when_a_part_is_missing(store):
         ("javascript:alert(1)", False),
         ("//example.com/a", False),
         ("https:///nohost", False),
+        ("https://[x", False),  # urlsplit refuses it
         (None, False),
         (7, False),
     ],
 )
 def test_a_post_link_is_kept_only_when_it_is_http_or_https_with_a_host(url, kept):
     assert model._safe_url(url) == (url if kept else None)
+
+
+# -- the sources an add cited -------------------------------------------------------------------
+
+NEWS = "https://www.news.example.com/j-out"
+
+
+def sources() -> list:
+    return [
+        {"kind": "post", "ref": "https://example.com/p/1", "says": "J <out>", "verified": True},
+        {"kind": "web", "ref": NEWS, "says": "out two weeks", "verified": True},
+        {"kind": "web", "ref": "https://made.example/up", "says": "invented", "verified": False},
+        {"kind": "web", "ref": "javascript:alert(1)", "says": "no link", "verified": False},
+        {"kind": "projection", "ref": "201:ros", "says": "30 mpg", "verified": True},
+        {"kind": "post", "ref": "https://x.example/9", "says": "not in inputs"},
+        {"kind": "web", "ref": "https://[x", "says": "urlsplit refuses it"},
+        "junk",
+    ]
+
+
+def test_an_add_card_lists_its_sources_as_checked_with_who_when_and_a_safe_link(store):
+    web = [{"kind": "search", "url": NEWS, "title": "J out"}, "junk", {"url": "u", "title": ""}]
+    decision(
+        store, "2001", "starts", ADD, DROP, inputs=inputs(), sources=sources(),
+        drop_reason="weakest on the list", web=web,
+    )  # fmt: skip
+    card = build(store).cards[0]
+    assert card.drop_reason == "weakest on the list"
+    post, page, invented, bad, projection, unknown, refused = card.sources
+    assert (post.kind, post.by, post.verified, post.url) == (
+        "post",
+        "Analyst",
+        True,
+        "https://example.com/p/1",
+    )
+    assert post.at == datetime(2026, 12, 4, 3, 0, tzinfo=TZ) and post.says == "J <out>"
+    assert (page.by, page.title, page.url, page.at) == ("news.example.com", "J out", NEWS, None)
+    assert (invented.by, invented.verified, invented.title) == ("made.example", False, "")
+    assert (bad.url, bad.by) == (None, "javascript:alert(1)")  # no link, never clickable
+    assert (projection.by, projection.url, projection.verified) == ("201:ros", None, True)
+    assert (unknown.by, unknown.verified) == ("x.example", False)
+    assert (refused.url, refused.by) == (None, "https://[x")  # no link, and no crash
+
+
+def test_an_add_logged_before_sources_were_kept_has_none_to_show(store):
+    decision(store, "2001", "starts", ADD, DROP, inputs=inputs())
+    card = build(store).cards[0]
+    assert card.sources is None and card.drop_reason is None
+    decision(store, "2002", "starts", ADD, DROP, sources=[])
+    assert build(store).league("roto", "2002").adds[0].sources == ()
+
+
+def test_the_minutes_history_line_of_the_add_comes_with_its_basis(store):
+    line = "+7.9 min, +3.0 pts per game over 6 games without Player J (vs 20 with), medium"
+    gains = {"basis": "learned", "note": "n", "lines": ["Player Q: +1 min", f"Player H: {line}"]}
+    events = inputs()["events"]
+    raw = inputs(
+        events=[
+            {**events[0], "gains": gains},
+            {**events[1], "gains": {"basis": "odd", "lines": [f"PLAYER H: {line}", 3]}},
+        ]
+    )
+    decision(store, "2001", "starts", ADD, DROP, inputs=raw)
+    first, second = build(store).cards[0].inputs.events
+    assert (first.history, first.basis) == (line, "from the games they missed")
+    assert (second.history, second.basis) == (line, None)  # by name, case aside
+    other = {**events[0], "gains": {"basis": "learned", "lines": ["Player Q: +1 min"]}}
+    decision(store, "2002", "x", ADD, DROP, inputs=inputs(events=[other, events[1]]))
+    no_line = build(store).league("roto", "2002").adds[0].inputs.events
+    assert [(e.history, e.basis) for e in no_line] == [(None, None), (None, None)]
 
 
 # -- lineup saves no plan card covers --------------------------------------------------------
@@ -796,16 +868,16 @@ REDDIT_OFF = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API
 BLUESKY_NONE = {"source": "Bluesky", "status": "not configured", "count": 0, "reason": ""}
 
 
-def sources(store, fdate, lines, minutes):
+def health_lines(store, fdate, lines, minutes):
     log(store, "adds_sources", {"fdate": fdate, "sources": lines}, minutes, "roto")
 
 
 def test_the_nights_sources_show_each_latest_line_and_any_failure_earlier_that_night(store):
     log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
-    sources(store, "2026-12-05", [X_DOWN], minutes=-60)  # another night: not this one's
-    sources(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=0)
-    sources(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=15)
-    sources(store, FD, [X_OK, REDDIT_OFF, BLUESKY_NONE, {"source": "BBM"}], minutes=30)
+    health_lines(store, "2026-12-05", [X_DOWN], minutes=-60)  # another night: not this one's
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=0)
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=15)
+    health_lines(store, FD, [X_OK, REDDIT_OFF, BLUESKY_NONE, {"source": "BBM"}], minutes=30)
     cp = build(store)
     got = {v.health.source: v for v in cp.source_health}
     assert [v.health.line for v in cp.source_health] == [
@@ -826,10 +898,10 @@ def test_earlier_lines_name_only_failures_latest_first_and_a_source_read_last_go
     log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
     x_few = {**X_OK, "count": 3}
     x_cap = {**X_DOWN, "status": "off", "reason": "monthly budget reached"}
-    sources(store, FD, [x_few, BLUESKY_NONE], minutes=0)  # an ok line: never "earlier"
-    sources(store, FD, [X_DOWN], minutes=10)
-    sources(store, FD, [x_cap], minutes=20)
-    sources(store, FD, [X_OK], minutes=30)
+    health_lines(store, FD, [x_few, BLUESKY_NONE], minutes=0)  # an ok line: never "earlier"
+    health_lines(store, FD, [X_DOWN], minutes=10)
+    health_lines(store, FD, [x_cap], minutes=20)
+    health_lines(store, FD, [X_OK], minutes=30)
     cp = build(store)
     assert [v.health.source for v in cp.source_health] == ["X", "Bluesky"]  # Bluesky read at 0 only
     assert [f.line for f in cp.source_health[0].earlier] == [
@@ -839,8 +911,8 @@ def test_earlier_lines_name_only_failures_latest_first_and_a_source_read_last_go
 
 
 def test_without_a_decided_night_the_sources_are_the_latest_nights(store):
-    sources(store, "2026-12-05", [X_DOWN], minutes=0)
-    sources(store, FD, [X_OK], minutes=10)
+    health_lines(store, "2026-12-05", [X_DOWN], minutes=0)
+    health_lines(store, FD, [X_OK], minutes=10)
     assert [v.health.line for v in build(store).source_health] == ["X: 35 posts"]
 
 
@@ -859,8 +931,8 @@ def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
         "roto",
     )
     reddit = {"source": "Reddit", "status": "ok", "count": 4, "reason": ""}
-    sources(store, yesterday, [reddit], minutes=0)
-    sources(store, tonight, [REDDIT_OFF], minutes=30)
+    health_lines(store, yesterday, [reddit], minutes=0)
+    health_lines(store, tonight, [REDDIT_OFF], minutes=30)
     cp = build(store)
     assert cp.night.fdate == date.fromisoformat(yesterday)
     assert [v.health.line for v in cp.source_health] == ["Reddit: off: no API key"]
@@ -868,7 +940,7 @@ def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
 
 def test_a_decided_night_newer_than_every_source_read_shows_no_older_sources(store):
     log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
-    sources(store, "2026-12-05", [X_OK], minutes=0)
+    health_lines(store, "2026-12-05", [X_OK], minutes=0)
     assert build(store).source_health == ()
 
 
@@ -876,9 +948,9 @@ def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store)
     """V2-2: last night every pass read Reddit as off; tonight's first pass stopped after X."""
     yesterday, tonight = "2026-12-05", "2026-12-06"
     log(store, "adds_decision", {"league": "2001", "fdate": yesterday, "reason": "x"}, 0, "roto")
-    sources(store, "2026-12-04", [BLUESKY_NONE], minutes=-60)  # two nights ago: never carried
-    sources(store, yesterday, [X_DOWN, REDDIT_OFF], minutes=0)
-    sources(store, tonight, [X_OK], minutes=30)  # stopped after X
+    health_lines(store, "2026-12-04", [BLUESKY_NONE], minutes=-60)  # two nights ago: never carried
+    health_lines(store, yesterday, [X_DOWN, REDDIT_OFF], minutes=0)
+    health_lines(store, tonight, [X_OK], minutes=30)  # stopped after X
     cp = build(store)
     assert [(v.health.line, v.carried) for v in cp.source_health] == [
         ("X: 35 posts", False),  # read tonight: last night's failure is not carried

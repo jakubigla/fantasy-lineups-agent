@@ -1,7 +1,9 @@
 """Last checks: before a lineup is posted to Yahoo, and on an add Claude chose."""
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from urllib.parse import urlsplit, urlunsplit
 
 from lineups_agent.browser.guard import SLOT_VALUES
 from lineups_agent.config import AddsConfig
@@ -16,10 +18,23 @@ from lineups_agent.models import (
     LeagueInfo,
     Lineup,
     Move,
+    Source,
     TeamPage,
+    WebRead,
 )
 
-__all__ = ["add_blocked", "diff", "form_fields", "validate", "validate_add"]
+__all__ = [
+    "NO_SOURCE",
+    "add_blocked",
+    "check_sources",
+    "diff",
+    "form_fields",
+    "normalize_url",
+    "validate",
+    "validate_add",
+]
+
+NO_SOURCE = "no source backs it"
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -122,6 +137,54 @@ def add_blocked(
     return problems
 
 
+def normalize_url(url: str) -> str | None:
+    """``url`` as citations are compared: https for http, the host in lower case, no
+    trailing slash and no fragment. None for anything but an http or https URL with a host."""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not host:
+        return None
+    return urlunsplit(("https", parts.netloc.lower(), parts.path.rstrip("/"), parts.query, ""))
+
+
+def _normalized(urls: Iterable[object]) -> frozenset[str]:
+    return frozenset(n for u in urls if isinstance(u, str) and (n := normalize_url(u)))
+
+
+def _refs(packet: Mapping, key: str, field: str) -> list[object]:
+    items = packet.get(key)
+    return (
+        [i.get(field) for i in items if isinstance(i, Mapping)] if isinstance(items, list) else []
+    )
+
+
+def check_sources(
+    sources: Sequence[Source], packet: Mapping, web: Sequence[WebRead]
+) -> tuple[Source, ...]:
+    """``sources``, each marked verified or not, whatever it was marked before.
+
+    A ``post`` must cite the URL of a post in ``packet`` (the packet Claude was sent); a
+    ``web`` source a URL the call itself fetched or a search in it returned (``web``, its
+    tool log), both compared by ``normalize_url``; a ``projection`` the ``ref`` of a
+    projection in ``packet``. An unverified source is kept, to be shown as unverified.
+    """
+    posts = _normalized(_refs(packet, "posts", "url"))
+    seen = _normalized(w.url for w in web)
+    projections = {r for r in _refs(packet, "projections", "ref") if isinstance(r, str)}
+    urls = {"post": posts, "web": seen}
+
+    def verified(s: Source) -> bool:
+        if s.kind == "projection":
+            return s.ref in projections
+        url = normalize_url(s.ref)
+        return url is not None and url in urls.get(s.kind, frozenset())
+
+    return tuple(replace(s, verified=verified(s)) for s in sources)
+
+
 def validate_add(
     answer: AddAnswer,
     league: LeagueInfo,
@@ -133,6 +196,7 @@ def validate_add(
     adds_today: int,
     adds_tonight: int,
     caps: AddsConfig,
+    packet: Mapping | None,
 ) -> list[str]:
     """Problems with Claude's add; empty means it may go on to the write.
 
@@ -141,6 +205,11 @@ def validate_add(
     (the team page just read), on ``droppable`` (the league's list), not locked and not in
     IL (dropping him would leave the added player no spot); with no drop the roster needs
     an open spot. ``add_blocked`` must hold nothing.
+
+    ``packet`` is the packet Claude was sent: at least one of the answer's sources must
+    check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
+    Our own data (the minutes history, Yahoo's box scores and ranks) is no source. None
+    only for the owner's own pair (``lineups adds-once``), which Claude did not choose.
     """
     problems = add_blocked(
         league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps
@@ -160,6 +229,10 @@ def validate_add(
         problems.append(f"add {add} is out ({listed.status})")
     if any(r.yahoo_id == add for r in page.rows):
         problems.append(f"add {add} is already on the roster")
+    if packet is not None and not any(
+        s.verified for s in check_sources(answer.sources, packet, answer.web)
+    ):
+        problems.append(NO_SOURCE)
 
     drop = answer.drop_id
     if drop is None:

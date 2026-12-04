@@ -1,8 +1,9 @@
 """One roto league's add decision (ADR 0002): events in, at most one validated add/drop out.
 
 Nothing here writes. Rules gate the call (``engine.validate.add_blocked``, candidates, a
-drop or an open spot), Claude chooses (``AddAdviser``), rules validate the choice
-(``engine.validate.validate_add``). No answer from Claude, or any failed check, means no add,
+drop or an open spot), Claude chooses and cites its sources (``AddAdviser``), rules check
+each source (``engine.validate.check_sources``) and validate the choice
+(``engine.validate.validate_add``: no verified source, no add). No answer from Claude, or any failed check, means no add,
 and ``AddDecision.reason`` says why, for the summary.
 """
 
@@ -17,7 +18,7 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.adds import candidates, droppable_rows, has_open_spot
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.events import link_posts
-from lineups_agent.engine.validate import add_blocked, validate_add
+from lineups_agent.engine.validate import add_blocked, check_sources, validate_add
 from lineups_agent.models import (
     IL_SLOTS,
     AddAnswer,
@@ -27,6 +28,7 @@ from lineups_agent.models import (
     LinkedPost,
     NbaBoxScore,
     RosterRow,
+    Source,
     TeamPage,
 )
 from lineups_agent.signals.posts import PostSource, collect
@@ -45,12 +47,15 @@ class AddDecision:
     events: tuple[str, ...] = ()  # with ``add``: the keys of the events it acted on
     # The packet Claude was sent, once the call was made: what the owner judges it against.
     packet: Mapping | None = field(default=None, compare=False, repr=False)
+    # Claude's sources, each checked against the packet and the call's tool log.
+    sources: tuple[Source, ...] = ()
 
 
 def _posts(
-    sources: Sequence[PostSource], since: datetime, names: Sequence[str]
+    sources: Sequence[PostSource], since: datetime, names: Mapping[str, str]
 ) -> tuple[LinkedPost, ...]:
-    """Posts naming ``names``; none when a source breaks its promise not to raise."""
+    """Posts naming ``names`` (name -> NBA team); none when a source breaks its promise not
+    to raise."""
     with contextlib.suppress(Exception):
         return link_posts(collect(sources, since).posts, names)
     return ()
@@ -93,7 +98,10 @@ def decide_add(
         problems: Sequence[str] = (),
         packet: Mapping | None = None,
     ) -> AddDecision:
-        return AddDecision(lid, None, None, answer, reason, tuple(problems), packet=packet)
+        cited = check_sources(answer.sources, packet, answer.web) if answer and packet else ()
+        return AddDecision(
+            lid, None, None, answer, reason, tuple(problems), packet=packet, sources=cited
+        )
 
     blocked = add_blocked(league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps)
     if blocked:
@@ -108,7 +116,8 @@ def decide_add(
     if not drops and not open_spot:
         return none("no add: nobody on the droppable list can be dropped, and no open spot")
 
-    names = [c.agent.name for c in found] + [e.player for c in found for e in c.events]
+    names = {c.agent.name: c.agent.nba_team for c in found}
+    names |= {e.player: e.team for c in found for e in c.events}
     posts = _posts(sources, since, names)
     packet = build_add_packet(
         found, drops, open_spot, posts, now, standings, added_tonight=added_tonight
@@ -130,6 +139,7 @@ def decide_add(
         adds_today=adds_today,
         adds_tonight=adds_tonight,
         caps=caps,
+        packet=packet,
     )
     if problems:
         return none(
@@ -138,4 +148,13 @@ def decide_add(
     chosen = next(c for c in found if c.agent.yahoo_id == answer.add_id)  # validate_add: one
     drop = next((r for r in page.rows if r.yahoo_id == answer.drop_id), None)
     keys = tuple(e.key for e in chosen.events)
-    return AddDecision(lid, chosen.agent, drop, answer, answer.reason, events=keys, packet=packet)
+    return AddDecision(
+        lid,
+        chosen.agent,
+        drop,
+        answer,
+        answer.reason,
+        events=keys,
+        packet=packet,
+        sources=check_sources(answer.sources, packet, answer.web),
+    )

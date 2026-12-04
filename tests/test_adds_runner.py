@@ -51,9 +51,10 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import AddsConfig, Config
+from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
-from lineups_agent.models import AddAnswer, Event, SocialPost
+from lineups_agent.models import AddAnswer, Event, SocialPost, Source, WebRead
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore
@@ -81,7 +82,10 @@ BLUESKY = (FIX / "bluesky" / "author_feed_bbmalerts.json").read_bytes()
 SHADOW = Config(
     adds=AddsConfig(mode="shadow", bluesky_accounts=["bbmalerts.bsky.social"], subreddits=[])
 )
-ANSWER = AddAnswer(LID, KUZMA, NESMITH, 7, "medium", "Turner is out; Kuzma starts")
+NEWS = "https://news.example.com/turner-out"
+# A page the call fetched, cited: what an add stands on.
+SOURCED = {"sources": (Source("web", NEWS, "Turner is out"),), "web": (WebRead("fetch", NEWS),)}
+ANSWER = AddAnswer(LID, KUZMA, NESMITH, 7, "medium", "Turner is out; Kuzma starts", **SOURCED)
 
 
 @pytest.fixture(autouse=True)
@@ -1553,7 +1557,9 @@ ROBINSON = "6047"
 BACKUPS_BOX = json.loads(
     json.dumps(BOX).replace("AJ Green", "Mitchell Robinson").replace("Caris LeVert", "Noah Clowney")
 )
-ADD_ROBINSON = AddAnswer(LID, ROBINSON, NESMITH, 5, "medium", "Turner is out; Robinson starts")
+ADD_ROBINSON = AddAnswer(
+    LID, ROBINSON, NESMITH, 5, "medium", "Turner is out; Robinson starts", **SOURCED
+)
 NOBODY = AddAnswer(LID, None, None, 1, "low", "one backup for Turner is enough")
 
 
@@ -1679,6 +1685,72 @@ def test_a_decision_claude_was_asked_for_logs_what_it_decided_on(home):
 
 def test_a_decision_claude_was_not_asked_for_logs_no_inputs(home):
     assert adds_runner._inputs(None) is None
+
+
+def test_a_decision_records_the_tool_logs_first_urls_and_every_cited_one_past_them(home):
+    seen = tuple(
+        WebRead("search", f"https://news.example.com/{i}", f"title {i}") for i in range(75)
+    )
+    cited = Source("web", seen[-1].url + "/", "Turner is out")  # normalized as checked
+    unseen = Source("web", "https://made.example/up", "invented")
+    said = replace(ANSWER, sources=(cited, unseen), web=seen)
+    w = World(home, adviser=Adviser(said))
+    (d,) = w.run().decisions
+    assert d.decision.add is not None and d.decision.sources[0].verified
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    kept = [x["url"] for x in logged["payload"]["web"]]
+    assert kept == [x.url for x in seen[: adds_runner.WEB_KEPT]] + [seen[-1].url]
+    # The answer keeps the whole log, so a replay checks the citation the same way.
+    (_, (again,)) = replay(home / "nights", FDATE, ())[0]
+    assert again.decision.sources == d.decision.sources
+    # On the card: the cited page past the cap, as a verified source with its link.
+    status = {
+        "mode": "shadow",
+        "adds_mode": "shadow",
+        "alerts": [],
+        "daemon": {"state": "running", "heartbeat_age_s": 1},
+        "logins": {"h2h": None, "roto": None},
+        "claude": {"used_today": 1, "cap": 20},
+        "adds": {"last_watch_pass": None, "pages": {"cap": 600}},
+    }
+    snap = dashboard.snapshot(w.store, status, NOW, WARSAW, on_ac=lambda: True)
+    (card,) = dashboard.build(snap).cards
+    first = card.sources[0]
+    assert (first.url, first.verified, first.by) == (cited.ref, True, "news.example.com")
+
+
+def test_a_decision_records_its_checked_sources_drop_reason_and_tool_log(home):
+    invented = Source("web", "https://news.example.com/never-read", "out a month")
+    said = replace(ANSWER, sources=(*ANSWER.sources, invented), drop_reason="weakest")
+    w = World(home, adviser=Adviser(said))
+    (d,) = w.run().decisions
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    (recorded,) = json.loads((folder / "result.json").read_text())["decisions"]
+    for p in (logged["payload"], recorded):
+        assert p["sources"] == [
+            {"kind": "web", "ref": NEWS, "says": "Turner is out", "verified": True},
+            {**vars(invented), "verified": False},
+        ]
+        assert p["drop_reason"] == "weakest"
+        assert p["web"] == [{"kind": "fetch", "url": NEWS, "title": ""}]
+    # The answer, sources and tool log included, replays to the same checked sources.
+    (_, (again,)) = replay(home / "nights", FDATE, ())[0]
+    assert again.decision.sources == d.decision.sources and again.decision.add is not None
+
+
+def test_a_decision_without_an_answer_records_no_sources(home):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s")))
+    w.run()
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    p = logged["payload"]
+    assert (p["sources"], p["drop_reason"], p["web"]) == ([], None, [])
+
+
+def test_an_answer_kept_before_sources_were_reads_back_with_none():
+    raw = {"add_id": KUZMA, "drop_id": NESMITH, "horizon_days": 7}
+    old = adds_runner._answer_from(LID, {**raw, "confidence": "medium", "reason": "r"})
+    assert (old.sources, old.web, old.drop_reason) == ((), (), None)
 
 
 def test_a_recording_or_a_decision_from_before_event_keys_still_reads(home):
@@ -2774,7 +2846,7 @@ class NightClaude:
         if league_id in ("2902", "51005") and event in {e["key"] for e in packet["events"]}:
             (c,) = [c for c in packet["candidates"] if event in c["events"]]
             drop = packet["droppable"][0]["id"]
-            return AddAnswer(league_id, c["id"], drop, 5, "medium", "he starts")
+            return AddAnswer(league_id, c["id"], drop, 5, "medium", "he starts", **SOURCED)
         return AddAnswer(league_id, None, None, 1, "low", "thin evidence")
 
 

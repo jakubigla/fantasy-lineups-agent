@@ -89,6 +89,7 @@ from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.events import detect
 from lineups_agent.engine.trends import Trend, TrendRule
 from lineups_agent.engine.trends import events as trend_events
+from lineups_agent.engine.validate import normalize_url
 from lineups_agent.models import (
     AddAnswer,
     Event,
@@ -98,8 +99,10 @@ from lineups_agent.models import (
     NbaGame,
     NbaPlayerLine,
     SocialPost,
+    Source,
     TeamPage,
     TrendPlayer,
+    WebRead,
 )
 from lineups_agent.names import normalize_name
 from lineups_agent.sanitize import sanitize
@@ -139,6 +142,9 @@ log = logging.getLogger(__name__)
 
 NIGHTS_KEPT_DAYS = 30
 POSTS_WINDOW = timedelta(hours=12)  # posts older than this are no longer passed on
+# The add call's tool log as a decision records it: its first URLs, and every one a source
+# cites. The answer keeps the whole log, which its citations are checked against.
+WEB_KEPT = 60
 BACKFILL_MAX_GAMES = 100  # per day pass, at one game a second
 LAST_PASS = "adds:last_pass"  # state DB key: the last watch pass, for status
 YIELDED = "yielded to a lineup check"  # why a league went undecided: a check was due
@@ -486,9 +492,17 @@ def _answer_json(answer: AddAnswer | NoAnswer) -> dict:
 
 
 def _answer_from(league_id: str, raw: dict) -> AddAnswer | NoAnswer:
+    """An answer as recorded or cached; one kept before sources were has none."""
     if "no_answer" in raw:
         return NoAnswer(raw["no_answer"], raw["detail"])
-    return AddAnswer(league_id=league_id, **raw)
+    return AddAnswer(
+        league_id=league_id,
+        **{
+            **raw,
+            "sources": tuple(Source(**s) for s in raw.get("sources", ())),
+            "web": tuple(WebRead(**w) for w in raw.get("web", ())),
+        },
+    )
 
 
 def _as_fixture(html: str) -> str:
@@ -572,12 +586,22 @@ def _decision_json(d: LeagueDecision) -> dict:
         "confidence": x.answer.confidence if x.answer else None,
         "horizon_days": x.answer.horizon_days if x.answer else None,
         "evidence": list(d.evidence),
+        # Claude's sources, each checked (``verified``), why the drop goes, and the URLs the
+        # call's searches and fetches saw (``_web_kept``). Records before these have none.
+        "sources": [asdict(s) for s in x.sources],
+        "drop_reason": x.answer.drop_reason if x.answer else None,
+        "web": [asdict(w) for w in _web_kept(x.answer.web, x.sources)] if x.answer else [],
         "event_keys": list(x.events),
         "inputs": _inputs(x.packet),
         "outcome": d.outcome,
         "sent": d.sent,
         "saved": d.saved,
     }
+
+
+def _web_kept(web: Sequence[WebRead], sources: Sequence[Source]) -> list[WebRead]:
+    cited = {n for s in sources if (n := normalize_url(s.ref))}
+    return [w for i, w in enumerate(web) if i < WEB_KEPT or normalize_url(w.url) in cited]
 
 
 def _event_json(e: Event) -> dict:

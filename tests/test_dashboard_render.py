@@ -427,6 +427,57 @@ def test_a_side_claude_did_not_see_and_unknown_figures_read_as_dashes():
     assert "<dt>Rostered</dt><dd>–</dd>" in league(view(adds=(add(inputs=inputs(add=unknown)),)))
 
 
+def source(**over) -> model.SourceView:
+    s = model.SourceView(
+        kind="post", verified=True, by="Analyst", at=NOW, says="J is <out>",
+        url='https://e.example/p?a=1&b="2"',
+    )  # fmt: skip
+    return replace(s, **over)
+
+
+def test_an_add_card_lists_its_sources_escaped_with_safe_links_and_unverified_marked():
+    found = (
+        source(),
+        source(kind="web", by="news.example.com", at=None, title="J <out> 2 weeks",
+               url="https://news.example.com/j"),
+        source(kind="web", verified=False, by="made.example", at=None, says="out a month",
+               url=None),
+        source(kind="projection", by="201:ros", at=None, url=None, says="30 mpg"),
+    )  # fmt: skip
+    body = league(view(adds=(add(sources=found),)))
+    part = body.split("<h4>Sources</h4>")[1]
+    assert part.index("Post") < part.index("Web page") < part.index("Projection")
+    assert "J is &lt;out&gt;" in part and "J &lt;out&gt; 2 weeks" in part
+    assert 'href="https://e.example/p?a=1&amp;b=&quot;2&quot;"' in part
+    assert part.count('target="_blank" rel="noopener noreferrer">Open</a>') == 2
+    assert part.count("Not verified") == 1 and 'class="source unverified"' in part
+    assert "<strong>made.example</strong>" in part and "13:00" in part
+
+
+def test_an_add_card_without_sources_says_when_they_were_not_kept_or_none_was_cited():
+    assert "Recorded before sources were kept." in league(view(adds=(add(),)))
+    body = league(view(adds=(add(sources=()),)))
+    assert "No source cited." in body and "Recorded before" not in body
+
+
+def test_the_drop_gives_its_own_reason():
+    c = add(drop=model.PlayerRef("202", "Player I"), drop_reason="weakest <on> the list")
+    body = league(view(adds=(c,)))
+    assert "<strong>Drop Player I:</strong> weakest &lt;on&gt; the list" in body
+    assert "<strong>Drop" not in league(view(adds=(add(drop_reason="no drop"),)))
+
+
+def test_the_minutes_history_reads_with_its_basis_and_sample():
+    line = "+7.9 min per game over 6 games without Player J (vs 20 with)"
+    j = model.EventView("starter_out", "Player J", "AAA", "out", line, "from the games they missed")
+    k = model.EventView("starter_out", "Player K", "AAA", "out", "+1 <min>", None)
+    body = league(view(adds=(add(inputs=inputs(events=(j, k))),)))
+    assert (
+        "Minutes history, our own box scores, from the games they missed:</span> " + line
+    ) in body
+    assert "Minutes history, our own box scores:</span> +1 &lt;min&gt;" in body
+
+
 # -- the league page -----------------------------------------------------------------------
 
 
