@@ -41,6 +41,18 @@ def test_cache_hit_only_on_same_hash(store):
     assert store.cached_answer("1", D2, "h1") is None
 
 
+def test_latest_settings_are_each_leagues_newest_settings_answer_in_the_window(store):
+    store.cache_answer("1", date(2026, 12, 1), "settings:3", '{"v": "too old"}')
+    store.cache_answer("1", date(2026, 12, 4), "settings:3", '{"v": "newest"}')
+    store.cache_answer("1", date(2026, 12, 3), "settings:3", '{"v": "older"}')
+    store.cache_answer("2", date(2026, 12, 2), "settings:9", '{"v": "league 2"}')
+    store.cache_answer("3", date(2026, 12, 4), "abc123", '{"v": "a Claude answer"}')
+    assert store.latest_settings(date(2026, 12, 2)) == {
+        "1": '{"v": "newest"}',
+        "2": '{"v": "league 2"}',
+    }
+
+
 def test_bump_counts_per_day(store):
     assert store.count("claude", D1) == 0
     assert [store.bump("claude", D1) for _ in range(3)] == [1, 2, 3]

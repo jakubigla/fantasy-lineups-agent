@@ -314,9 +314,10 @@ def set_mode(mode: str, target: str = "lineups") -> dict:
 
 @mcp.tool()
 def open_dashboard() -> dict:
-    """Open the cockpit in the user's browser: every lineup move and roto add the agent would
-    make (shadow) or made (live), with its reasons and the roster before and after, for the
-    user to judge (Agree / I'd do it differently). Starts its local server if none runs and
+    """Open the cockpit in the user's browser: every league, roto first, and a page per league
+    with each roto add and lineup change the agent made (a dry run in shadow), its reasons and
+    what it decided on, for the user to judge (Agree / I'd do it differently). Starts its local
+    server if none runs and
     returns the URL. Reads and writes local state only, never Yahoo."""
     from lineups_agent.dashboard.launch import open_dashboard as _open
 

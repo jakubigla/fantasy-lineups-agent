@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS verdicts (
     key TEXT PRIMARY KEY, kind TEXT NOT NULL, account TEXT NOT NULL, league TEXT NOT NULL,
     fdate TEXT NOT NULL, verdict TEXT NOT NULL, note TEXT NOT NULL, at TEXT NOT NULL);
 """
+# An ``answers`` row ``settings:<team id>``: one league's settings (``LeagueInfo`` JSON), cached
+# per day by ``runner.load_leagues``.
+SETTINGS_KEY = "settings"
 VERDICT_KINDS = ("lineup", "add")
 VERDICTS = ("agree", "disagree")
 
@@ -123,6 +126,16 @@ class StateStore:
             (league, fdate.isoformat(), input_hash),
         )
         return row[0] if row else None
+
+    def latest_settings(self, since: date) -> dict[str, str]:
+        """Per league, its latest cached settings (``SETTINGS_KEY``) on or after ``since``."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT league, answer FROM answers WHERE input_hash LIKE ? AND fdate >= ?"
+                " ORDER BY fdate",
+                (f"{SETTINGS_KEY}:%", since.isoformat()),
+            ).fetchall()
+        return dict(rows)
 
     def bump(self, counter: str, day: date, by: int = 1) -> int:
         with self._lock:

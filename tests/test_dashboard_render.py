@@ -1,4 +1,4 @@
-"""The cockpit's pages from view models: what each card and view says (synthetic data)."""
+"""The cockpit's pages from view models: what each tile, card and page says (synthetic data)."""
 
 from dataclasses import replace
 from datetime import date, datetime
@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from lineups_agent.dashboard import model, render
+from lineups_agent.engine.droppable import Droppable
 
 TZ = ZoneInfo("Europe/Warsaw")
 NOW = datetime(2026, 12, 4, 13, 0, tzinfo=TZ)
@@ -51,6 +52,7 @@ def lineup(**over) -> model.LineupCard:
         at=NOW,
         live=False,
         saved=False,
+        rejected=False,
         moves=(SIT, START),
         rows=(ROW,),
         detailed=True,
@@ -87,21 +89,50 @@ def add(**over) -> model.AddCard:
     return replace(c, **over)
 
 
-def cockpit(cards=(), saved=(), leagues=(), header=HEADER, judged=0, agreed=0) -> model.Cockpit:
+def view(**over) -> model.LeagueView:
+    roto = over.get("scoring", "roto") == "roto"
+    v = model.LeagueView(
+        account="roto" if roto else "h2h",
+        league="2001" if roto else "1001",
+        name="League 7" if roto else "League 1",
+        scoring="roto",
+        teams=12,
+        rate=model.Rate("roto", "2001", "League 7", 0, 0, 0),
+        adds=(),
+        no_adds=(),
+        adds_used=0,
+        lineup=(),
+        last_pass=None,
+        history=(),
+        supervised=(),
+        saves=(),
+        droppable=(),
+    )
+    return replace(v, **over)
+
+
+NIGHT = model.Night(date(2026, 12, 4), 0, None, None, None)
+
+
+def cockpit(leagues=(), cards=(), header=HEADER, night=NIGHT, today=None) -> model.Cockpit:
+    every = [*cards, *(c for v in leagues for c in v.cards)]
     return model.Cockpit(
         header=header,
-        cards=tuple(cards),
-        saved=tuple(saved),
-        overall=model.Rate("", "", "All leagues", judged, agreed, 0),
+        cards=tuple(every),
         leagues=tuple(leagues),
-        fdates=tuple(sorted({c.fdate for c in cards}, reverse=True)),
+        night=night,
+        adds_cap=2,
         now=NOW,
-        today=NOW.date(),
+        today=today or NOW.date(),
     )
 
 
-def page(cp, view="would", show="all", fdate=None) -> str:
-    return render.page(cp, view=view, show=show, fdate=fdate, back="/", nonce="n0nce")
+def page(cp) -> str:
+    return render.home(cp, nonce="n0nce")
+
+
+def league(v, cp=None) -> str:
+    return render.league(cp or cockpit([v]), v, back="/league/x/1", nonce="n0nce")
 
 
 def test_the_header_shows_the_mode_the_daemon_logins_and_usage():
@@ -159,53 +190,84 @@ def test_a_status_error_is_said_plainly():
     assert "Status could not be read: config &lt;broken&gt;" in body
 
 
-def test_a_lineup_card_shows_each_move_with_its_reason_paired_and_the_roster():
-    body = page(cockpit([lineup()]))
-    assert "Would do" in body and "2 moves" in body and "planned 13:00" in body
+# -- action cards, on a league page --------------------------------------------------------
+
+
+def h2h(**over) -> model.LeagueView:
+    return view(
+        **{"scoring": "h2h", "rate": model.Rate("h2h", "1001", "League 1", 0, 0, 0), **over}
+    )
+
+
+def test_a_lineup_card_reads_as_the_action_paired_with_reasons_and_the_roster():
+    body = league(h2h(lineup=(lineup(),)))
+    assert "<h3>Benched Player A, started Player B</h3>" in body
+    assert "Dry run" in body and "2 changes" in body and "set 13:00" in body
+    assert "for Sun 6 Dec" in body
     group = body.split('<li class="group">')[1]
     assert "Player A" in group and "Player B" in group  # the sit and its start together
     assert "no game Saturday" in body and "plays vs BBB" in body
     assert "Roster before and after" in body and 'class="changed"' in body
-    assert "Saturday" not in body.split("<h2>")[0]
-    assert "<h2>Sunday 6 December</h2>" in body
+    for word in ("Would", "would do", "To judge", "to judge"):
+        assert word not in body
+
+
+@pytest.mark.parametrize(
+    ("moves", "words"),
+    [
+        ((mv("A", "PG", "SG", "shift"),), "Moved A to SG"),
+        ((mv("A", "BN", "IL", "il"), mv("B", "IL+", "BN", "il")), "Put A on IL, took B off IL+"),
+        (tuple(mv(n, "BN", "PG", "start") for n in "ABCDE"), "Started A, started B, started C, 2 more"),
+    ],
+)  # fmt: skip
+def test_lineup_words_name_each_kind_of_move(moves, words):
+    assert render.lineup_words(moves) == words
 
 
 def test_moves_that_do_not_pair_stand_alone():
     shift = mv("Player C", "Util", "C", "shift")
     il_in, il_out = mv("Player D", "BN", "IL", "il"), mv("Player E", "IL", "BN", "il")
     other = mv("Player F", "BN", "SG", "start")
-    body = page(cockpit([lineup(moves=(SIT, other, shift, il_in, il_out), rows=())]))
+    body = league(h2h(lineup=(lineup(moves=(SIT, other, shift, il_in, il_out), rows=()),)))
     groups = body.split('<li class="group">')[1:]
     assert len(groups) == 4  # A alone (F takes SG), F, C, and D with E
     assert "Player D" in groups[3] and "Player E" in groups[3]
-    assert "Roster before and after" not in body and "1 move" not in body
+    assert "Roster before and after" not in body
 
 
-def test_one_move_is_singular():
-    assert "1 move<" in page(cockpit([lineup(moves=(SIT,))]))
+def test_one_change_is_singular():
+    assert "1 change<" in league(h2h(lineup=(lineup(moves=(SIT,)),)))
 
 
-def test_a_live_card_says_whether_it_was_saved():
-    assert "Saved on Yahoo</span>" in page(cockpit([lineup(live=True, saved=True)]))
-    assert "Live, not saved" in page(cockpit([lineup(live=True)]))
+@pytest.mark.parametrize(
+    ("over", "tag"),
+    [
+        ({}, "Dry run"),
+        ({"live": True, "saved": True}, "On Yahoo"),
+        ({"live": True, "rejected": True}, "Yahoo rejected"),
+        ({"live": True}, "Not sent"),
+    ],
+)
+def test_a_lineup_card_is_tagged_with_what_became_of_it(over, tag):
+    assert f">{tag}</span>" in league(h2h(lineup=(lineup(**over),)))
 
 
 @pytest.mark.parametrize(
     ("verdict", "word"), [("agree", "agreed with"), ("disagree", "disagreed with")]
 )
-def test_a_plan_that_replaced_a_judged_one_says_so(verdict, word):
+def test_a_lineup_that_replaced_a_judged_one_says_so(verdict, word):
     judged = model.Judged(verdict, "", NOW)
-    body = page(cockpit([lineup(replaced=1, replaced_judged=judged)]))
-    assert f"This plan replaces the one you {word}" in body
+    body = league(h2h(lineup=(lineup(replaced=1, replaced_judged=judged),)))
+    assert f"This lineup replaces the one you {word}" in body
 
 
-def test_earlier_unjudged_plans_are_counted_softly():
-    assert "Replaces 1 earlier plan for" in page(cockpit([lineup(replaced=1)]))
-    assert "Replaces 2 earlier plans" in page(cockpit([lineup(replaced=2)]))
+def test_earlier_unjudged_lineups_are_counted_softly():
+    assert "Replaces 1 earlier lineup for" in league(h2h(lineup=(lineup(replaced=1),)))
+    assert "Replaces 2 earlier lineups" in league(h2h(lineup=(lineup(replaced=2),)))
 
 
-def test_an_older_plan_says_it_has_no_reasons():
-    body = page(cockpit([lineup(detailed=False, rows=())]))
+def test_an_older_lineup_says_it_has_no_reasons():
+    body = league(h2h(lineup=(lineup(detailed=False, rows=()),)))
     assert "Recorded before reasons were logged" in body
 
 
@@ -216,11 +278,10 @@ def test_claude_notes_and_kept_choices_show_escaped():
         kept_benched=("Player X",),
         kept_started=("Player Y",),
     )
-    body = page(cockpit([c]))
+    body = league(h2h(lineup=(c,)))
     assert "start &lt;him&gt;" in body and "Your notes: bench Player A" in body
-    assert (
-        "Kept on the bench as you set: Player X" in body and "Kept in as you set: Player Y" in body
-    )
+    assert "Kept on the bench as you set: Player X" in body
+    assert "Kept in as you set: Player Y" in body
 
 
 def test_roster_rows_show_status_lock_and_no_game():
@@ -231,31 +292,31 @@ def test_roster_rows_show_status_lock_and_no_game():
         ),
         replace(ROW, id="c", opponent="@CCC", tip=None),
     )
-    body = page(cockpit([lineup(rows=rows)]))
+    body = league(h2h(lineup=(lineup(rows=rows),)))
     assert "st-out" in body and "st-doubt" in body and "locked" in body
     assert "no game" in body and "@CCC<" in body
 
 
 def test_a_judged_card_shows_the_verdict_and_note_and_presses_its_button():
     v = model.Judged("disagree", "I'd keep <him>", datetime(2026, 12, 3, 9, 5, tzinfo=TZ))
-    body = page(cockpit([lineup(verdict=v)]))
+    body = league(h2h(lineup=(lineup(verdict=v),)))
     assert "You&#x27;d do it differently" not in body  # a fixed word, not a value
     assert "You'd do it differently" in body and "I&#x27;d keep &lt;him&gt;" in body
     assert "Thu 3 Dec, 09:05" in body and "is-disagree" in body
     assert 'value="disagree" aria-pressed="true"' in body
     assert 'value="I&#x27;d keep &lt;him&gt;"' in body  # the note is prefilled to change
-    agreed = page(cockpit([lineup(verdict=JUDGED)]))
+    agreed = league(h2h(lineup=(lineup(verdict=JUDGED),)))
     assert "You agreed" in agreed and 'value="agree" aria-pressed="true"' in agreed
 
 
-def test_the_verdict_form_posts_the_card_key_and_where_to_come_back():
-    body = page(cockpit([lineup(key='lineup|h2h|1001|2026-12-06|"x"')]))
+def test_the_verdict_form_posts_the_card_key_and_returns_to_the_league_page():
+    body = league(h2h(lineup=(lineup(key='lineup|h2h|1001|2026-12-06|"x"'),)))
     assert 'action="/verdict"' in body and 'method="post"' in body
     assert 'name="key" value="lineup|h2h|1001|2026-12-06|&quot;x&quot;"' in body
-    assert 'name="back" value="/"' in body
+    assert 'name="back" value="/league/x/1"' in body
 
 
-def test_an_add_card_shows_who_comes_in_who_goes_why_and_the_evidence():
+def test_an_add_card_reads_as_the_add_with_claudes_reason_on_top():
     c = add(
         drop=model.PlayerRef("202", "Player I"),
         reason="starts while <Player J> is out",
@@ -263,89 +324,298 @@ def test_an_add_card_shows_who_comes_in_who_goes_why_and_the_evidence():
         confidence="medium",
         horizon_days=7,
     )
-    body = page(cockpit([c]))
-    assert "Would add" in body and "medium confidence" in body and "decided 13:00" in body
-    assert "Player H" in body and "Player I" in body and "for about 7 days" in body
+    body = league(view(adds=(c,)))
+    assert "<h3>Added Player H, dropped Player I</h3>" in body
+    assert "medium confidence, for about 7 days" in body and "decided 13:00" in body
     assert "starts while &lt;Player J&gt; is out" in body and "Player J: out tonight" in body
+    assert body.index("starts while") < body.index("Player J: out tonight")
+    assert ">Dry run</span>" in body
 
 
-def test_an_add_into_an_open_spot_says_nobody_is_dropped():
-    body = page(cockpit([add(horizon_days=1)]))
-    assert "Open roster spot, nobody dropped" in body and "roto add" in body
-    assert "for about 1 day<" in body and "Evidence" not in body
-
-
-def test_an_add_card_says_whether_it_was_kept_on_yahoo():
-    assert "Added on Yahoo" in page(cockpit([add(saved=True, sent=True)]))
-    assert "Sent, not kept" in page(cockpit([add(sent=True)]))
-
-
-def test_cards_group_under_their_fantasy_date():
-    body = page(cockpit([lineup(), lineup(key="other"), add(fdate=date(2026, 12, 5))]))
-    assert (
-        body.count('<section class="day">') == 2
-        and body.count("<article") == 3
-        and "Saturday 5 December" in body
-    )
+def test_an_add_into_an_open_spot_says_so():
+    body = league(view(adds=(add(horizon_days=1),)))
+    assert "Added Player H into an open spot" in body and "roto add" not in body
+    assert "for about 1 day<" in body and "<h4>" not in body
+    assert "roto add" in league(view(adds=(add(),)))
 
 
 @pytest.mark.parametrize(
-    ("show", "text"),
+    ("over", "tag", "why"),
     [
-        ("todo", "Nothing left to judge"),
-        ("judged", "No judged decisions here yet"),
-        ("all", "No decisions recorded in the last two weeks"),
+        ({"sent": True, "saved": True, "result": "saved"}, "On Yahoo", None),
+        ({"sent": True, "result": "not saved: Yahoo said <no>"}, "Yahoo rejected", "Yahoo said &lt;no&gt;"),
+        ({"sent": True, "result": "unconfirmed: no read-back; Yahoo may have kept it"}, "Unconfirmed", "may have kept it"),
+        ({"result": "not sent: yielded to a lineup check"}, "Not sent", "yielded to a lineup check"),
+        ({"result": "shadow"}, "Dry run", None),
+    ],
+)  # fmt: skip
+def test_an_add_card_says_what_yahoo_did_with_it_and_why(over, tag, why):
+    body = league(view(adds=(add(live=over["result"] != "shadow", **over),)))
+    assert f">{tag}</span>" in body
+    assert (why is not None) == ('<p class="flag">Yahoo: ' in body)
+    assert why is None or why in body
+
+
+def side(**over) -> model.Side:
+    s = model.Side(
+        name="Player H", team="AAA", where="SG, SF", status=None, news="starts <tonight>",
+        rostered=12.0, rostered_change=4.0, rank_season=180, rank_l14=60, opponent=None,
+        tip=None, tonight="30 min, 18 pts",
+    )  # fmt: skip
+    return replace(s, **over)
+
+
+def inputs(**over) -> model.AddInputs:
+    i = model.AddInputs(
+        add=side(),
+        drop=side(name="Player I", where="BN", status="GTD", news=None, rostered=None,
+                  rostered_change=None, rank_season=250, rank_l14=300, opponent="@DDD",
+                  tip=NOW, tonight=None),
+        events=(model.EventView("starter_out", "Player J", "AAA", "out <tonight>"),),
+        posts=(
+            model.PostView("bluesky", "Analyst", NOW, "J is <out>", 'https://e.example/p?a=1&b="2"'),
+            model.PostView("reddit", "Fan", None, "no link", None),
+        ),
+        open_spot=False,
+        offered=3,
+    )  # fmt: skip
+    return replace(i, **over)
+
+
+def test_an_add_shows_the_add_and_the_drop_side_by_side_with_what_claude_read():
+    body = league(view(adds=(add(drop=model.PlayerRef("202", "Player I"), inputs=inputs()),)))
+    matchup = body.split('<div class="matchup">')[1].split('<div class="evidence">')[0]
+    assert matchup.index("Player H") < matchup.index("Player I")
+    assert ">180<" in matchup and ">60<" in matchup and ">250<" in matchup and ">300<" in matchup
+    assert '12% <span class="trend t-up">+4</span>' in matchup
+    assert "starts &lt;tonight&gt;" in matchup and "30 min, 18 pts" in matchup
+    assert "st-doubt" in matchup and "@DDD 13:00" in matchup
+    assert "out &lt;tonight&gt;" in body and "Trending on Yahoo" not in body
+    assert "Claude chose from 3 free agents." in body
+
+
+def test_posts_are_quotes_that_link_out_safely():
+    body = league(view(adds=(add(inputs=inputs()),)))
+    assert 'href="https://e.example/p?a=1&amp;b=&quot;2&quot;"' in body
+    assert 'target="_blank" rel="noopener noreferrer"' in body
+    assert body.count("Open the post") == 1  # the post with no safe link has none
+    assert "J is &lt;out&gt;" in body and "<strong>Analyst</strong>" in body
+
+
+def test_an_add_into_an_open_spot_with_inputs_and_a_trending_flag():
+    i = inputs(
+        drop=None,
+        add=side(rostered_change=-2.0),
+        events=(model.EventView("trending", "Player H", "AAA", "adds up"),),
+        posts=(),
+        open_spot=True,
+        offered=1,
+    )
+    body = league(view(adds=(add(inputs=i),)))
+    assert "Open roster spot" in body and "Trending on Yahoo" in body
+    assert 't-down">-2<' in body and "Posts Claude read" not in body
+    assert "Claude chose from 1 free agent, with an open roster spot." in body
+
+
+def test_a_side_claude_did_not_see_and_unknown_figures_read_as_dashes():
+    i = inputs(add=None, drop=side(rostered=None, rank_season=None, news=None, tonight=None))
+    body = league(view(adds=(add(drop=model.PlayerRef("202", "Player H"), inputs=i),)))
+    assert "Not in what Claude saw" in body and ">–<" in body
+    plain = side(rostered=30.0, rostered_change=0.0)
+    assert ">30%</dd>" in league(view(adds=(add(inputs=inputs(add=plain)),)))
+    unknown = side(rostered=None)
+    assert "<dt>Rostered</dt><dd>–</dd>" in league(view(adds=(add(inputs=inputs(add=unknown)),)))
+
+
+# -- the league page -----------------------------------------------------------------------
+
+
+def test_a_roto_page_shows_adds_droppable_lineup_and_history_in_that_order():
+    body = league(view(lineup=(lineup(account="roto", league="2001"),)))
+    order = [body.index(f'id="{s}"') for s in ("adds", "droppable", "lineup", "history")]
+    assert order == sorted(order)
+    assert '<h2 class="league-name">League 7</h2>' in body and "Roto, 12 teams" in body
+
+
+def test_an_h2h_page_has_no_adds_sections():
+    body = league(h2h(teams=None))
+    assert 'id="adds"' not in body and 'id="droppable"' not in body
+    assert 'id="lineup"' in body and 'id="history"' in body and "Head to head<" in body
+    assert 'href="/#h2h"' in body
+
+
+def test_no_add_tonight_groups_the_passes_by_reason_with_their_times():
+    groups = (
+        model.ReasonGroup("no add: nobody <droppable>", 3, NOW, NOW.replace(hour=15)),
+        model.ReasonGroup("no add: no free agent stands to gain", 1, NOW, NOW),
+    )
+    body = league(view(no_adds=groups, adds_used=2))
+    assert "No add tonight" in body and "4 watch passes looked at this league" in body
+    assert "no add: nobody &lt;droppable&gt;" in body and "no free agent gained" in body
+    assert "13:00 to 15:00" in body and ">3<" in body
+    assert "<strong>2 of 2</strong> adds used for Fri 4 Dec" in body and "meter full" in body
+    assert body.count('class="pip on"') == 2
+
+
+def test_beside_the_nights_adds_the_other_passes_say_why_in_a_line():
+    groups = (
+        model.ReasonGroup("no add: 2 adds in this league today, cap 2", 12, NOW, NOW),
+        model.ReasonGroup("no add: no free agent stands to gain", 1, NOW, NOW),
+    )
+    body = league(view(adds=(add(),), no_adds=groups))
+    assert (
+        "The other 13 watch passes added nobody: cap reached (12), no free agent gained (1)."
+        in body
+    )
+    assert "No add tonight" not in body and "added nobody" not in league(view(adds=(add(),)))
+    one = league(view(no_adds=(groups[1],)))
+    assert "1 watch pass looked at this league" in one
+
+
+def test_a_league_the_watch_never_looked_at_says_so():
+    body = league(view())
+    assert "The adds watch made no call in this league" in body
+    assert "<strong>0 of 2</strong>" in body and "meter full" not in body
+
+
+def test_the_droppable_list_shows_who_and_says_plainly_when_empty_or_unreadable():
+    rows = (
+        Droppable(1, "2001", "Player <M>", "owner", date(2026, 12, 9)),
+        Droppable(2, "2001", "Player N", "agent"),
+    )
+    body = league(view(droppable=rows))
+    assert "Player &lt;M&gt;" in body and "you listed him, until Wed 9 Dec" in body
+    assert "the agent added him" in body
+    assert "can only add into an open" in league(view(droppable=()))
+    assert "could not be read" in league(view(droppable=None))
+
+
+def test_the_last_lineup_pass_shows_its_problems():
+    problems = ("sat below the top-150 <floor>", "SG behind games-played pace")
+    body = league(view(last_pass=model.LinePass(FD, NOW, problems)))
+    assert "The last lineup pass, for Sun 6 Dec at 13:00, raised:" in body
+    assert "top-150 &lt;floor&gt;" in body and "games-played pace" in body
+    quiet = league(view(last_pass=model.LinePass(FD, NOW, ())))
+    assert "raised no problems" in quiet
+    assert "No lineup changes from Fri 4 Dec on." in quiet
+
+
+def test_history_lists_a_lineup_save_no_card_covers_as_on_yahoo_with_its_moves():
+    save = model.LineupSave(NOW, "h2h", "1001", date(2026, 12, 3), (SIT, START))
+    hist = league(h2h(saves=(save,))).split('id="history"')[1]
+    assert "Thursday 3 December" in hist and "<h3>Benched Player A, started Player B</h3>" in hist
+    assert ">On Yahoo</span>" in hist and "saved 13:00" in hist and "2 changes" in hist
+    assert '<li class="group">' in hist and "Agree" not in hist
+
+
+def test_history_lists_earlier_actions_by_date_with_the_owners_own_adds():
+    old = add(fdate=date(2026, 12, 2), key="old", verdict=JUDGED)
+    own = model.Supervised(
+        NOW, "roto", "2001", date(2026, 12, 3), model.PlayerRef("1", "Player K"), None
+    )
+    body = league(view(history=(old,), supervised=(own,)))
+    hist = body.split('id="history"')[1]
+    assert hist.index("Thursday 3 December") < hist.index("Wednesday 2 December")
+    assert "Added Player K into an open spot" in hist and "by you, with adds-once" in hist
+    assert ">On Yahoo</span>" in hist and "You agreed" in hist
+    assert "Nothing earlier" in league(view())
+    dropped = model.Supervised(
+        NOW, "roto", "2001", FD, model.PlayerRef("1", "Player K"), model.PlayerRef("2", "Player L")
+    )
+    assert "Added Player K, dropped Player L" in league(view(supervised=(dropped,)))
+
+
+def test_the_league_header_shows_the_agreement_and_what_is_not_judged_yet():
+    rate = model.Rate("roto", "2001", "League 7", 4, 3, 2)
+    body = league(view(rate=rate))
+    assert "75<small>%</small>" in body and "You agreed with 3 of 4 actions" in body
+    assert "w-75" in body and '<p class="big num todo-n">2</p>' in body
+    assert "No action judged yet" in league(view())
+
+
+# -- home ----------------------------------------------------------------------------------
+
+
+def test_home_lists_roto_tiles_first_then_h2h_each_linking_to_its_page():
+    body = page(cockpit([view(), h2h()]))
+    assert body.index('id="roto"') < body.index('id="h2h"')
+    assert 'href="/league/roto/2001"' in body and 'href="/league/h2h/1001"' in body
+    assert "1 league<" in body and "12 teams" in body
+
+
+def test_a_roto_tile_shows_the_add_as_done_with_its_tag():
+    adds = (add(drop=model.PlayerRef("2", "Player I")), add(key="k2"))
+    body = page(cockpit([view(adds=adds)]))
+    tile = body.split('class="tile tone-add"')[1]
+    assert "Added <strong>Player H</strong>" in tile and "dropped Player I" in tile
+    assert "+1 more add" in tile and ">Dry run</span>" in tile
+    one = page(cockpit([view(adds=(add(live=True, sent=True, saved=True),))]))
+    assert "into an open spot" in one and "more add" not in one and ">On Yahoo<" in one
+
+
+def test_a_roto_tile_without_an_add_says_why_in_plain_words():
+    g = model.ReasonGroup("no add: nobody on the droppable list can be dropped", 2, NOW, NOW)
+    body = page(cockpit([view(no_adds=(g,))]))
+    assert "No add" in body and "no droppable player" in body and "tone-quiet" in body
+    assert "the watch made no call here" in page(cockpit([view()]))
+    bad = model.ReasonGroup("could not read Yahoo: team 1/2", 1, NOW, NOW)
+    unread = page(cockpit([view(no_adds=(bad,))]))
+    assert 'class="tile tone-unread"' in unread and 'class="call call-none call-bad"' in unread
+
+
+def test_an_h2h_tile_has_no_add_call_and_shows_its_lineup_and_rate():
+    later = lineup(fdate=date(2026, 12, 7), key="k2")
+    rate = model.Rate("h2h", "1001", "League 1", 2, 1, 2)
+    body = page(cockpit([h2h(lineup=(lineup(), later), rate=rate)]))
+    tile = body.split('class="tile tone-judge"')[1]
+    assert "call-" not in tile and "2 changes for Sun 6 Dec" in tile and "+1 later date" in tile
+    assert ">Dry run</span>" in tile and "50%" in tile and '<span class="todo">2</span>' in tile
+    quiet = page(cockpit([h2h()]))
+    assert "no changes" in quiet and "none judged" in quiet
+    live = page(cockpit([h2h(lineup=(lineup(live=True, saved=True),))]))
+    assert "Dry run" not in live.split('<div class="tile-head">')[1]
+
+
+def test_tonight_sums_the_leagues_and_links_to_where_it_happened():
+    night = model.Night(date(2026, 12, 4), 21, NOW, "page_reserve", None)
+    bad = model.ReasonGroup("could not read Yahoo: x", 1, NOW, NOW)
+    leagues = [
+        view(
+            adds=(add(), add(key="k2", live=True, result="not sent: x")),
+            rate=model.Rate("roto", "2001", "L", 0, 0, 2),
+        ),
+        view(league="2002", name="League <8>", no_adds=(bad,)),
+        h2h(lineup=(lineup(), lineup(key="k3", fdate=date(2026, 12, 7)))),
+    ]
+    body = page(cockpit(leagues, night=night))
+    digest = body.split('class="digest"')[1].split("</dl>")[0]
+    assert '<h2 id="tonight">Tonight' in body and "Friday 4 December" in body
+    assert (
+        '<a class="n" href="#roto">21</a>' in digest and "the last at 13:00: page reserve" in digest
+    )
+    assert '"n hot">2<' in digest and "1 dry run" in digest
+    assert 'href="/league/roto/2001#adds"' in digest
+    assert '<span class="n">2</span><span class="tag t-dry">Dry run</span>' in digest
+    assert "in 1 league" in digest and 'href="/league/h2h/1001#lineup"' in digest
+    assert '"n bad">1<' in digest and "League &lt;8&gt;" in digest
+
+
+@pytest.mark.parametrize(
+    ("night", "today", "title"),
+    [
+        (date(2026, 12, 3), date(2026, 12, 4), "Last night"),
+        (date(2026, 12, 1), date(2026, 12, 4), "The latest night"),
+        (None, date(2026, 12, 4), "Tonight"),
     ],
 )
-def test_an_empty_filter_says_what_to_expect(show, text):
-    assert text in page(cockpit(), show=show)
+def test_the_digest_names_the_night_it_shows(night, today, title):
+    body = page(cockpit(night=model.Night(night, 0, None, None, None), today=today))
+    assert f'<h2 id="tonight">{title}' in body and "none yet" in body
+    assert '"n">0<' in body and "in 0 leagues" in body
 
 
-def test_the_agreement_rate_and_the_queue():
-    body = page(cockpit([lineup()], judged=4, agreed=3))
-    assert "75<small>%</small>" in body and "You agreed with 3 of 4" in body and "w-75" in body
-    assert '<p class="big num">1</p><p class="rate-label">to judge' in body
-    assert "Judge a decision to start" in page(cockpit())
-
-
-def test_the_filters_keep_each_other_and_mark_the_current_one():
-    body = page(cockpit([lineup()]), show="judged", fdate=FD)
-    assert 'href="/?show=todo&amp;date=2026-12-06"' in body
-    assert 'href="/?show=judged&amp;date=2026-12-06" aria-current=page' in body
-    assert 'href="/?show=judged">Every date' in body
-
-
-def test_the_saved_view_lists_lineup_saves_and_adds():
-    saves = (
-        model.SavedView(NOW, "h2h", "1001", "League 1", FD, (SIT, START), None, None, False),
-        model.SavedView(NOW, "roto", "2001", "League 7", FD, (), model.PlayerRef("1", "Player H"),
-                        model.PlayerRef("2", "Player I"), True),
-        model.SavedView(NOW, "roto", "2001", "League 7", FD, (), model.PlayerRef("3", "Player K"),
-                        None, False),
-    )  # fmt: skip
-    body = page(cockpit(saved=saves), view="saved")
-    assert "Player A" in body and "for Sun 6 Dec" in body
-    assert "dropped Player I" in body and "by you, supervised" in body
-    assert "Player K</strong>, open spot" in body and "by the agent" in body
-    assert "aria-current=page>Saved on Yahoo" in body
-
-
-def test_an_empty_saved_view_points_back_to_would_do():
-    assert "Nothing saved on Yahoo" in page(cockpit(), view="saved")
-
-
-def test_the_league_table_shows_each_rate_and_the_total():
-    rates = (
-        model.Rate("h2h", "1001", "League 1", 4, 3, 1),
-        model.Rate("roto", "2001", "League <7>", 0, 0, 2),
-    )
-    body = page(cockpit(leagues=rates, judged=4, agreed=3), view="leagues")
-    assert "75%" in body and "League &lt;7&gt;" in body and "not judged" in body
-    assert "All leagues" in body
-
-
-def test_an_empty_league_table_says_so():
-    assert "No decisions yet" in page(cockpit(), view="leagues")
+def test_with_no_leagues_home_says_when_they_appear():
+    assert "No leagues yet" in page(cockpit())
 
 
 def test_a_message_page_escapes_its_text():
@@ -366,10 +636,3 @@ def test_the_page_reloads_itself_marked_auto_and_drops_the_mark_once_loaded():
     assert "searchParams.set('auto', '1')" in body
     assert "if (here.searchParams.has('auto')) {" in body  # strip the mark only where it is
     assert "searchParams.delete('auto')" in body and "history.replaceState(" in body
-
-
-def test_the_agreement_figure_never_shrinks_into_its_caption():
-    assert (
-        ".rate .big { color: var(--agree); min-width: 1.6em; flex: none; white-space: nowrap; }"
-        in (render.CSS)
-    )

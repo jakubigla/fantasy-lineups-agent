@@ -1663,6 +1663,23 @@ def test_an_add_in_another_league_is_never_named_in_this_leagues_packet(home):
     assert taken["9001"].added_for == [(TURNER_OUT, "Their Add")]
 
 
+def test_a_decision_claude_was_asked_for_logs_what_it_decided_on(home):
+    w = backups_world(home)
+    (d,) = w.run(backups(Yahoo())).decisions
+    (sent,) = w.adviser.packets
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    inputs = logged["payload"]["inputs"]
+    assert set(inputs) == {"events", "candidates", "droppable", "open_spot", "posts"}
+    assert inputs == json.loads(json.dumps({k: sent[k] for k in inputs}))  # as sent
+    chosen = next(c for c in inputs["candidates"] if c["id"] == ROBINSON)
+    assert TURNER_OUT in chosen["events"] and "rank_last14" in chosen
+    assert {"name", "slot", "status", "game", "rank_current"} <= set(inputs["droppable"][0])
+
+
+def test_a_decision_claude_was_not_asked_for_logs_no_inputs(home):
+    assert adds_runner._inputs(None) is None
+
+
 def test_a_recording_or_a_decision_from_before_event_keys_still_reads(home):
     w = backups_world(home)
     # An add logged by the previous version this same night: no event keys.

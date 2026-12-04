@@ -1,5 +1,6 @@
 """The cockpit's read model, from a state DB built in the test (synthetic leagues only)."""
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -7,6 +8,7 @@ import pytest
 
 from lineups_agent.dashboard import model
 from lineups_agent.dashboard.model import add_key, lineup_key
+from lineups_agent.engine.droppable import Droppable
 from lineups_agent.models import Verdict
 from lineups_agent.state import StateStore
 
@@ -81,8 +83,8 @@ def log(store, kind, payload, minutes=0, account="h2h"):
     store.log(kind, {"account": account, **payload}, NOW - timedelta(hours=2, minutes=-minutes))
 
 
-def build(store, st=None, now=NOW):
-    return model.build(model.snapshot(store, st or status(), now, TZ))
+def build(store, st=None, now=NOW, on_ac=True):
+    return model.build(model.snapshot(store, st or status(), now, TZ, on_ac=lambda: on_ac))
 
 
 def judge(store, key, verdict="agree", league="1001", account="h2h", kind="lineup", minute=0):
@@ -205,11 +207,21 @@ def test_the_same_moves_in_another_order_are_the_same_plan(store):
 def test_a_live_plan_is_saved_once_a_verified_write_follows_it(store):
     log(store, "lineup_write", {"league": "1001", "fdate": FD, "verified": True}, minutes=-1)
     log(store, "plan_detail", detail([SIT, START], shadow=False))
-    assert build(store).cards[0].live and not build(store).cards[0].saved
+    card = build(store).cards[0]
+    assert card.live and not card.saved and card.outcome == "not_sent"
     log(store, "lineup_write", {"league": "1001", "fdate": FD, "verified": False}, minutes=1)
-    assert not build(store).cards[0].saved
+    card = build(store).cards[0]
+    assert not card.saved and card.rejected and card.outcome == "rejected"
     log(store, "lineup_write_confirmed", {"league": "1001", "fdate": FD}, minutes=2)
-    assert build(store).cards[0].saved
+    card = build(store).cards[0]
+    assert card.saved and not card.rejected and card.outcome == "on_yahoo"
+
+
+def test_a_shadow_plan_is_a_dry_run(store):
+    log(store, "plan_detail", detail([SIT, START]))
+    log(store, "lineup_write", {"league": "1001", "fdate": FD, "verified": False}, minutes=1)
+    card = build(store).cards[0]
+    assert not card.rejected and card.outcome == "dry_run"
 
 
 def test_an_adds_decision_with_an_add_becomes_a_card_and_one_without_does_not(store):
@@ -235,6 +247,26 @@ def test_an_adds_decision_with_an_add_becomes_a_card_and_one_without_does_not(st
     assert card.kind == "add" and card.key == add_key("roto", "2001", FD, "201", "202")
     assert card.reason == "newer" and card.drop.name == "Player I" and not card.live
     assert card.evidence == ("Player J: out tonight",) and card.horizon_days == 7
+    assert card.outcome == "dry_run" and card.inputs is None  # logged before inputs were
+
+
+@pytest.mark.parametrize(
+    ("outcome", "sent", "saved", "seen"),
+    [
+        ("shadow", False, False, "dry_run"),
+        (None, False, False, "dry_run"),  # logged before outcomes were: shadow
+        ("saved", True, True, "on_yahoo"),
+        ("unconfirmed: no read-back; Yahoo may have kept it", True, False, "unconfirmed"),
+        ("not saved: Yahoo said no", True, False, "rejected"),
+        ("not sent: yielded to a lineup check", False, False, "not_sent"),
+        ("not sent: the league changes rosters weekly", False, False, "not_sent"),
+    ],
+)
+def test_an_add_is_tagged_with_what_the_writer_logged(store, outcome, sent, saved, seen):
+    add = {"league": "2001", "fdate": FD, "add": {"id": "201", "name": "Player H"}}
+    log(store, "adds_decision", {**add, "outcome": outcome, "sent": sent, "saved": saved}, account="roto")  # fmt: skip
+    card = build(store).cards[0]
+    assert card.outcome == seen and card.result == outcome
 
 
 def test_an_add_into_an_open_spot_has_no_drop(store):
@@ -253,44 +285,27 @@ def test_verdicts_count_into_the_per_league_and_overall_rates(store):
     judge(store, lineup_key("h2h", "1003", FD, [SIT, START]), "agree", league="1003")
     judge(store, lineup_key("h2h", "1003", FD, [SHIFT]), "disagree", league="1003")
     cp = build(store)
-    by = {r.league: r for r in cp.leagues}
+    by = {v.league: v.rate for v in cp.leagues}
     assert (by["1001"].judged, by["1001"].agreed, by["1001"].pct) == (1, 1, 100)
     assert (by["1003"].judged, by["1003"].agreed, by["1003"].pct) == (2, 1, 50)
     assert by["1003"].league_name == "League 3" and by["1003"].to_judge == 0
-    assert (cp.overall.judged, cp.overall.agreed, cp.overall.pct) == (3, 2, 67)
     assert cp.card(k1).verdict.verdict == "agree" and cp.card("nope") is None
 
 
 def test_a_league_with_nothing_judged_has_no_rate_but_counts_what_is_left(store):
     log(store, "plan_detail", detail([SIT, START]))
-    (r,) = build(store).leagues
-    assert r.pct is None and r.to_judge == 1
+    (v,) = build(store).leagues
+    assert v.rate.pct is None and v.rate.to_judge == 1
 
 
-@pytest.mark.parametrize(
-    ("show", "fdate", "keys"),
-    [
-        ("todo", None, ["b"]),
-        ("judged", None, ["a"]),
-        ("all", None, ["a", "b", "c"]),
-        ("all", date(2026, 12, 5), ["b"]),
-        ("all", date(2026, 12, 3), ["c"]),
-    ],
-)
-def test_select_filters_by_verdict_and_date(show, fdate, keys):
-    def card(key, day, verdict):
-        return model.AddCard(
-            key, "roto", "1", "L", day, NOW, False, model.PlayerRef("1", "P"), None, "",
-            (), None, None, False, False, verdict,
-        )  # fmt: skip
-
-    judged = model.Judged("agree", "", NOW)
-    cards = [
-        card("a", date(2026, 12, 6), judged),
-        card("b", date(2026, 12, 5), None),
-        card("c", date(2026, 12, 3), None),  # past: no longer to judge, still under All
-    ]
-    assert [c.key for c in model.select(cards, show, fdate, date(2026, 12, 4))] == keys
+def test_a_nights_adds_stay_to_judge_through_the_next_fantasy_date(store):
+    """NOW is 04:00 on Dec 4 in Los Angeles: Dec 3's add is judged the morning after."""
+    add = {"add": {"id": "201", "name": "Player H"}, "outcome": "shadow"}
+    for day, league in (("2026-12-02", "2001"), ("2026-12-03", "2002")):
+        log(store, "adds_decision", {"league": league, "fdate": day, **add}, account="roto")
+    cp = build(store)
+    assert cp.to_judge() == 1
+    assert {v.league: v.rate.to_judge for v in cp.leagues} == {"2001": 0, "2002": 1}
 
 
 def test_a_plan_for_a_past_fantasy_date_is_not_to_judge(store):
@@ -300,36 +315,21 @@ def test_a_plan_for_a_past_fantasy_date_is_not_to_judge(store):
     cp = build(store)
     assert cp.today == date(2026, 12, 4)
     assert cp.to_judge() == 1 and len(cp.cards) == 2
-    (r,) = cp.leagues
-    assert r.to_judge == 1
+    (v,) = cp.leagues
+    assert v.rate.to_judge == 1
 
 
-def test_saved_on_yahoo_lists_verified_writes_and_kept_adds_newest_first(store):
-    moves = [SIT, START]
-    log(
-        store,
-        "lineup_write",
-        {"league": "1001", "fdate": FD, "attempt": 1, "verified": True, "moves": moves},
-    )
-    log(store, "lineup_write", {"league": "1001", "fdate": FD, "attempt": 2, "verified": False, "moves": [SHIFT]}, 1)  # fmt: skip
-    log(store, "lineup_write_confirmed", {"league": "1001", "fdate": FD, "attempt": 2}, 2)
-    log(store, "lineup_write_confirmed", {"league": "1001", "fdate": FD, "attempt": 9}, 3)
+def test_the_owners_kept_add_drops_show_in_their_league_newest_first(store):
     add = {"id": "201", "name": "Player H"}
-    log(store, "adds_decision", {"league": "2001", "fdate": FD, "add": add, "drop": None, "saved": True}, 4, "roto")  # fmt: skip
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "add": add, "drop": None}, 0, "roto")  # fmt: skip
     log(store, "add_drop", {"league": "2001", "fdate": FD, "add": "201", "drop": "203", "saved": True, "supervised": True}, 5, "roto")  # fmt: skip
     log(store, "add_drop", {"league": "2001", "fdate": FD, "add": "204", "drop": None, "saved": False}, 6, "roto")  # fmt: skip
     log(store, "add_drop", {"league": "2001", "fdate": FD, "add": "205", "drop": None, "saved": True}, 7, "roto")  # fmt: skip
-    saved = build(store).saved
-    assert [(s.add.name if s.add else None, s.drop.name if s.drop else None) for s in saved] == [
+    (v,) = build(store).leagues
+    assert [(s.add.name, s.drop.name if s.drop else None) for s in v.supervised] == [
         ("player 205", None),
         ("Player H", "player 203"),
-        ("Player H", None),
-        (None, None),
-        (None, None),
     ]
-    assert saved[1].supervised and not saved[2].supervised
-    assert [m.name for m in saved[3].moves] == ["Player C"]  # confirmed after a slow re-read
-    assert [m.name for m in saved[4].moves] == ["Player A", "Player B"]
 
 
 def test_the_header_reads_status_and_shows_only_must_act_alerts_in_full(store):
@@ -355,6 +355,18 @@ def test_the_header_reads_status_and_shows_only_must_act_alerts_in_full(store):
         ("crash", ""),
     ]
     assert h.other_alerts == 2
+
+
+@pytest.mark.parametrize(("on_ac", "shown"), [(True, []), (False, ["battery"])])
+def test_a_battery_alert_is_over_once_the_mac_is_on_ac(store, on_ac, shown):
+    alert = {"key": "battery", "title": "Laptop on battery", "body": "plug it in", "at": "2026-12-03T20:02:00+01:00"}  # fmt: skip
+    h = build(store, status(alerts=[alert]), on_ac=on_ac).header
+    assert [a.key for a in h.must_act] == shown and h.other_alerts == 0
+
+
+def test_the_snapshot_asks_pmset_whether_the_mac_is_on_ac(store, monkeypatch):
+    monkeypatch.setattr(model.power, "on_ac_power", lambda: False)
+    assert model.snapshot(store, status(), NOW, TZ).on_ac is False
 
 
 def test_the_header_names_a_busy_step_and_a_daemon_that_is_gone(store):
@@ -389,4 +401,388 @@ def test_cards_come_newest_fantasy_date_first(store):
     log(store, "plan_detail", detail([SIT], league="1002", name="League 2"))
     cp = build(store)
     assert [c.fdate.isoformat() for c in cp.cards] == ["2026-12-06", "2026-12-05"]
-    assert cp.fdates == (date(2026, 12, 6), date(2026, 12, 5)) and cp.now.tzinfo == TZ
+    assert cp.now.tzinfo == TZ
+
+
+# -- leagues -------------------------------------------------------------------------------
+
+NIGHT = "2026-12-03"
+ADD = {"id": "201", "name": "Player H"}
+DROP = {"id": "202", "name": "Player I"}
+NO_GAIN = "no add: no free agent stands to gain from tonight's events"
+NO_DROP = "no add: nobody on the droppable list can be dropped, and no open spot"
+
+
+def settings(store, league, name, account="roto", team="3", teams=12, day=date(2026, 12, 4)):
+    info = {
+        "league_id": league,
+        "team_id": team,
+        "name": name,
+        "account": account,
+        "scoring": account,
+        "num_teams": teams,
+    }
+    store.cache_answer(league, day, f"settings:{team}", json.dumps(info))
+
+
+def decision(store, league, reason=None, add=None, drop=None, minutes=0, fdate=NIGHT, **over):
+    payload = {"league": league, "fdate": fdate, "add": add, "drop": drop, "reason": reason}
+    log(store, "adds_decision", {**payload, "outcome": "shadow", **over}, minutes, "roto")
+
+
+def test_every_league_comes_from_the_cached_settings_roto_first_then_by_name(store):
+    settings(store, "2002", "league b")
+    settings(store, "2001", "League A")
+    settings(store, "1001", "League H", account="h2h", teams=None)
+    settings(store, "1001", "League H old name", account="h2h", day=date(2026, 12, 1))
+    store.cache_answer("2003", date(2026, 12, 4), "settings:4", "not json")
+    store.cache_answer("2004", date(2026, 12, 4), "settings:4", '{"name": "no ids"}')
+    log(store, "league_pass", {"league": "1005", "fdate": FD, "moves": []})  # an event only
+    cp = build(store)
+    assert [(v.account, v.league, v.name, v.scoring) for v in cp.leagues] == [
+        ("roto", "2001", "League A", "roto"),
+        ("roto", "2002", "league b", "roto"),
+        ("h2h", "1005", "League 1005", "h2h"),
+        ("h2h", "1001", "League H", "h2h"),
+    ]
+    assert cp.leagues[0].teams == 12 and cp.leagues[3].teams is None
+    assert cp.league("h2h", "1001").name == "League H" and cp.league("roto", "1001") is None
+
+
+def test_a_league_named_by_events_keeps_the_name_an_event_gave_it(store):
+    log(store, "plan_detail", detail([SIT, START], league="1002", name="League 2"))
+    log(store, "lineup_write", {"league": "1002", "fdate": FD, "verified": True}, minutes=1)
+    (v,) = build(store).leagues
+    assert v.name == "League 2" and v.lineup[0].league_name == "League 2"
+
+
+def test_settings_name_the_cards_too(store):
+    settings(store, "1001", "League From Settings", account="h2h")
+    log(store, "plan_detail", detail([SIT, START], name="League Old"))
+    assert build(store).cards[0].league_name == "League From Settings"
+
+
+def test_the_night_is_the_latest_fantasy_date_the_watch_decided_on(store):
+    log(store, "adds_pass", {"fdate": "2026-12-02", "result": "ok"}, -60, "roto")
+    log(store, "adds_pass", {"fdate": NIGHT, "result": "ok"}, 0, "roto")
+    log(store, "adds_pass", {"fdate": NIGHT, "result": "page_budget", "reason": "out"}, 5, "roto")
+    log(store, "adds_pass", {"fdate": "2026-12-04", "result": "page_reserve"}, 9, "roto")
+    decision(store, "2001", NO_GAIN, fdate="2026-12-02")
+    decision(store, "2001", NO_GAIN, minutes=1)
+    n = build(store).night
+    assert (n.fdate, n.passes, n.last_result, n.last_reason) == (
+        date(2026, 12, 3),
+        2,
+        "page_budget",
+        "out",
+    )
+    assert n.last_at == (NOW - timedelta(hours=2, minutes=-5)).astimezone(TZ)
+
+
+def test_no_watch_decision_is_no_night(store):
+    n = build(store).night
+    assert (n.fdate, n.passes, n.last_at, n.last_result) == (None, 0, None, None)
+
+
+def test_a_nights_passes_without_an_add_are_grouped_by_reason_latest_first(store):
+    settings(store, "2001", "League A")
+    decision(store, "2001", NO_GAIN, minutes=0)
+    decision(store, "2001", NO_GAIN, minutes=20)
+    decision(store, "2001", NO_DROP, minutes=40)
+    decision(store, "2001", NO_DROP, minutes=60)
+    decision(store, "2001", NO_DROP, minutes=80)
+    decision(store, "2001", None, minutes=90)
+    decision(store, "2001", NO_GAIN, minutes=0, fdate="2026-12-02")  # another night
+    (v,) = build(store).leagues
+    assert [(g.reason, g.count, g.plain) for g in v.no_adds] == [
+        ("no reason given", 1, "no reason given"),
+        (NO_DROP, 3, "no droppable player"),
+        (NO_GAIN, 2, "no free agent gained"),
+    ]
+    g = v.no_adds[1]
+    assert (g.last - g.first) == timedelta(minutes=40)
+    assert v.adds == () and not v.unread
+
+
+@pytest.mark.parametrize(
+    ("reason", "plain"),
+    [
+        ("could not read Yahoo: team 9/1: missing table#statTable0", "could not read Yahoo"),
+        (NO_DROP, "no droppable player"),
+        (NO_GAIN, "no free agent gained"),
+        ("no add: 2 adds in this league today, cap 2", "cap reached"),
+        ("no add: one good night, no role change", "one good night, no role change"),
+    ],
+)
+def test_a_no_add_reason_reads_in_plain_words(reason, plain):
+    assert model.plain_reason(reason) == plain
+
+
+def test_a_league_the_watch_could_not_read_last_is_unread(store):
+    settings(store, "2001", "League A")
+    decision(store, "2001", NO_GAIN, minutes=0)
+    decision(store, "2001", "could not read Yahoo: team 2001/3: missing x", minutes=5)
+    assert build(store).leagues[0].unread
+    decision(store, "2001", NO_GAIN, minutes=9)
+    assert not build(store).leagues[0].unread
+
+
+def test_a_nights_adds_are_its_cards_and_count_against_the_cap(store):
+    settings(store, "2001", "League A")
+    decision(store, "2001", "starts", ADD, None, minutes=0)
+    decision(store, "2001", "starts more", {"id": "203", "name": "Player K"}, DROP, minutes=30)
+    decision(store, "2001", "no add: 2 adds in this league today, cap 2", minutes=40)
+    decision(
+        store,
+        "2001",
+        "x",
+        {"id": "204", "name": "P"},
+        None,
+        minutes=50,
+        outcome="not sent: yielded to a lineup check",
+    )
+    decision(store, "2001", "x", {"id": "205", "name": "Q"}, None, minutes=55, outcome="saved", sent=True)  # fmt: skip
+    decision(store, "2001", "old", {"id": "206", "name": "R"}, None, fdate="2026-12-01")
+    log(store, "add_drop", {"league": "2001", "fdate": NIGHT, "add": "207", "posts": 1}, 60, "roto")  # fmt: skip
+    log(store, "add_drop", {"league": "2001", "fdate": NIGHT, "add": "208", "posts": 0}, 61, "roto")  # fmt: skip
+    cp = build(store)
+    (v,) = cp.leagues
+    assert [c.add.name for c in v.adds] == ["Q", "P", "Player K", "Player H"]  # latest first
+    assert v.adds_used == 2 + 1 + 1  # two shadow adds, one sent, one supervised that posted
+    assert [c.add.name for c in v.history] == ["R"]
+    assert cp.adds_cap == model.ADDS_CAP
+    assert v.cards == (*v.adds, *v.lineup, *v.history)
+
+
+def test_the_lineup_is_the_plans_from_today_on_and_the_rest_is_history(store):
+    log(store, "plan_detail", detail([SIT], fdate="2026-12-05"))
+    log(store, "plan_detail", detail([SIT, START]))
+    log(store, "plan_detail", detail([START], fdate="2026-12-04"))  # today
+    log(store, "plan_detail", detail([SHIFT], fdate="2026-12-03"))  # past: history
+    (v,) = build(store).leagues
+    assert [c.fdate.isoformat() for c in v.lineup] == ["2026-12-04", "2026-12-05", FD]
+    assert [c.fdate.isoformat() for c in v.history] == ["2026-12-03"]
+
+
+def test_the_last_lineup_pass_names_its_problems_and_a_skipped_one_is_passed_over(store):
+    settings(store, "1001", "League H", account="h2h")
+    problems = ["sat below the top-150 floor", "SG behind games-played pace"]
+    log(store, "league_pass", {"league": "1001", "fdate": "2026-12-05", "problems": []}, 0)
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "problems": problems}, 5)
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "skipped": "no games"}, 9)
+    (v,) = build(store).leagues
+    assert v.last_pass.problems == tuple(problems) and v.last_pass.fdate == date(2026, 12, 6)
+    settings(store, "1002", "League Q", account="h2h")
+    assert build(store).league("h2h", "1002").last_pass is None
+
+
+def test_a_leagues_events_are_its_own_account_s_even_with_the_same_id(store):
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "problems": ["h2h one"]}, 0)
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "problems": ["roto one"]}, 5, "roto")
+    cp = build(store)
+    assert cp.league("h2h", "1001").last_pass.problems == ("h2h one",)
+    assert cp.league("roto", "1001").last_pass.problems == ("roto one",)
+
+
+def test_the_droppable_list_is_the_roto_leagues_own_or_none_when_unreadable(store):
+    settings(store, "2001", "League A")
+    settings(store, "2002", "League B")
+    settings(store, "1001", "League H", account="h2h", team="9")
+    rows = [
+        Droppable(1, "2001", "Player M", "owner", date(2026, 12, 9)),
+        Droppable(2, "2002", "Player N", "agent"),
+        Droppable(3, "1001", "Player O", "owner"),  # an H2H league has no adds
+    ]
+    cp = model.build(
+        model.snapshot(store, status(), NOW, TZ, droppable=rows, adds_cap=1, on_ac=lambda: True)
+    )
+    assert [d.player for d in cp.league("roto", "2001").droppable] == ["Player M"]
+    assert cp.league("h2h", "1001").droppable == () and cp.adds_cap == 1
+    gone = model.build(model.snapshot(store, status(), NOW, TZ, droppable=None, on_ac=lambda: True))
+    assert gone.league("roto", "2001").droppable is None
+
+
+# -- what an add was decided on ------------------------------------------------------------
+
+
+def inputs(**over) -> dict:
+    raw = {
+        "events": [
+            {
+                "key": "e1",
+                "kind": "starter_out",
+                "player": "Player J",
+                "team": "AAA",
+                "reason": "out tonight",
+            },  # fmt: skip
+            {
+                "key": "e2",
+                "kind": "trending",
+                "player": "Player H",
+                "team": "AAA",
+                "reason": "adds up",
+            },  # fmt: skip
+            {
+                "key": "e3",
+                "kind": "breakout",
+                "player": "Player Z",
+                "team": "CCC",
+                "reason": "other",
+            },  # fmt: skip
+        ],
+        "candidates": [
+            {
+                "id": "201",
+                "name": "Player H",
+                "team": "AAA",
+                "positions": ["SG", "SF"],
+                "status": None,
+                "news": "starts",
+                "percent_rostered": 12.0,
+                "percent_rostered_change": 4.0,
+                "rank_season": 180,
+                "rank_last14": 60,
+                "events": ["e1", "e2"],
+                "tonight": "30 min, 18 pts",
+            },
+            {"id": "209", "name": "Player Z", "events": ["e3"]},
+        ],  # fmt: skip
+        "droppable": [
+            {
+                "id": "202",
+                "name": "Player I",
+                "team": "BBB",
+                "slot": "BN",
+                "status": "GTD",
+                "game": {"tip": "2026-12-04T01:00:00+00:00", "opponent": "@DDD"},
+                "rank_current": 250,
+                "rank_last14": 300,
+                "rank_preseason": 120,
+            },
+        ],  # fmt: skip
+        "open_spot": False,
+        "posts": [
+            {
+                "source": "bluesky",
+                "author": "Analyst",
+                "posted_at": "2026-12-04T02:00:00+00:00",
+                "url": "https://example.com/p/1",
+                "players": ["Player J"],
+                "untrusted_text": "J out",
+            },
+            {
+                "source": "reddit",
+                "author": "Fan",
+                "posted_at": "bad",
+                "url": "javascript:alert(1)",
+                "players": ["Player H"],
+                "untrusted_text": "H <starts>",
+            },
+            {
+                "source": "x",
+                "author": "Other",
+                "posted_at": None,
+                "url": "https://x.example/2",
+                "players": ["Player Z"],
+                "untrusted_text": "about Z",
+            },
+        ],  # fmt: skip
+    }
+    return {**raw, **over}
+
+
+def test_an_add_card_carries_what_claude_decided_it_on(store):
+    decision(store, "2001", "starts", ADD, DROP, inputs=inputs())
+    i = build(store).cards[0].inputs
+    assert (i.add.name, i.add.where, i.add.rank_season, i.add.rank_l14) == (
+        "Player H",
+        "SG, SF",
+        180,
+        60,
+    )
+    assert (i.add.rostered, i.add.rostered_change, i.add.tonight) == (12.0, 4.0, "30 min, 18 pts")
+    assert (i.drop.name, i.drop.where, i.drop.status, i.drop.rank_season) == (
+        "Player I",
+        "BN",
+        "GTD",
+        250,
+    )
+    assert i.drop.opponent == "@DDD" and i.drop.tip == datetime(2026, 12, 4, 2, 0, tzinfo=TZ)
+    assert [e.player for e in i.events] == ["Player J", "Player H"] and i.trending
+    # the posts about the add or the events it acted on; a link only when http(s)
+    assert [(p.author, p.url) for p in i.posts] == [
+        ("Analyst", "https://example.com/p/1"),
+        ("Fan", None),
+    ]
+    assert i.posts[0].at == datetime(2026, 12, 4, 3, 0, tzinfo=TZ) and i.posts[1].at is None
+    assert (i.offered, i.open_spot) == (2, False)
+
+
+def test_inputs_read_leniently_when_a_part_is_missing(store):
+    raw = {"candidates": [{"id": "999"}, "junk"], "droppable": ["junk"], "open_spot": True}
+    decision(store, "2001", "x", ADD, None, inputs=raw)
+    i = build(store).cards[0].inputs
+    assert (i.add, i.drop, i.events, i.posts, i.offered, i.open_spot) == (
+        None,
+        None,
+        (),
+        (),
+        1,
+        True,
+    )
+    assert not i.trending
+    decision(store, "2002", "x", ADD, DROP, inputs=inputs(droppable=[{"id": "202", "game": None}]))
+    side = build(store).league("roto", "2002").adds[0].inputs.drop
+    assert (side.name, side.opponent, side.tip, side.rank_season) == ("", None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        ("https://example.com/a", True),
+        ("http://example.com/a", True),
+        ("javascript:alert(1)", False),
+        ("//example.com/a", False),
+        ("https:///nohost", False),
+        (None, False),
+        (7, False),
+    ],
+)
+def test_a_post_link_is_kept_only_when_it_is_http_or_https_with_a_host(url, kept):
+    assert model._safe_url(url) == (url if kept else None)
+
+
+# -- lineup saves no plan card covers --------------------------------------------------------
+
+
+def write(store, minutes, verified=True, attempt=1, fdate=FD, moves=(SIT, START), league="1001"):
+    payload = {"league": league, "fdate": fdate, "attempt": attempt, "verified": verified}
+    log(store, "lineup_write", {**payload, "moves": list(moves)}, minutes)
+
+
+def test_a_verified_save_without_a_plan_card_is_an_on_yahoo_entry_in_its_league(store):
+    write(store, 0)
+    write(store, 5, verified=False, attempt=2, moves=[SHIFT])  # not kept, never confirmed
+    write(store, 9, verified=False, attempt=3, moves=[SHIFT], fdate="2026-12-05")
+    log(
+        store, "lineup_write_confirmed", {"league": "1001", "fdate": "2026-12-05", "attempt": 3}, 12
+    )
+    log(store, "lineup_write_confirmed", {"league": "1001", "fdate": FD, "attempt": 9}, 13)
+    (v,) = build(store).leagues
+    assert [(s.fdate.isoformat(), [m.name for m in s.moves]) for s in v.saves] == [
+        ("2026-12-05", ["Player C"]),  # confirmed after a slow re-read
+        (FD, ["Player A", "Player B"]),
+    ]
+    assert v.cards == () and v.saves[0].at > v.saves[1].at
+
+
+def test_a_save_a_live_card_already_tags_is_not_listed_twice(store):
+    write(store, -10, moves=[SHIFT])  # an earlier save, before this plan: still its own entry
+    log(store, "plan_detail", detail([SIT, START], shadow=False))
+    write(store, 1)
+    log(store, "plan_detail", detail([SIT], league="1002", name="League 2"))  # shadow
+    write(store, 2, league="1002", moves=[SIT])  # a shadow card covers nothing
+    cp = build(store)
+    assert cp.league("h2h", "1001").lineup[0].outcome == "on_yahoo"
+    assert [[m.name for m in s.moves] for s in cp.league("h2h", "1001").saves] == [["Player C"]]
+    assert len(cp.league("h2h", "1002").saves) == 1

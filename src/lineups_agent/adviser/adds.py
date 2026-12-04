@@ -8,7 +8,7 @@ and ``AddDecision.reason`` says why, for the summary.
 
 import contextlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
@@ -43,6 +43,8 @@ class AddDecision:
     reason: str  # one line for the summary: Claude's reason, or why nothing is added
     problems: tuple[str, ...] = ()  # validate's, when Claude's add was rejected
     events: tuple[str, ...] = ()  # with ``add``: the keys of the events it acted on
+    # The packet Claude was sent, once the call was made: what the owner judges it against.
+    packet: Mapping | None = field(default=None, compare=False, repr=False)
 
 
 def _posts(
@@ -86,9 +88,12 @@ def decide_add(
     lid = league.league_id
 
     def none(
-        reason: str, answer: AddAnswer | None = None, problems: Sequence[str] = ()
+        reason: str,
+        answer: AddAnswer | None = None,
+        problems: Sequence[str] = (),
+        packet: Mapping | None = None,
     ) -> AddDecision:
-        return AddDecision(lid, None, None, answer, reason, tuple(problems))
+        return AddDecision(lid, None, None, answer, reason, tuple(problems), packet=packet)
 
     blocked = add_blocked(league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps)
     if blocked:
@@ -110,9 +115,11 @@ def decide_add(
     )
     answer = adviser.decide(lid, packet, timeout_s, now.date())
     if isinstance(answer, NoAnswer):
-        return none(f"no add: no answer from Claude ({answer.reason}: {answer.detail})")
+        return none(
+            f"no add: no answer from Claude ({answer.reason}: {answer.detail})", packet=packet
+        )
     if answer.add_id is None:
-        return none(f"no add: {answer.reason}", answer)
+        return none(f"no add: {answer.reason}", answer, packet=packet)
     problems = validate_add(
         answer,
         league,
@@ -125,8 +132,10 @@ def decide_add(
         caps=caps,
     )
     if problems:
-        return none("no add, Claude's choice rejected: " + "; ".join(problems), answer, problems)
+        return none(
+            "no add, Claude's choice rejected: " + "; ".join(problems), answer, problems, packet
+        )
     chosen = next(c for c in found if c.agent.yahoo_id == answer.add_id)  # validate_add: one
     drop = next((r for r in page.rows if r.yahoo_id == answer.drop_id), None)
     keys = tuple(e.key for e in chosen.events)
-    return AddDecision(lid, chosen.agent, drop, answer, answer.reason, events=keys)
+    return AddDecision(lid, chosen.agent, drop, answer, answer.reason, events=keys, packet=packet)

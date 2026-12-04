@@ -3,7 +3,10 @@
 - It binds 127.0.0.1 on a free port. ``/open?token=<token>`` sets an HttpOnly, SameSite=Strict
   cookie and redirects to ``/``; every other request needs that cookie and a Host of
   ``127.0.0.1:<port>`` or ``localhost:<port>``, else 403.
-- Verdicts are form POSTs to ``/verdict`` with a redirect back.
+- Pages: ``/`` (every league) and ``/league/<account>/<league>`` (one league, 404 for one it
+  does not know); the old ``/saved`` and ``/leagues`` redirect home.
+- Verdicts are form POSTs to ``/verdict`` with a redirect back to the page they came from,
+  only ever a page of this server.
 - Its state (pid, port, token, started) goes to ``paths.dashboard_file()``; it exits after
   ``IDLE_S`` without a request. It runs in its own process, never inside the daemon.
 """
@@ -14,6 +17,7 @@ import contextlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -29,6 +33,7 @@ from zoneinfo import ZoneInfo
 
 from lineups_agent import paths
 from lineups_agent.dashboard import model, render
+from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.models import Verdict
 from lineups_agent.state import StateStore
 
@@ -37,8 +42,8 @@ IDLE_S = 2 * 3600
 COOKIE = "lineups_cockpit"
 PING = b"lineups-cockpit"
 MAX_FORM = 4096
-VIEWS = {"/": "would", "/saved": "saved", "/leagues": "leagues"}
-SHOWS = ("todo", "judged", "all")
+GONE = ("/saved", "/leagues")  # earlier pages, now home and the league pages
+LEAGUE_PATH = re.compile(rf"/league/({'|'.join(model.ACCOUNTS)})/([0-9]+)")
 
 
 @dataclass(frozen=True)
@@ -79,23 +84,49 @@ def _status() -> dict:
     return chat_server.status()
 
 
-def _zones() -> tuple[ZoneInfo, ZoneInfo]:
-    """The owner's local zone and Yahoo's fantasy-day zone, from the config."""
+@dataclass(frozen=True)
+class Settings:
+    tz: ZoneInfo  # the owner's local zone
+    fantasy_tz: ZoneInfo  # Yahoo's fantasy-day zone
+    adds_cap: int  # [adds] adds_per_league_day
+
+
+def _settings() -> Settings:
+    """What the page needs from the config."""
     from lineups_agent.config import load_config
 
     try:
         cfg = load_config()
-        return ZoneInfo(cfg.local_tz), ZoneInfo(cfg.fantasy_day_tz)
+        return Settings(
+            ZoneInfo(cfg.local_tz), ZoneInfo(cfg.fantasy_day_tz), cfg.adds.adds_per_league_day
+        )
     except Exception:  # noqa: BLE001 - a broken config still shows the page
-        return ZoneInfo("UTC"), model.FANTASY_TZ
+        return Settings(ZoneInfo("UTC"), model.FANTASY_TZ, model.ADDS_CAP)
+
+
+def _droppable(today: date) -> list[Droppable] | None:
+    """Every league's droppable list on fantasy date ``today``; None when the file can't be
+    read."""
+    try:
+        return DroppableStore(paths.droppable_file()).all(today)
+    except Exception:  # noqa: BLE001 - the page says so
+        return None
 
 
 def load_cockpit(now: datetime) -> model.Cockpit:
-    """The model from the state DB as it is now."""
-    tz, fantasy_tz = _zones()
+    """The model from the state DB and the droppable file as they are now."""
+    cfg = _settings()
     store = StateStore(paths.state_db())
     try:
-        snap = model.snapshot(store, _status(), now, tz, fantasy_tz)
+        snap = model.snapshot(
+            store,
+            _status(),
+            now,
+            cfg.tz,
+            cfg.fantasy_tz,
+            droppable=_droppable(now.astimezone(cfg.fantasy_tz).date()),
+            adds_cap=cfg.adds_cap,
+        )
     finally:
         store.close()
     return model.build(snap)
@@ -203,25 +234,23 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/ping":
             self._send(HTTPStatus.OK, PING, type_="text/plain")
             return
-        view = VIEWS.get(url.path)
-        if view is None:
+        if url.path in GONE:
+            self._redirect("/")
+            return
+        match = LEAGUE_PATH.fullmatch(url.path)
+        if url.path != "/" and match is None:
             self._message(HTTPStatus.NOT_FOUND, "Not found", _NOT_FOUND)
             return
-        query = parse_qs(url.query)
-        show = query.get("show", ["todo"])[0]
-        show = show if show in SHOWS else "todo"
-        fdate = _date(query.get("date", [""])[0])
-        now = self.server.now()
-        cockpit = load_cockpit(now)
+        cockpit = load_cockpit(self.server.now())
         nonce = _nonce()
-        body = render.page(
-            cockpit,
-            view=view,  # type: ignore[arg-type]
-            show=show,  # type: ignore[arg-type]
-            fdate=fdate,
-            back=self.path,
-            nonce=nonce,
-        )
+        if match is not None:
+            league = cockpit.league(*match.groups())
+            if league is None:
+                self._message(HTTPStatus.NOT_FOUND, "Not found", _NO_LEAGUE)
+                return
+            body = render.league(cockpit, league, back=url.path, nonce=nonce)
+        else:
+            body = render.home(cockpit, nonce=nonce)
         self._send(HTTPStatus.OK, body, nonce=nonce)
 
     def _open(self, query: str) -> None:
@@ -272,25 +301,21 @@ class Handler(BaseHTTPRequestHandler):
 
 _FORBIDDEN = "Open the cockpit with `lineups dashboard` or by asking Claude to open the dashboard."
 _NOT_FOUND = "There is no page here."
+_NO_LEAGUE = "The agent has no league by that id in the last two weeks."
 
 
 def _nonce() -> str:
     return secrets.token_urlsafe(16)
 
 
-def _date(raw: str) -> date | None:
-    try:
-        return date.fromisoformat(raw)
-    except ValueError:
-        return None
-
-
 def _back(raw: str) -> str:
-    """A redirect target on this server only: one of the views, with its query."""
+    """A redirect target on this server only: one of its pages, by path alone."""
     url = urlsplit(raw)
-    if url.scheme or url.netloc or url.path not in VIEWS:
+    if url.scheme or url.netloc:
         return "/"
-    return url.path + (f"?{url.query}" if url.query else "")
+    if url.path == "/" or LEAGUE_PATH.fullmatch(url.path):
+        return url.path
+    return "/"
 
 
 def serve_until_idle(httpd: CockpitServer, idle_s: float, poll_s: float = 5.0) -> None:

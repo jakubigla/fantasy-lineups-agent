@@ -1,4 +1,6 @@
-"""The cockpit's HTML: view models in, one page out.
+"""The cockpit's HTML: view models in, one page out. Two pages: every league as a tile
+(``home``) and one league (``league``). Every decision reads as the action the agent took,
+tagged "Dry run" when it only skipped the Yahoo step (shadow).
 
 Every value from the model goes through ``_e`` (``html.escape``). One inline stylesheet,
 system fonts only, nothing from the network, and a few lines of progressive JavaScript
@@ -9,10 +11,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html import escape
-from typing import Literal
-from urllib.parse import urlencode
 
 from lineups_agent.dashboard.model import (
     AddCard,
@@ -20,18 +20,26 @@ from lineups_agent.dashboard.model import (
     Cockpit,
     Header,
     Judged,
+    LeagueView,
     LineupCard,
+    LineupSave,
     MoveView,
-    Rate,
+    Outcome,
+    PostView,
     RowView,
-    SavedView,
-    Show,
-    select,
+    Side,
+    Supervised,
 )
 
-View = Literal["would", "saved", "leagues"]
 ARROWS = {"sit": "↓", "start": "↑", "shift": "↔", "il": "⇄"}
-MOVE_WORDS = {"sit": "sits", "start": "starts", "shift": "moves", "il": "IL swap"}
+MOVE_WORDS = {"sit": "benched", "start": "started", "shift": "moved", "il": "IL swap"}
+OUTCOME_TAGS: dict[Outcome, tuple[str, str]] = {
+    "dry_run": ("Dry run", "t-dry"),
+    "on_yahoo": ("On Yahoo", "t-saved"),
+    "rejected": ("Yahoo rejected", "t-bad"),
+    "unconfirmed": ("Unconfirmed", "t-live"),
+    "not_sent": ("Not sent", "t-live"),
+}
 OUT_STATUSES = frozenset({"O", "INJ", "OUT", "SUSP", "NA"})
 
 
@@ -69,9 +77,12 @@ def _w(pct: int) -> str:
     return f"w-{5 * round(pct / 5)}"
 
 
-def _href(path: str, **query: str | None) -> str:
-    q = {k: v for k, v in query.items() if v}
-    return path + ("?" + urlencode(q) if q else "")
+def _s(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def league_href(account: str, league: str) -> str:
+    return f"/league/{account}/{league}"
 
 
 # -- header --------------------------------------------------------------------------------
@@ -121,7 +132,7 @@ def _header(h: Header, now: datetime) -> str:
     must = f'<ul class="must-act" role="alert">{alerts}</ul>' if alerts else ""
     return f"""<header class="board"><div class="board-in">
 <div class="board-top">
-<h1>Lineups cockpit</h1>
+<h1><a href="/">Lineups cockpit</a></h1>
 <ul class="lights">
 <li class="mode mode-{_e(h.mode)}"><span class="lamp on"></span>{_e(h.mode)}</li>
 <li><span class="dim">adds</span> {_e(h.adds_mode)}</li>
@@ -245,29 +256,57 @@ def _roster(rows: Sequence[RowView]) -> str:
 <tbody>{body}</tbody></table></div></details>"""
 
 
-def _card_head(card: Card, tag: str, tag_class: str, count: str, now: datetime) -> str:
-    verb = "planned" if isinstance(card, LineupCard) else "decided"
+def _tag(outcome: Outcome) -> str:
+    word, cls = OUTCOME_TAGS[outcome]
+    return f'<span class="tag {cls}">{word}</span>'
+
+
+def _move_words(m: MoveView) -> str:
+    if m.direction == "sit":
+        return f"benched {m.name}"
+    if m.direction == "start":
+        return f"started {m.name}"
+    if m.direction == "shift":
+        return f"moved {m.name} to {m.to_slot}"
+    if m.to_slot in ("IL", "IL+"):
+        return f"put {m.name} on {m.to_slot}"
+    return f"took {m.name} off {m.from_slot}"
+
+
+def lineup_words(moves: Sequence[MoveView], most: int = 3) -> str:
+    """A lineup change as the action it is: "Benched A, started B", the first ``most``
+    moves named."""
+    words = [_move_words(m) for m in moves[:most]]
+    if len(moves) > most:
+        words.append(f"{len(moves) - most} more")
+    text = ", ".join(words)
+    return text[:1].upper() + text[1:]
+
+
+def add_words(add: str, drop: str | None) -> str:
+    return f"Added {add}, dropped {drop}" if drop else f"Added {add} into an open spot"
+
+
+def _card_head(card: Card, title: str, count: str, now: datetime) -> str:
+    verb = "set" if isinstance(card, LineupCard) else "decided"
     return f"""<header class="card-head">
-<div><h3>{_e(card.league_name)}</h3>
-<p class="meta"><span>{_e(card.account)}</span><span>{_e(_day(card.fdate))}</span><span>{verb} {_e(_when(card.at, now))}</span></p></div>
-<p class="tags"><span class="tag {tag_class}">{_e(tag)}</span><span class="count">{_e(count)}</span></p>
+<div><h3>{_e(title)}</h3>
+<p class="meta"><span>for {_e(_day(card.fdate))}</span><span>{verb} {_e(_when(card.at, now))}</span><span>{_e(count)}</span></p></div>
+<p class="tags">{_tag(card.outcome)}</p>
 </header>"""
 
 
 def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
-    if c.live:
-        tag, tag_class = ("Saved on Yahoo", "t-saved") if c.saved else ("Live, not saved", "t-live")
-    else:
-        tag, tag_class = "Would do", "t-would"
     n = len(c.moves)
-    parts = [_card_head(c, tag, tag_class, f"{n} move{'s' if n != 1 else ''}", now)]
+    parts = [_card_head(c, lineup_words(c.moves), _s(n, "change"), now)]
     if c.replaced_judged is not None and c.verdict is None:
         word = "agreed with" if c.replaced_judged.verdict == "agree" else "disagreed with"
-        parts.append(f'<p class="flag">This plan replaces the one you {word}. Judge it again.</p>')
+        parts.append(
+            f'<p class="flag">This lineup replaces the one you {word}. Judge it again.</p>'
+        )
     elif c.replaced:
         parts.append(
-            f'<p class="flag soft">Replaces {c.replaced} earlier plan'
-            f"{'s' if c.replaced != 1 else ''} for this date.</p>"
+            f'<p class="flag soft">Replaces {_s(c.replaced, "earlier lineup")} for this date.</p>'
         )
     parts.append(_moves(c.moves))
     if not c.detailed:
@@ -289,39 +328,99 @@ def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
     return _article(c, parts)
 
 
-def _add_card(c: AddCard, back: str, now: datetime) -> str:
-    if c.saved:
-        tag, tag_class = "Added on Yahoo", "t-saved"
-    elif c.sent:
-        tag, tag_class = "Sent, not kept", "t-live"
-    else:
-        tag, tag_class = "Would add", "t-would"
-    conf = f"{c.confidence} confidence" if c.confidence else "roto add"
-    parts = [_card_head(c, tag, tag_class, conf, now)]
-    out = (
-        f'<li class="move m-sit"><span class="arrow" aria-hidden="true">−</span>'
-        f'<span class="who">{_e(c.drop.name)}<span class="sr"> dropped</span></span>'
-        '<span class="slots"><span class="slot s-drop">drop</span></span></li>'
-        if c.drop
-        else '<li class="move m-open"><span class="arrow" aria-hidden="true">○</span>'
-        '<span class="who dim">Open roster spot, nobody dropped</span></li>'
-    )
-    horizon = (
-        f'<span class="why">for about {c.horizon_days} day{"s" if c.horizon_days != 1 else ""}</span>'
-        if c.horizon_days
+def _rank(n: int | None) -> str:
+    return _e(n) if n is not None else "–"
+
+
+def _rostered(s: Side) -> str:
+    if s.rostered is None:
+        return "–"
+    pct = f"{s.rostered:g}%"
+    if not s.rostered_change:
+        return pct
+    sign = "up" if s.rostered_change > 0 else "down"
+    return f'{pct} <span class="trend t-{sign}">{s.rostered_change:+g}</span>'
+
+
+def _side(s: Side | None, role: str, now: datetime) -> str:
+    if s is None:
+        word = "Open roster spot" if role == "drop" else "Not in what Claude saw"
+        return f'<div class="side side-{role} side-none"><p class="role">{role}</p><p class="dim">{word}</p></div>'
+    where = " ".join(_e(x) for x in (s.team, s.where) if x)
+    lines = []
+    if s.news:
+        lines.append(f'<p class="news">{_e(s.news)}</p>')
+    if s.tonight:
+        lines.append(f'<p class="line"><span class="dim">Tonight</span> {_e(s.tonight)}</p>')
+    if s.opponent or s.tip:
+        tip = f" {_e(_when(s.tip, now))}" if s.tip else ""
+        lines.append(
+            f'<p class="line"><span class="dim">Next game</span> {_e(s.opponent or "")}{tip}</p>'
+        )
+    rostered = f"<div><dt>Rostered</dt><dd>{_rostered(s)}</dd></div>" if role == "add" else ""
+    return f"""<div class="side side-{role}"><p class="role">{role}</p>
+<p class="side-name">{_e(s.name)} {_status(s.status)}</p><p class="dim where">{where}</p>
+<dl class="ranks"><div><dt>Season</dt><dd class="num">{_rank(s.rank_season)}</dd></div>
+<div><dt>Last 14</dt><dd class="num">{_rank(s.rank_l14)}</dd></div>{rostered}</dl>
+{"".join(lines)}</div>"""
+
+
+def _post(p: PostView, now: datetime) -> str:
+    when = f'<span class="dim">{_e(_when(p.at, now))}</span>' if p.at else ""
+    link = (
+        f'<a href="{_e(p.url)}" target="_blank" rel="noopener noreferrer">Open the post</a>'
+        if p.url
         else ""
     )
-    parts.append(
-        '<ol class="moves"><li class="group"><ol>'
-        '<li class="move m-start"><span class="arrow" aria-hidden="true">+</span>'
-        f'<span class="who">{_e(c.add.name)}<span class="sr"> added</span></span>'
-        f'<span class="slots"><span class="slot s-add">add</span></span>{horizon}</li>{out}</ol></li></ol>'
+    return (
+        f'<li class="post"><p class="post-by"><strong>{_e(p.author)}</strong>'
+        f'<span class="dim">{_e(p.source)}</span>{when}{link}</p>'
+        f"<blockquote>{_e(p.text)}</blockquote></li>"
     )
+
+
+def _inputs(c: AddCard, now: datetime) -> str:
+    i = c.inputs
+    if i is None:
+        if not c.evidence:
+            return ""
+        items = "".join(f"<li>{_e(x)}</li>" for x in c.evidence)
+        return f'<div class="evidence"><h4>Events</h4><ul>{items}</ul></div>'
+    out = [
+        '<div class="matchup">' + _side(i.add, "add", now) + _side(i.drop, "drop", now) + "</div>"
+    ]
+    if i.events:
+        trending = '<span class="tag t-trend">Trending on Yahoo</span>' if i.trending else ""
+        items = "".join(
+            f"<li><strong>{_e(e.player)}</strong> {_e(e.team)}: {_e(e.reason)}</li>"
+            for e in i.events
+        )
+        out.append(
+            f'<div class="evidence"><h4>What it acted on {trending}</h4><ul>{items}</ul></div>'
+        )
+    if i.posts:
+        out.append(
+            f'<div class="posts"><h4>Posts Claude read</h4><ul>'
+            f"{''.join(_post(p, now) for p in i.posts)}</ul></div>"
+        )
+    out.append(
+        f'<p class="aside">Claude chose from {_s(i.offered, "free agent")}'
+        f"{', with an open roster spot' if i.open_spot else ''}.</p>"
+    )
+    return "".join(out)
+
+
+def _add_card(c: AddCard, back: str, now: datetime) -> str:
+    sure = [f"{c.confidence} confidence"] if c.confidence else []
+    if c.horizon_days:
+        sure.append(f"for about {_s(c.horizon_days, 'day')}")
+    title = add_words(c.add.name, c.drop.name if c.drop else None)
+    parts = [_card_head(c, title, ", ".join(sure) or "roto add", now)]
+    if c.outcome in ("rejected", "unconfirmed", "not_sent") and c.result:
+        parts.append(f'<p class="flag">Yahoo: {_e(c.result)}</p>')
     if c.reason:
         parts.append(f'<p class="reason">{_e(c.reason)}</p>')
-    if c.evidence:
-        items = "".join(f"<li>{_e(x)}</li>" for x in c.evidence)
-        parts.append(f'<div class="evidence"><h4>Evidence</h4><ul>{items}</ul></div>')
+    parts.append(_inputs(c, now))
     parts.append(_verdict_line(c.verdict, now))
     parts.append(_judge(c, back))
     return _article(c, parts)
@@ -334,141 +433,335 @@ def _article(c: Card, parts: Iterable[str]) -> str:
     )
 
 
-# -- views ---------------------------------------------------------------------------------
+# -- home: every league as a tile ----------------------------------------------------------
 
 
-def _scoreline(cp: Cockpit, show: Show, fdate: date | None) -> str:
-    pct = cp.overall.pct
-    big = f"{pct}<small>%</small>" if pct is not None else '<span class="none">\u2013</span>'
-    width = pct if pct is not None else 0
-    tabs = "".join(
-        f'<a href="{_e(_href("/", show=s, date=fdate.isoformat() if fdate else None))}"'
-        f"{' aria-current=page' if s == show else ''}>{label}</a>"
-        for s, label in (("todo", "To judge"), ("judged", "Judged"), ("all", "All"))
+def _night_title(cp: Cockpit) -> tuple[str, date]:
+    night = cp.night.fdate or cp.today
+    if night == cp.today:
+        return "Tonight", night
+    if night == cp.today - timedelta(days=1):
+        return "Last night", night
+    return "The latest night", night
+
+
+def _league_links(views: Sequence[LeagueView], anchor: str = "") -> str:
+    if not views:
+        return ""
+    links = "".join(
+        f'<a href="{_e(league_href(v.account, v.league))}{anchor}">{_e(v.name)}</a>' for v in views
     )
-    chips = [
-        f'<a href="{_e(_href("/", show=show))}"{" aria-current=page" if fdate is None else ""}>'
-        "Every date</a>"
-    ] + [
-        f'<a href="{_e(_href("/", show=show, date=d.isoformat()))}"'
-        f"{' aria-current=page' if d == fdate else ''}>{_e(_day(d))}</a>"
-        for d in cp.fdates
-    ]
-    detail = (
-        f"You agreed with {cp.overall.agreed} of {cp.overall.judged} decisions you judged."
-        if cp.overall.judged
-        else "Judge a decision to start your agreement rate."
+    return f'<span class="links">{links}</span>'
+
+
+def _dry(outcomes: Sequence[Outcome]) -> str:
+    """The dry-run tag for a figure: every action in it a dry run, or some."""
+    dry = sum(1 for o in outcomes if o == "dry_run")
+    if not dry:
+        return ""
+    word = "Dry run" if dry == len(outcomes) else f"{dry} dry run"
+    return f'<span class="tag t-dry">{word}</span>'
+
+
+def _digest(cp: Cockpit) -> str:
+    title, night = _night_title(cp)
+    n = cp.night
+    if n.last_at is not None:
+        result = (n.last_result or "").replace("_", " ")
+        watch = f'<span class="dim">the last at {_e(_when(n.last_at, cp.now))}: {_e(result)}</span>'
+    else:
+        watch = '<span class="dim">none yet</span>'
+    adding = [v for v in cp.leagues if v.adds]
+    adds = [c for v in adding for c in v.adds]
+    changing = [v for v in cp.leagues if v.lineup]
+    nexts = [v.lineup[0] for v in changing]
+    moves = sum(len(c.moves) for c in nexts)
+    judging = [v for v in cp.leagues if v.rate.to_judge]
+    unread = [v for v in cp.leagues if v.unread]
+    rows = (
+        ("Watch passes", f'<a class="n" href="#roto">{n.passes}</a>{watch}'),
+        (
+            "Adds",
+            f'<span class="n{" hot" if adds else ""}">{len(adds)}</span>'
+            + _dry([c.outcome for c in adds])
+            + _league_links(adding, "#adds"),
+        ),
+        (
+            "Lineup changes",
+            f'<span class="n">{moves}</span>{_dry([c.outcome for c in nexts])}'
+            f'<span class="dim">in {_s(len(changing), "league")}</span>'
+            + _league_links(changing, "#lineup"),
+        ),
+        ("Not judged yet", f'<span class="n">{cp.to_judge()}</span>{_league_links(judging)}'),
+        (
+            "Could not read",
+            f'<span class="n{" bad" if unread else ""}">{len(unread)}</span>'
+            + _league_links(unread, "#adds"),
+        ),
     )
-    return f"""<section class="score" aria-label="Agreement">
-<div class="rate"><p class="big num">{big}</p>
-<div><p class="rate-label">Agreement</p><p class="dim">{_e(detail)}</p>
-<div class="bar" role="presentation"><span class="{_w(width)}"></span></div></div></div>
-<div class="queue"><p class="big num">{cp.to_judge()}</p><p class="rate-label">to judge</p></div>
-<nav class="filters" aria-label="Filter"><div class="seg">{tabs}</div><div class="chips">{"".join(chips)}</div></nav>
+    cells = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in rows)
+    return f"""<section class="tonight" aria-labelledby="tonight">
+<h2 id="tonight">{title}<span class="when">{_e(_long_day(night))}</span></h2>
+<dl class="digest">{cells}</dl>
 </section>"""
 
 
-def _would(cp: Cockpit, show: Show, fdate: date | None, back: str, now: datetime) -> str:
-    cards = select(cp.cards, show, fdate, cp.today)
-    if not cards:
-        empty = {
-            "todo": "Nothing left to judge. New plans appear here after the agent's next pass.",
-            "judged": "No judged decisions here yet.",
-            "all": "No decisions recorded in the last two weeks.",
-        }[show]
-        return f'<p class="empty">{_e(empty)}</p>'
-    out: list[str] = []
-    day: date | None = None
-    for c in cards:
-        if c.fdate != day:
-            if day is not None:
-                out.append("</section>")
-            day = c.fdate
-            out.append(f'<section class="day"><h2>{_e(_long_day(day))}</h2>')
-        out.append(
-            _lineup_card(c, back, now) if isinstance(c, LineupCard) else _add_card(c, back, now)
+def _add_call(v: LeagueView) -> str:
+    if v.adds:
+        top = v.adds[0]
+        drop = f"dropped {_e(top.drop.name)}" if top.drop else "into an open spot"
+        more = (
+            f'<span class="more">+{_e(_s(len(v.adds) - 1, "more add"))}</span>'
+            if len(v.adds) > 1
+            else ""
         )
-    out.append("</section>")
+        return (
+            '<div class="call call-add"><span class="lamp on" aria-hidden="true"></span>'
+            f'<p class="call-main">Added <strong>{_e(top.add.name)}</strong></p>'
+            f'<p class="call-sub">{drop}{more}{_tag(top.outcome)}</p></div>'
+        )
+    why = v.no_adds[0].plain if v.no_adds else "the watch made no call here"
+    tone = " call-bad" if v.unread else ""
+    return (
+        f'<div class="call call-none{tone}"><span class="lamp" aria-hidden="true"></span>'
+        f'<p class="call-main">No add</p><p class="call-sub">{_e(why)}</p></div>'
+    )
+
+
+def _lineup_line(v: LeagueView) -> str:
+    if not v.lineup:
+        return '<span class="dim">no changes</span>'
+    first = v.lineup[0]
+    later = len(v.lineup) - 1
+    extra = f' <span class="dim">+{_e(_s(later, "later date"))}</span>' if later else ""
+    dry = " " + _tag("dry_run") if first.outcome == "dry_run" else ""
+    return f"{_e(_s(len(first.moves), 'change'))} for {_e(_day(first.fdate))}{extra}{dry}"
+
+
+def _tile(v: LeagueView) -> str:
+    if v.unread:
+        tone = "unread"
+    elif v.adds:
+        tone = "add"
+    elif v.rate.to_judge:
+        tone = "judge"
+    else:
+        tone = "quiet"
+    teams = f'<span class="teams">{_e(v.teams)} teams</span>' if v.teams else ""
+    pct = v.rate.pct
+    agreed = f"{pct}%" if pct is not None else '<span class="dim">none judged</span>'
+    judge = f'<span class="todo">{v.rate.to_judge}</span>' if v.rate.to_judge else "0"
+    return f"""<li><a class="tile tone-{tone}" href="{_e(league_href(v.account, v.league))}">
+<div class="tile-head"><h3>{_e(v.name)}</h3>{teams}</div>
+{_add_call(v) if v.roto else ""}
+<dl class="facts">
+<div class="wide"><dt>Lineup</dt><dd>{_lineup_line(v)}</dd></div>
+<div><dt>Not judged yet</dt><dd class="num">{judge}</dd></div>
+<div><dt>Agreed</dt><dd class="num">{agreed}</dd></div>
+</dl></a></li>"""
+
+
+def _league_grid(cp: Cockpit) -> str:
+    out = []
+    for kind, title in (("roto", "Roto"), ("h2h", "Head to head")):
+        views = [v for v in cp.leagues if v.roto == (kind == "roto")]
+        if not views:
+            continue
+        out.append(
+            f'<section class="kind" id="{kind}" aria-labelledby="{kind}-h">'
+            f'<h2 id="{kind}-h">{title}<span class="when">{_e(_s(len(views), "league"))}</span></h2>'
+            f'<ul class="tiles">{"".join(_tile(v) for v in views)}</ul></section>'
+        )
+    if not out:
+        return (
+            '<p class="empty">No leagues yet. They appear here after the agent\'s first lineup'
+            " pass reads them.</p>"
+        )
     return "".join(out)
 
 
-def _saved_entry(s: SavedView, now: datetime) -> str:
-    if s.add is not None:
-        drop = f"dropped {_e(s.drop.name)}" if s.drop else "open spot"
-        who = "you, supervised" if s.supervised else "the agent"
-        what = f'<p class="what">Added <strong>{_e(s.add.name)}</strong>, {drop} <span class="dim">by {who}</span></p>'
-    else:
-        what = _moves(s.moves)
-    return f"""<li class="saved-item"><div class="saved-when"><span class="num">{_e(_when(s.at, now))}</span></div>
-<div><h3>{_e(s.league_name)}</h3><p class="meta"><span>{_e(s.account)}</span><span>for {_e(_day(s.fdate))}</span></p>{what}</div></li>"""
+def home(cp: Cockpit, *, nonce: str) -> str:
+    """Home: the status strip, the night's digest and every league as a tile."""
+    return _shell(cp, "Lineups cockpit", _digest(cp) + _league_grid(cp), nonce)
 
 
-def _saved(cp: Cockpit, now: datetime) -> str:
-    if not cp.saved:
-        return (
-            '<p class="empty">Nothing saved on Yahoo in the last two weeks. In shadow mode the'
-            " agent only plans: its plans are under Would do.</p>"
-        )
-    return f'<ul class="saved">{"".join(_saved_entry(s, now) for s in cp.saved)}</ul>'
+# -- one league --------------------------------------------------------------------------
 
 
-def _rate_row(r: Rate) -> str:
-    pct = r.pct
-    cell = (
-        f'<span class="num">{pct}%</span><span class="bar"><span class="{_w(pct)}"></span></span>'
-        if pct is not None
-        else '<span class="dim">not judged</span>'
-    )
+def _section(id_: str, title: str, body: str, when: str = "") -> str:
+    sub = f'<span class="when">{_e(when)}</span>' if when else ""
     return (
-        f"<tr><td>{_e(r.league_name)}</td><td>{_e(r.account)}</td>"
-        f'<td class="num">{r.agreed}</td><td class="num">{r.judged - r.agreed}</td>'
-        f'<td><div class="rate-cell">{cell}</div></td><td class="num">{r.to_judge}</td></tr>'
+        f'<section class="part" id="{id_}" aria-labelledby="{id_}-h">'
+        f'<h2 id="{id_}-h">{title}{sub}</h2>{body}</section>'
     )
 
 
-def _leagues(cp: Cockpit) -> str:
-    if not cp.leagues:
-        return '<p class="empty">No decisions yet.</p>'
-    rows = "".join(_rate_row(r) for r in (*cp.leagues, cp.overall))
-    return f"""<div class="table-wrap"><table class="rates">
-<thead><tr><th>League</th><th>Account</th><th class="num">Agreed</th><th class="num">Differently</th><th>Rate</th><th class="num">To judge</th></tr></thead>
-<tbody>{rows}</tbody></table></div>"""
+def _meter(v: LeagueView, cap: int, night: date) -> str:
+    pips = "".join(
+        f'<span class="pip{" on" if i < v.adds_used else ""}"></span>'
+        for i in range(max(cap, v.adds_used))
+    )
+    full = " full" if v.adds_used >= cap else ""
+    return (
+        f'<p class="meter{full}"><span class="pips" aria-hidden="true">{pips}</span>'
+        f"<span><strong>{v.adds_used} of {cap}</strong> adds used for {_e(_day(night))}</span></p>"
+    )
 
 
-def page(
-    cp: Cockpit,
-    *,
-    view: View,
-    show: Show,
-    fdate: date | None,
-    back: str,
-    nonce: str,
-) -> str:
-    """The whole page for one view. ``back`` is where a verdict's form returns to."""
-    now = cp.now
-    tabs = "".join(
-        f'<a href="{href}"{" aria-current=page" if v == view else ""}>{label}</a>'
-        for v, href, label in (
-            ("would", "/", "Would do"),
-            ("saved", "/saved", "Saved on Yahoo"),
-            ("leagues", "/leagues", "By league"),
+def _no_add(v: LeagueView, now: datetime) -> str:
+    if not v.no_adds:
+        return (
+            '<div class="noadd"><h3>No add tonight</h3>'
+            '<p class="dim">The adds watch made no call in this league on this night.</p></div>'
         )
+    rows = "".join(
+        f'<tr><td class="num">{g.count}</td><td><span class="plain">{_e(g.plain)}</span>'
+        f'<span class="full">{_e(g.reason)}</span></td>'
+        f'<td class="num nowrap">{_e(_when(g.first, now))}'
+        f"{_e(' to ' + _when(g.last, now)) if g.last != g.first else ''}</td></tr>"
+        for g in v.no_adds
     )
-    if view == "would":
-        body = _scoreline(cp, show, fdate) + _would(cp, show, fdate, back, now)
-    elif view == "saved":
-        body = _saved(cp, now)
-    else:
-        body = _leagues(cp)
+    passes = _passes(sum(g.count for g in v.no_adds))
+    return f"""<div class="noadd"><h3>No add tonight</h3>
+<p class="dim">{_e(passes)} looked at this league and added nobody:</p>
+<div class="table-wrap"><table class="reasons">
+<thead><tr><th class="num">Passes</th><th>Why</th><th class="num">When</th></tr></thead>
+<tbody>{rows}</tbody></table></div></div>"""
+
+
+def _passes(n: int) -> str:
+    return f"{n} watch pass{'' if n == 1 else 'es'}"
+
+
+def _other_passes(v: LeagueView) -> str:
+    """Beside the night's adds, the passes that added nobody, in a line."""
+    if not v.no_adds:
+        return ""
+    why = ", ".join(f"{g.plain} ({g.count})" for g in v.no_adds)
+    n = _passes(sum(g.count for g in v.no_adds))
+    return f'<p class="note">The other {_e(n)} added nobody: {_e(why)}.</p>'
+
+
+def _droppable(v: LeagueView) -> str:
+    if v.droppable is None:
+        return '<p class="note bad">The droppable list could not be read.</p>'
+    if not v.droppable:
+        return (
+            '<p class="note">Nobody here is droppable, so the agent can only add into an open'
+            " roster spot. Tell Claude who it may drop, for example “Player X is droppable in"
+            " this league”.</p>"
+        )
+    items = "".join(
+        f'<li><span class="who">{_e(d.player)}</span>'
+        f'<span class="dim">{"you listed him" if d.added_by == "owner" else "the agent added him"}'
+        f"{_e(', until ' + _day(d.until)) if d.until else ''}</span></li>"
+        for d in v.droppable
+    )
+    return f'<ul class="drops">{items}</ul>'
+
+
+def _problems(v: LeagueView, now: datetime) -> str:
+    p = v.last_pass
+    if p is None:
+        return ""
+    head = f"The last lineup pass, for {_day(p.fdate)} at {_when(p.at, now)}"
+    if not p.problems:
+        return f'<p class="note">{_e(head)}, raised no problems.</p>'
+    items = "".join(f"<li>{_e(x)}</li>" for x in p.problems)
+    return f'<div class="problems"><p>{_e(head)}, raised:</p><ul>{items}</ul></div>'
+
+
+def _cards(cards: Iterable[Card], back: str, now: datetime) -> str:
+    return "".join(
+        _lineup_card(c, back, now) if isinstance(c, LineupCard) else _add_card(c, back, now)
+        for c in cards
+    )
+
+
+def _supervised(s: Supervised, now: datetime) -> str:
+    return (
+        f'<article class="card is-agree own"><header class="card-head"><div>'
+        f"<h3>{_e(add_words(s.add.name, s.drop.name if s.drop else None))}</h3>"
+        f'<p class="meta"><span>for {_e(_day(s.fdate))}</span><span>at {_e(_when(s.at, now))}</span>'
+        f'<span>by you, with adds-once</span></p></div><p class="tags">{_tag("on_yahoo")}</p>'
+        "</header></article>"
+    )
+
+
+def _save(s: LineupSave, now: datetime) -> str:
+    return (
+        f'<article class="card is-agree own"><header class="card-head"><div>'
+        f"<h3>{_e(lineup_words(s.moves))}</h3>"
+        f'<p class="meta"><span>for {_e(_day(s.fdate))}</span><span>saved {_e(_when(s.at, now))}</span>'
+        f'<span>{_e(_s(len(s.moves), "change"))}</span></p></div><p class="tags">{_tag("on_yahoo")}</p>'
+        f"</header>{_moves(s.moves)}</article>"
+    )
+
+
+def _history(v: LeagueView, back: str, now: datetime) -> str:
+    days: dict[date, list[str]] = {}
+    for c in v.history:
+        days.setdefault(c.fdate, []).append(_cards((c,), back, now))
+    for save in v.saves:
+        days.setdefault(save.fdate, []).append(_save(save, now))
+    for s in v.supervised:
+        days.setdefault(s.fdate, []).append(_supervised(s, now))
+    if not days:
+        return '<p class="note">Nothing earlier in the last two weeks.</p>'
+    return "".join(
+        f'<h3 class="day-h">{_e(_long_day(d))}</h3>{"".join(days[d])}'
+        for d in sorted(days, reverse=True)
+    )
+
+
+def league(cp: Cockpit, v: LeagueView, *, back: str, nonce: str) -> str:
+    """One league: for roto its adds and drops first, then the droppable list; the lineup and
+    the history for both kinds."""
+    now = cp.now
+    kind = "Roto" if v.roto else "Head to head"
+    teams = f", {v.teams} teams" if v.teams else ""
+    pct = v.rate.pct
+    agreed = (
+        f"You agreed with {v.rate.agreed} of {_s(v.rate.judged, 'action')} you judged"
+        if v.rate.judged
+        else "No action judged yet"
+    )
+    big = f"{pct}<small>%</small>" if pct is not None else '<span class="none">–</span>'
+    hero = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="/#{"roto" if v.roto else "h2h"}">All leagues</a></nav>
+<section class="hero"><div><h2 class="league-name">{_e(v.name)}</h2>
+<p class="dim">{kind}{_e(teams)}</p></div>
+<div class="hero-stats"><div><p class="big num">{big}</p><p class="dim">{_e(agreed)}</p>
+<div class="bar" role="presentation"><span class="{_w(pct or 0)}"></span></div></div>
+<div><p class="big num todo-n">{v.rate.to_judge}</p><p class="dim">not judged yet</p></div></div></section>"""
+    parts = [hero]
+    if v.roto:
+        night = cp.night.fdate or cp.today
+        adds = _cards(v.adds, back, now) + _other_passes(v) if v.adds else _no_add(v, now)
+        parts.append(
+            _section(
+                "adds", "Adds &amp; drops", adds + _meter(v, cp.adds_cap, night), _long_day(night)
+            )
+        )
+        parts.append(_section("droppable", "Droppable list", _droppable(v)))
+    lineup = _problems(v, now) + (
+        _cards(v.lineup, back, now)
+        if v.lineup
+        else f'<p class="note">No lineup changes from {_e(_day(cp.today))} on.</p>'
+    )
+    parts.append(_section("lineup", "Lineup", lineup))
+    parts.append(_section("history", "History", _history(v, back, now)))
+    return _shell(cp, f"{v.name}: lineups cockpit", "".join(parts), nonce)
+
+
+def _shell(cp: Cockpit, title: str, body: str, nonce: str) -> str:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>Lineups cockpit</title>
+<title>{_e(title)}</title>
 <style nonce="{nonce}">{CSS}</style></head>
 <body>
-{_header(cp.header, now)}
-<nav class="views" aria-label="Views"><div class="views-in">{tabs}</div></nav>
+{_header(cp.header, cp.now)}
 <main>{body}</main>
 <script nonce="{nonce}">{JS}</script>
 </body></html>"""
@@ -531,7 +824,7 @@ body {
     Roboto, "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
-.num, .slot, .meta, .stats, table, .big, .count, .saved-when { font-variant-numeric: tabular-nums; }
+.num, .slot, .meta, .stats, table, .big, .digest, .facts, .ranks { font-variant-numeric: tabular-nums; }
 .dim { color: var(--muted); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 a { color: inherit; }
@@ -540,10 +833,11 @@ a { color: inherit; }
 /* the scoreboard: ink in both modes */
 .board { background: var(--board); color: var(--board-text); border-bottom: 1px solid var(--board-line); }
 .board .dim { color: var(--board-dim); }
-.board-in, .views-in, main { max-width: 1000px; margin: 0 auto; padding: 0 28px; }
+.board-in, main { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
 .board-in { padding-top: 22px; padding-bottom: 20px; }
 .board-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
 h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.01em; }
+h1 a { text-decoration: none; }
 .lights, .must-act { list-style: none; margin: 0; padding: 0; }
 .lights { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; }
 .lights li { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border-radius: 999px;
@@ -572,53 +866,120 @@ h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.01em; }
 .quiet { margin: 12px 0 0; font-size: 12.5px; color: var(--board-dim); }
 .board-error { color: #ff9bb4; }
 
-.views { border-bottom: 1px solid var(--line); background: var(--bg); position: sticky; top: 0; z-index: 2; }
-.views-in { display: flex; gap: 26px; }
-.views a { display: block; padding: 14px 0 12px; text-decoration: none; color: var(--muted); font-weight: 550;
-  border-bottom: 2px solid transparent; }
-.views a:hover { color: var(--text); }
-.views a[aria-current] { color: var(--text); border-bottom-color: var(--accent); }
+main { padding-top: 8px; padding-bottom: 80px; }
+main > section > h2, .part > h2 { display: flex; align-items: baseline; gap: 12px; margin: 36px 0 14px;
+  font-size: 20px; font-weight: 700; letter-spacing: -.015em; }
+main > section > h2::after, .part > h2::after { content: ""; flex: 1; height: 1px; background: var(--line); align-self: center; }
+.when { font-size: 14px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 
-main { padding-top: 28px; padding-bottom: 80px; }
-.score { display: grid; grid-template-columns: 1fr auto; gap: 18px 28px; align-items: center;
-  padding: 22px 24px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-.rate { display: flex; align-items: center; gap: 20px; min-width: 0; }
-.big { margin: 0; font-size: 46px; line-height: 1; font-weight: 680; letter-spacing: -.03em; }
-.big small { font-size: 22px; font-weight: 600; color: var(--muted); margin-left: 2px; }
-.rate .big { color: var(--agree); min-width: 1.6em; flex: none; white-space: nowrap; }
+/* tags: what became of an action */
+.tag { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 650;
+  line-height: 1.5; white-space: nowrap; vertical-align: middle; }
+.t-dry { color: var(--muted); border: 1px dashed var(--line-2); }
+.t-saved { color: var(--agree); background: color-mix(in srgb, var(--agree) 14%, transparent); }
+.t-live { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.t-bad { color: var(--disagree); background: color-mix(in srgb, var(--disagree) 14%, transparent); }
+.t-trend { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); margin-left: 6px; }
+
+/* tonight */
+.digest { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.digest > div { padding: 16px 18px; min-width: 0; }
+.digest > div + div { border-left: 1px solid var(--line); }
+.digest dt { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.digest dd { margin: 6px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; }
+.digest .n { font-size: 30px; font-weight: 700; line-height: 1.05; letter-spacing: -.02em; text-decoration: none; }
+.digest .n.hot { color: var(--agree); }
+.digest .n.bad { color: var(--disagree); }
+.links { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.links a { color: var(--muted); font-size: 12.5px; text-underline-offset: 3px; }
+.links a:hover { color: var(--text); }
+
+/* every league as a tile */
+.tiles { list-style: none; margin: 0; padding: 0; display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.tile { position: relative; display: flex; flex-direction: column; gap: 14px; height: 100%;
+  padding: 16px 18px 14px 22px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); text-decoration: none; overflow: hidden; }
+.tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--line-2); }
+.tile.tone-add::before { background: var(--agree); }
+.tile.tone-judge::before { background: var(--accent); }
+.tile.tone-unread::before { background: var(--disagree); }
+.tile:hover { border-color: var(--line-2); background: var(--panel-2); }
+.tile-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.tile-head h3 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; line-height: 1.3; }
+.teams { flex: none; font-size: 12.5px; color: var(--muted); }
+
+/* the add call: the night's result on a strip of scoreboard */
+.call { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center;
+  padding: 11px 14px; border-radius: 10px; background: var(--board); color: var(--board-text);
+  border: 1px solid var(--board-line); }
+.call .lamp { grid-row: span 2; }
+.call-main { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.call-add .call-main strong { color: #5fe0c1; font-size: 17px; }
+.call-sub { margin: 2px 0 0; font-size: 13px; color: var(--board-dim); display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.call-none .call-main { color: var(--board-dim); }
+.call-bad .lamp { background: #f2688c; }
+.call-bad .call-sub { color: #ff9bb4; }
+.call .t-dry { border-color: #3a4c63; color: var(--board-dim); }
+.more { color: var(--board-text); }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin: auto 0 0; padding-top: 12px;
+  border-top: 1px solid var(--line); font-size: 13.5px; }
+.facts .wide { grid-column: 1 / -1; }
+.facts dt { font-size: 12px; color: var(--muted); }
+.facts dd { margin: 1px 0 0; font-weight: 600; }
+.todo { color: var(--accent); }
+
+/* one league */
+.crumb { margin-top: 22px; font-size: 13.5px; }
+.crumb a { color: var(--muted); text-underline-offset: 3px; }
+.hero { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 18px 32px;
+  margin-top: 10px; padding-bottom: 6px; }
+.league-name { margin: 0; font-size: 30px; font-weight: 720; letter-spacing: -.025em; line-height: 1.15; }
+.hero p { margin: 4px 0 0; }
+.hero-stats { display: flex; gap: 32px; align-items: flex-end; }
+.hero-stats p.dim { font-size: 13px; margin: 4px 0 8px; }
+.big { margin: 0; font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -.03em; color: var(--agree); }
+.big small { font-size: 20px; font-weight: 600; color: var(--muted); margin-left: 2px; }
 .big .none { color: var(--muted); }
-.queue { text-align: right; }
-.queue .big { color: var(--accent); }
-.rate-label { margin: 0; font-weight: 600; }
-.rate p.dim { margin: 2px 0 10px; font-size: 13.5px; }
-.bar { display: block; height: 6px; width: 220px; max-width: 100%; border-radius: 99px; background: var(--line); overflow: hidden; }
+.todo-n { color: var(--accent); }
+.bar { display: block; height: 6px; width: 200px; max-width: 100%; border-radius: 99px; background: var(--line); overflow: hidden; }
 .bar span { display: block; height: 100%; border-radius: 99px; background: var(--agree); }
-.filters { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center;
-  padding-top: 18px; border-top: 1px solid var(--line); }
-.seg { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
-.seg a { padding: 6px 14px; border-radius: 7px; text-decoration: none; font-size: 13.5px; font-weight: 550; color: var(--muted); }
-.seg a[aria-current] { background: var(--bg); color: var(--text); box-shadow: 0 1px 0 var(--line-2); }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chips a { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line); text-decoration: none;
-  font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.chips a[aria-current] { border-color: var(--accent); color: var(--accent); }
+.note { margin: 0 0 14px; padding: 12px 16px; border-radius: 10px; background: var(--panel-2); color: var(--muted); font-size: 14px; }
+.note.bad { color: var(--disagree); }
+.noadd { padding: 18px 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.noadd h3 { margin: 0; font-size: 17px; }
+.noadd p { margin: 4px 0 0; font-size: 13.5px; }
+.reasons td { vertical-align: top; }
+.reasons .plain { display: block; font-weight: 600; }
+.reasons .full { display: block; color: var(--muted); font-size: 12.5px; }
+.nowrap { white-space: nowrap; }
+.meter { display: flex; align-items: center; gap: 12px; margin: 14px 0 0; font-size: 14px; }
+.pips { display: inline-flex; gap: 5px; }
+.pip { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-2); }
+.pip.on { background: var(--agree); border-color: var(--agree); }
+.meter.full .pip.on { background: var(--warn); border-color: var(--warn); }
+.drops { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.drops li { display: flex; flex-direction: column; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.drops .who { font-weight: 600; }
+.drops .dim { font-size: 12.5px; }
+.problems { margin: 0 0 14px; padding: 12px 16px; border-radius: 10px; font-size: 14px;
+  background: color-mix(in srgb, var(--warn) 11%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.problems p { margin: 0 0 4px; font-weight: 600; }
+.problems ul { margin: 0; padding-left: 18px; }
+.day-h { margin: 22px 0 10px; font-size: 14px; font-weight: 650; color: var(--muted); }
 
-.day h2 { display: flex; align-items: center; gap: 14px; margin: 40px 0 14px; font-size: 15px; font-weight: 650; }
-.day h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.card { position: relative; margin: 0 0 16px; padding: 22px 24px 20px 28px; background: var(--panel);
+/* an action card */
+.card { position: relative; margin: 0 0 14px; padding: 20px 24px 20px 28px; background: var(--panel);
   border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--accent); }
 .card.is-agree::before { background: var(--agree); }
 .card.is-disagree::before { background: var(--disagree); }
+.card.own::before { background: var(--line-2); }
 .card-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
-.card-head h3, .saved-item h3 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+.card-head h3 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; line-height: 1.35; }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 3px 0 0; color: var(--muted); font-size: 13px; }
-.tags { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin: 0; flex: none; }
-.tag { padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 650; }
-.t-would { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.t-saved { color: var(--agree); background: color-mix(in srgb, var(--agree) 14%, transparent); }
-.t-live { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
-.count { font-size: 12.5px; color: var(--muted); }
+.tags { display: flex; gap: 6px; margin: 0; flex: none; }
 .flag { margin: 14px 0 0; padding: 8px 12px; border-radius: 9px; font-size: 13.5px;
   background: color-mix(in srgb, var(--warn) 13%, transparent); color: var(--text); }
 .flag.soft { background: var(--panel-2); color: var(--muted); }
@@ -633,25 +994,45 @@ main { padding-top: 28px; padding-bottom: 80px; }
 .m-sit .arrow { color: var(--disagree); }
 .m-start .arrow { color: var(--agree); }
 .m-shift .arrow, .m-il .arrow { color: var(--warn); }
-.m-open .arrow { color: var(--muted); }
-.m-open .who { grid-column: span 3; }
 .who { font-weight: 600; }
 .slots { display: inline-flex; align-items: center; gap: 6px; }
 .to { color: var(--muted); }
 .slot { display: inline-block; min-width: 40px; padding: 2px 7px; border-radius: 6px; text-align: center;
   font-size: 12.5px; font-weight: 650; border: 1px solid var(--line-2); background: var(--bg); }
 .slot.s-BN { color: var(--muted); border-style: dashed; }
-.slot.s-IL, .slot.s-ILp, .slot.s-drop { color: var(--disagree); }
-.slot.s-add { color: var(--agree); }
+.slot.s-IL, .slot.s-ILp { color: var(--disagree); }
 .why { color: var(--muted); font-size: 13.5px; }
 .older { margin: 12px 0 0; font-size: 13px; color: var(--muted); font-style: italic; }
 .advice { margin: 16px 0 0; padding: 12px 16px; border-radius: 10px; background: var(--panel-2);
   border: 1px solid var(--line); font-size: 14px; }
 .advice span { display: block; font-size: 12px; font-weight: 650; color: var(--muted); margin-bottom: 2px; }
 .aside { margin: 10px 0 0; font-size: 13.5px; color: var(--muted); }
-.reason { margin: 16px 0 0; max-width: 72ch; }
-.evidence h4 { margin: 14px 0 6px; font-size: 12.5px; font-weight: 650; color: var(--muted); }
-.evidence ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 13.5px; }
+.reason { margin: 14px 0 0; max-width: 75ch; font-size: 15px; }
+.evidence h4, .posts h4 { margin: 16px 0 6px; font-size: 12.5px; font-weight: 650; color: var(--muted); }
+.evidence ul { margin: 0; padding-left: 18px; font-size: 13.5px; }
+
+/* the add and the drop, side by side */
+.matchup { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
+.side { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); min-width: 0; }
+.side-add { border-top: 3px solid var(--agree); }
+.side-drop { border-top: 3px solid var(--disagree); }
+.side .role { margin: 0; font-size: 12px; font-weight: 650; color: var(--muted); text-transform: capitalize; }
+.side-name { margin: 2px 0 0; font-size: 16px; font-weight: 650; }
+.side .where { margin: 0; font-size: 12.5px; }
+.side-none .dim { margin: 6px 0 0; }
+.ranks { display: flex; gap: 18px; margin: 10px 0 0; }
+.ranks dt { font-size: 11.5px; color: var(--muted); }
+.ranks dd { margin: 0; font-size: 17px; font-weight: 650; }
+.trend { font-size: 12px; font-weight: 650; }
+.t-up { color: var(--agree); }
+.t-down { color: var(--disagree); }
+.news, .line { margin: 8px 0 0; font-size: 13px; }
+.news { color: var(--muted); }
+.posts ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.post { padding: 10px 14px; border-left: 3px solid var(--line-2); background: var(--panel-2); border-radius: 0 10px 10px 0; }
+.post-by { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; align-items: baseline; }
+.post-by a { margin-left: auto; color: var(--accent); font-size: 12.5px; text-underline-offset: 3px; }
+.post blockquote { margin: 4px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
 
 .roster { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .roster summary { cursor: pointer; font-weight: 600; font-size: 14px; }
@@ -673,7 +1054,7 @@ tr.changed td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .verdict { margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: 14px; }
 .v-agree strong { color: var(--agree); }
 .v-disagree strong { color: var(--disagree); }
-.verdict .note { flex-basis: 100%; }
+.verdict .note { flex-basis: 100%; margin: 0; padding: 0; background: none; }
 .judge { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .judge button { font: inherit; font-weight: 600; font-size: 14px; padding: 8px 16px; border-radius: 10px; cursor: pointer;
   border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); }
@@ -686,25 +1067,24 @@ tr.changed td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 .empty { margin: 40px 0; padding: 32px; text-align: center; color: var(--muted); border: 1px dashed var(--line-2); border-radius: var(--radius); }
 
-.saved { list-style: none; margin: 0; padding: 0; }
-.saved-item { display: grid; grid-template-columns: 120px 1fr; gap: 16px; padding: 18px 0; border-bottom: 1px solid var(--line); }
-.saved-when { color: var(--muted); font-size: 13.5px; padding-top: 2px; }
-.what { margin: 10px 0 0; }
-.rates td:first-child { font-weight: 600; }
-.rates tr:last-child td { font-weight: 700; border-bottom: 0; }
-.rate-cell { display: flex; align-items: center; gap: 10px; }
-.rate-cell .bar { width: 120px; }
-
+@media (max-width: 900px) {
+  .digest { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .digest > div + div { border-left: 0; }
+  .digest > div { border-top: 1px solid var(--line); }
+  .digest > div:nth-child(-n+2) { border-top: 0; }
+  .digest > div:nth-child(even) { border-left: 1px solid var(--line); }
+}
 @media (max-width: 720px) {
-  .board-in, .views-in, main { padding-left: 16px; padding-right: 16px; }
-  .score { grid-template-columns: 1fr; }
+  .board-in, main { padding-left: 16px; padding-right: 16px; }
   .stats { grid-template-columns: 1fr 1fr; }
-  .queue { text-align: left; }
+  .tiles { grid-template-columns: 1fr; }
   .move { grid-template-columns: 22px 1fr; }
   .move .slots, .move .why { grid-column: 2; }
-  .card-head { flex-direction: column; }
-  .tags { align-items: flex-start; flex-direction: row; }
-  .saved-item { grid-template-columns: 1fr; gap: 4px; }
+  .card { padding: 18px 16px 18px 20px; }
+  .card-head { flex-direction: column; gap: 8px; }
+  .matchup { grid-template-columns: 1fr; }
+  .league-name { font-size: 24px; }
+  .hero-stats { gap: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 """ + "".join(f".w-{n} {{ width: {n}%; }}" for n in range(0, 101, 5))
