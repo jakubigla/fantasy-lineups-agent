@@ -20,6 +20,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 from collections import OrderedDict
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -460,8 +461,8 @@ def test_login_opens_plain_chrome_on_the_account_profile(chrome_env, capsys):
         "--no-first-run",
         "--no-default-browser-check",
         "--new-window",
-        # Its seed and component fetches would land in the profile the session reads.
-        "--disable-background-networking",
+        # Its components would land in the profile the session reads. Background
+        # networking stays on: Safe Browsing's lists (its seed goes before each session).
         "--disable-component-update",
         "https://login.yahoo.com/",
     ]
@@ -1675,18 +1676,27 @@ ACCEPT_UNSIGNED_SEED = "--accept-empty-variations-seed-signature"
 def test_a_session_runs_no_field_trial_of_a_seed_stored_in_its_profile(
     home, tmp_path, monkeypatch, forgotten
 ):
-    # A plain Chrome on the profile (``lineups login`` before #54) stores Google's seed,
-    # whose field trials can turn on what the guard relies on being off.
+    # The login window's plain Chrome (its argv and settings, headless and on a blank
+    # page) stores Google's seed, whose field trials can turn on what the guard relies
+    # on being off: a seed the test hands it here.
     seed, profile = tmp_path / "seed.json", paths.profile_dir("h2h")
     write_variations_seed(seed)
-    with real_sync_playwright() as playwright:
-        planting = playwright.chromium.launch_persistent_context(
-            str(profile),
-            executable_path=str(session_mod.chrome_binary()),
-            args=["--host-resolver-rules=MAP * ~NOTFOUND", f"--variations-test-seed-path={seed}"]
-            + [ACCEPT_UNSIGNED_SEED],
-        )
-        planting.close()
+    disable_session_restore(profile, safe_browsing=True)
+    login_chrome = subprocess.Popen(
+        [str(session_mod.chrome_binary()), f"--user-data-dir={profile}"]
+        + [*login_mod.LOGIN_CHROME_ARGS, "--headless=new", "--host-resolver-rules=MAP * ~NOTFOUND"]
+        + [f"--variations-test-seed-path={seed}", ACCEPT_UNSIGNED_SEED, "about:blank"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(150):
+            if (profile / "VariationsSeedV2").exists():
+                break
+            time.sleep(0.1)
+    finally:
+        login_chrome.terminate()
+        login_chrome.wait(timeout=30)
     assert (profile / "VariationsSeedV2").exists()  # stored by Chrome itself
     if not forgotten:
         monkeypatch.setattr(session_mod, "forget_variations_seed", lambda profile_dir: None)

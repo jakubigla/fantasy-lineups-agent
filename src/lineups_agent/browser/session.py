@@ -28,8 +28,9 @@ page loads. Nor does a session start from a variations seed (Google's field tria
 which can turn on what is off by default) stored in the profile: it deletes any before
 Chrome starts (``forget_variations_seed``). The session does not start unless Chrome
 reports the preloading setting off, asked before the session navigates anywhere (with
-it on, Chrome would look up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
-Protected Audience's entry points, is gone from its first page
+it on, Chrome would look up and preconnect to the first page's host, unseen), and
+unless every API the init script removes, and Shared Storage's and Protected
+Audience's entry points, is gone from its first page
 (``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
 session. That page is answered by a route of its own, before the hop guard starts,
 on an https origin that never resolves (an ``about:blank`` page is no secure context,
@@ -109,17 +110,18 @@ Its limits:
   cookie and can't reach Yahoo. With Safe Browsing off, a session's Chrome shows no
   malware or phishing warning, on pages that are only Yahoo's, through the guard.
 - ``lineups login``'s plain Chrome runs no guard and, of Playwright's flags, only
-  ``--disable-background-networking`` and ``--disable-component-update``, which stop
-  its variations seed and component updates. It keeps Safe Browsing on, as the owner
-  types the Yahoo password there (Autofill and password saving stay off). Measured
-  on the tested Chrome, it still asks Google, unseen, at launch: the network time
-  (clients2.google.com), ListAccounts (accounts.google.com), folae (www.google.com)
-  and Safe Browsing's key (www.gstatic.com), and after ten seconds the optimization
-  guide's models (optimizationguide-pa.googleapis.com); then the login pages' own
-  Safe Browsing lookups. In a session, Playwright's other flags (the features it turns
-  off or on) stop all but Safe Browsing; login passes none of them. None of it is a
-  variations seed, and the next session turns Safe Browsing off and deletes any seed again before
-  its Chrome starts.
+  ``--disable-component-update``. It keeps Safe Browsing on, as the owner types the
+  Yahoo password there (Autofill and password saving stay off), and its background
+  networking on, so Safe Browsing's lists stay current. Measured on the tested Chrome,
+  it asks Google, unseen: at launch the network time (clients2.google.com),
+  ListAccounts (accounts.google.com), a variations seed
+  (clientservices.googleapis.com), extension updates (clients2.google.com), folae
+  (www.google.com) and Safe Browsing's key (www.gstatic.com); after ten seconds the
+  optimization guide's models (optimizationguide-pa.googleapis.com); after about two
+  minutes Safe Browsing's lists; and the login pages' own Safe Browsing lookups. None
+  of it reaches a session: the seed it stores is deleted before every session's Chrome
+  starts (``forget_variations_seed``), the session turns Safe Browsing off again, and
+  Playwright's flags stop the rest there.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -232,8 +234,8 @@ GOOGLE_SERVICES_OFF = (
 # What Chrome keeps of a variations seed (Google's server-side field trials, which can
 # turn on a feature that is off by default) in the user-data dir, by their literal
 # names: the seed, the safe seed and the variations it last ran with, as files, and the
-# rest in Local State's keys under this prefix. A plain Chrome on the profile without
-# --disable-background-networking (``lineups login`` before #54) fetches one.
+# rest in Local State's keys under this prefix. ``lineups login``'s plain Chrome
+# fetches one into the profile.
 VARIATIONS_SEED_FILES = ("VariationsSeedV2", "VariationsSafeSeedV2", "Variations")
 VARIATIONS_STATE_PREFIX = "variations_"
 LOCAL_STATE = "Local State"

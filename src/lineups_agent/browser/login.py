@@ -28,14 +28,14 @@ from lineups_agent.browser.session import (
 from lineups_agent.paths import Account
 
 YAHOO_LOGIN_URL = "https://login.yahoo.com/"
-# No automation flag: Yahoo and Google refuse sign-in in an automated browser. The two
-# network flags keep Chrome's background fetches (a variations seed above all, which
-# the guarded session would start from, and component updates) out of the profile.
+# No automation flag: Yahoo and Google refuse sign-in in an automated browser. No
+# component updates land in the profile. Background networking stays on, so Safe
+# Browsing's lists are current while the owner types the password; the variations seed
+# it also fetches is deleted before every session (``forget_variations_seed``).
 LOGIN_CHROME_ARGS = (
     "--no-first-run",
     "--no-default-browser-check",
     "--new-window",
-    "--disable-background-networking",
     "--disable-component-update",
 )
 # Time Chrome gets after SIGTERM to flush cookies to disk before it is killed.
