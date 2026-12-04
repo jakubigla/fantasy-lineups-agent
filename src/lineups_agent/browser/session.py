@@ -6,16 +6,19 @@ anything denied is aborted before it leaves the machine and reported to
 marks the agent itself trying something forbidden, while routine blocks
 (foreign scripts, ads, Yahoo telemetry) are only logged at debug level. Anything allowed is
 reported, once handed on, to ``on_request(method, url)``: an observer, for a request log; it
-can't change or stop a request. Traffic the route hook cannot see is shut off: service workers are
-blocked at launch, Worker, SharedWorker, WebSocketStream, WebTransport, WebRTC's
-RTCPeerConnection (and webkitRTCPeerConnection, RTCDataChannel, RTCRtpSender) and
-every worklet entry point (``Worklet.prototype.addModule``, ``audioWorklet``, the
-``CSS`` worklets) are removed from every frame by an init script (a SharedWorker's
-requests skip context routes; a dedicated worker's WebSockets reach neither the
-route hook nor the hop guard, and Playwright lets a worker run before the hop guard
-can hold it; the route hook's WebSocket replacement doesn't cover WebSocketStream or
-WebTransport; WebRTC goes out over UDP; Chrome won't let the hop guard hold a
-worklet, which would run anyway and be reported as an alarming block), a frame's
+can't change or stop a request. Traffic the route hook cannot see is shut off: every
+connection is HTTP/1.1, as Chrome acts on a 103 Early Hints response only over HTTP/2
+or HTTP/3, fetching its preloads and opening its preconnects from the browser process,
+unseen by every guard (``HTTP1_ONLY_ARGS``); service workers are blocked at launch;
+Worker, SharedWorker, WebSocketStream, WebTransport, WebRTC's RTCPeerConnection (and
+webkitRTCPeerConnection, RTCDataChannel, RTCRtpSender) and every worklet entry point
+(``Worklet.prototype.addModule``, ``audioWorklet``, the ``CSS`` worklets) are removed
+from every frame by an init script (a SharedWorker's requests skip context routes; a
+dedicated worker's WebSockets reach neither the route hook nor the hop guard, and
+Playwright lets a worker run before the hop guard can hold it; the route hook's
+WebSocket replacement doesn't cover WebSocketStream or WebTransport; WebRTC goes out
+over UDP; Chrome won't let the hop guard hold a worklet, which would run anyway and be
+reported as an alarming block), a frame's
 WebSockets are closed, popups are closed, and Chrome is told not to restore old tabs
 at startup (they would load before the route hook exists) and not to preload pages
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
@@ -89,10 +92,12 @@ Its limits:
   header) rest on the same profile setting as preloading, which the session checks
   at startup. The tests show none of them reaching anything; Chrome could tie them
   to another setting in a later version.
-- A 103 Early Hints response is not judged: Chrome opens its preconnects with
-  preloading off and fetches its preloads from the browser process, unseen by the
-  route hook and the hop guard (#49). Only Yahoo's server can send one, for a
-  top-frame navigation over HTTP/2; no page script can.
+- That a 103 Early Hints response starts nothing rests on Chrome's switches that turn
+  HTTP/2 and QUIC off, and on Chrome ignoring a 103 over HTTP/1.1 (a feature, off by
+  default, would turn them on there). The tests show a 103 over HTTP/1.1 starting no
+  request or connection, and no QUIC even where Chrome is told to use it, on the
+  Chrome ``tested_chrome`` names. Only Yahoo's server can send a 103, for a top-frame
+  navigation; no page script can.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -182,13 +187,18 @@ LINEUP_FORM = "form#roster-edit-form"
 MOCK_KEYCHAIN_ARG = "--use-mock-keychain"
 # Test seam only (``ignore_https_errors``): a local TLS server stands in for Yahoo.
 IGNORE_CERTIFICATE_ERRORS_ARG = "--ignore-certificate-errors"
+# Every connection over HTTP/1.1: no HTTP/2, no HTTP/3 (QUIC). Chrome acts on a 103 Early
+# Hints response to a top-frame navigation over either, fetching its preloads and opening
+# its preconnects from the browser process, unseen by the route hook and every Fetch
+# session; over HTTP/1.1 it ignores one (#49).
+HTTP1_ONLY_ARGS = ("--disable-http2", "--disable-quic")
 # Chrome's "open the New Tab page" startup setting: never restore previous tabs.
 RESTORE_NEW_TAB_PAGE = 5
 # Chrome's "Preload pages" setting, off: no speculation-rules prefetch or prerender,
 # and no <link rel=preconnect> (markup, script or the page's Link header) or
-# dns-prefetch; a 103 Early Hints preconnect still goes out (module docstring). Those
-# go from the browser process or a target of their own, unseen by the route hook and
-# by the hop guard.
+# dns-prefetch; a 103 Early Hints preconnect ignores it (HTTP1_ONLY_ARGS stop those).
+# Those go from the browser process or a target of their own, unseen by the route hook
+# and by the hop guard.
 NO_PRELOADING = 2
 # Removed from every frame before any page script runs: what opens a connection
 # no guard sees. A SharedWorker's requests never reach context.route; a dedicated
@@ -862,13 +872,15 @@ class BrowserSession:
                 "service_workers": "block",  # route() cannot see SW traffic
                 "ignore_default_args": [MOCK_KEYCHAIN_ARG],
             }
+            args = list(HTTP1_ONLY_ARGS)
             if self._proxy is not None:
                 options["proxy"] = self._proxy
             if self._ignore_https_errors:
                 options["ignore_https_errors"] = True
                 # Playwright's setting misses a cross-site frame's own network
                 # partition: there only Chrome's flag accepts the test certificate.
-                options["args"] = [IGNORE_CERTIFICATE_ERRORS_ARG]
+                args.append(IGNORE_CERTIFICATE_ERRORS_ARG)
+            options["args"] = args
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
             self._report_chrome(context)

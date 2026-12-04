@@ -19,6 +19,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 from collections import OrderedDict
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -29,6 +30,10 @@ from types import SimpleNamespace
 from typing import ClassVar
 from urllib.parse import parse_qs, urlencode
 
+import h2.config
+import h2.connection
+import h2.events
+import h2.exceptions
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright as real_sync_playwright
@@ -559,8 +564,8 @@ class LocalProxy(BaseHTTPRequestHandler):
 
 
 @pytest.fixture(scope="session")
-def yahoo_tls(tmp_path_factory) -> ssl.SSLContext:
-    """A server context with a throwaway self-signed certificate for the Yahoo host."""
+def yahoo_cert(tmp_path_factory) -> tuple[Path, Path]:
+    """A throwaway self-signed certificate for the Yahoo host: (cert, key)."""
     folder = tmp_path_factory.mktemp("tls")
     key, cert = folder / "key.pem", folder / "cert.pem"
     subprocess.run(
@@ -570,8 +575,14 @@ def yahoo_tls(tmp_path_factory) -> ssl.SSLContext:
         check=True,
         capture_output=True,
     )
+    return cert, key
+
+
+@pytest.fixture(scope="session")
+def yahoo_tls(yahoo_cert) -> ssl.SSLContext:
+    """A server context with that certificate."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
+    context.load_cert_chain(*yahoo_cert)
     return context
 
 
@@ -1703,6 +1714,192 @@ def test_a_dns_prefetch_off_yahoo_resolves_nothing(home, tmp_path, monkeypatch):
         session._wait(3000)
     assert f"GET {HINTS_RAN}" in stub.seen
     assert speculative_lookups(netlog) == []
+
+
+# A 103 Early Hints response to the team page: a preload of a same-host action URL, a
+# preconnect off Yahoo (one CORS-mode) and preloads off Yahoo and on a login host. Chrome
+# acts on one from the browser process, for a top-frame navigation over HTTP/2 or later.
+EARLY_HINTS = ", ".join(
+    [
+        f"<{DROP_URL}?pid=1>; rel=preload; as=script",
+        "<https://hints103.evil.example>; rel=preconnect",
+        "<https://hints103cors.evil.example>; rel=preconnect; crossorigin",
+        "<https://preload103.evil.example/x.js>; rel=preload; as=script",
+        "<https://login.yahoo.com/eh.js>; rel=preload; as=script",
+    ]
+)
+FANTASY_TUNNEL = "basketball.fantasysports.yahoo.com:443"
+
+
+class EarlyHintsYahooOrigin(YahooOrigin):
+    """YahooOrigin over HTTP/1.1 that sends the team page's 103 before its answer."""
+
+    def _answer(self):
+        if self.command == "GET" and f"https://{self.headers['Host']}{self.path}" == TEAM_URL:
+            self.send_response_only(103)
+            self.send_header("Link", EARLY_HINTS)
+            self.end_headers()
+            self.wfile.flush()
+            LocalProxy.seen.append("103 over http/1.1")
+        super()._answer()
+
+    do_GET = do_POST = do_HEAD = _answer
+
+
+def serve_h2(tunnel: ssl.SSLSocket) -> None:
+    """The Yahoo host over HTTP/2, answering from the session's ``Stub`` as YahooOrigin
+    does; the team page's answer comes 0.3 s after its 103."""
+    conn = h2.connection.H2Connection(
+        h2.config.H2Configuration(client_side=False, header_encoding="utf-8")
+    )
+    conn.initiate_connection()
+    tunnel.sendall(conn.data_to_send())
+    streams: dict[int, tuple[dict[str, str], bytes]] = {}
+    with suppress(OSError, h2.exceptions.ProtocolError):
+        while data := tunnel.recv(65536):
+            for event in conn.receive_data(data):
+                if isinstance(event, h2.events.RequestReceived):
+                    streams[event.stream_id] = (dict(event.headers), b"")
+                elif isinstance(event, h2.events.DataReceived):
+                    headers, body = streams[event.stream_id]
+                    streams[event.stream_id] = (headers, body + event.data)
+                    conn.acknowledge_received_data(len(event.data), event.stream_id)
+                elif isinstance(event, h2.events.StreamEnded):
+                    headers, body = streams.pop(event.stream_id)
+                    answer_h2(conn, tunnel, event.stream_id, headers, body)
+            tunnel.sendall(conn.data_to_send())
+
+
+def answer_h2(conn, tunnel, stream_id: int, headers: dict[str, str], body: bytes) -> None:
+    method, url = headers[":method"], f"https://{headers[':authority']}{headers[':path']}"
+    LocalProxy.seen.append(f"H2 {method} {url}")
+    if method == "GET" and url == TEAM_URL:
+        conn.send_headers(stream_id, [(":status", "103"), ("link", EARLY_HINTS)])
+        tunnel.sendall(conn.data_to_send())
+        LocalProxy.seen.append("103 over h2")
+        time.sleep(0.3)  # Chrome acts on the hints before the page comes
+    plain = {k: v for k, v in headers.items() if not k.startswith(":")}
+    status, extra, text = LocalProxy.yahoo.answer(method, url, body.decode() or None, plain)
+    payload = text.encode()
+    response = [(":status", str(status)), *((k.lower(), v) for k, v in extra.items())]
+    conn.send_headers(stream_id, [*response, ("content-length", str(len(payload)))])
+    conn.send_data(stream_id, payload, end_stream=True)
+
+
+@pytest.fixture
+def early_hints(proxy, yahoo_cert, monkeypatch):
+    """The proxy's fantasy-host tunnel offers HTTP/2 and HTTP/1.1 and sends the team page
+    a 103 Early Hints over either; each tunnel's protocol is recorded as ``ALPN <it>``."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*yahoo_cert)
+    tls.set_alpn_protocols(["h2", "http/1.1"])
+    plain_connect = LocalProxy.do_CONNECT
+
+    def do_connect(self):
+        if self.path != FANTASY_TUNNEL or LocalProxy.yahoo is None:
+            plain_connect(self)
+            return
+        LocalProxy.seen.append(f"CONNECT {self.path}")
+        self.send_response(200, "Connection Established")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            tunnel = tls.wrap_socket(self.connection, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        with tunnel:
+            protocol = tunnel.selected_alpn_protocol()
+            LocalProxy.seen.append(f"ALPN {protocol}")
+            if protocol == "h2":
+                serve_h2(tunnel)
+            else:
+                EarlyHintsYahooOrigin(tunnel, self.client_address, self.server)
+
+    monkeypatch.setattr(LocalProxy, "do_CONNECT", do_connect)
+    return proxy
+
+
+@pytest.mark.browser
+def test_a_103_early_hint_starts_no_request_or_connection_unjudged(home, early_hints):
+    # Chrome fetched the 103's preloads from the browser process, past the route hook and
+    # every Fetch session, and opened its preconnects with preloading off (#49).
+    page = TEAM_HTML.replace("</body>", f"<script>fetch('{HINTS_RAN}');</script></body>")
+    stub = Stub({TEAM_URL: html(page), HINTS_RAN: html("ran")}, real=True)
+    routed: list[str] = []
+    to_origin = stub.handle
+
+    def handle(route, request) -> None:  # the guard let it on: judged
+        routed.append(f"{request.method} {request.url.split('#', 1)[0]}")
+        to_origin(route, request)
+
+    stub.handle = handle
+    blocks: list = []
+    with open_session(stub, early_hints, blocks) as session:
+        session.fetch(TEAM_URL)
+        pump_until(session, lambda: f"GET {HINTS_RAN}" in stub.seen)
+        session._wait(3000)  # a hinted request or connection would have come by now
+    assert any(line.startswith("103 over") for line in LocalProxy.seen)  # the hints went
+    assert f"GET {HINTS_RAN}" in stub.seen  # and the page ran
+    unjudged = [seen for seen in stub.seen if seen not in routed]
+    assert unjudged == []
+    assert no_trace_of("evil.example") and no_trace_of("login.yahoo.com")
+
+
+@pytest.fixture
+def fantasy_port(yahoo_cert):
+    """One local port for the fantasy host, reached with no proxy as in use: over UDP it
+    records every datagram (a QUIC handshake would be one), over TCP it serves
+    EarlyHintsYahooOrigin over TLS."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*yahoo_cert)
+    while True:
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", 0))
+        port = udp.getsockname()[1]
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", port), EarlyHintsYahooOrigin)
+            break
+        except OSError:  # that port is taken over TCP
+            udp.close()
+    httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    udp.settimeout(0.1)
+    datagrams: list[bytes] = []
+    done = threading.Event()
+
+    def listen() -> None:
+        while not done.is_set():
+            with suppress(OSError):
+                datagrams.append(udp.recvfrom(2048)[0])
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    LocalProxy.seen = []
+    yield port, datagrams
+    done.set()
+    listener.join()
+    udp.close()
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.mark.browser
+def test_no_page_read_goes_over_quic_even_where_chrome_is_told_to(home, fantasy_port, monkeypatch):
+    # Chrome acted on a 103 over HTTP/3 just as over HTTP/2 (#49): a host that offers
+    # QUIC (here, forced on for the fantasy host) got a QUIC handshake at once.
+    port, datagrams = fantasy_port
+    playwright = _NetLoggedPlaywright(home / "netlog.json")
+    playwright.args += [
+        f"--host-resolver-rules=MAP {FANTASY_TUNNEL} 127.0.0.1:{port}, MAP * ~NOTFOUND",
+        f"--origin-to-force-quic-on={FANTASY_TUNNEL}",
+    ]
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: playwright)
+    stub = Stub({TEAM_URL: html(TEAM_HTML)}, real=True)
+    with open_session(stub, None) as session:  # no proxy: QUIC never goes through one
+        result = session.fetch(TEAM_URL)
+    assert 'name="6057"' in result.html  # read over TCP, HTTP/1.1
+    assert "103 over http/1.1" in LocalProxy.seen
+    assert datagrams == []
 
 
 @pytest.mark.browser
@@ -3165,11 +3362,13 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home
     chrome = fake_chrome(monkeypatch)
     with BrowserSession("h2h", OWN, FAST):
         pass
+    # HTTP/1.1 only: Chrome acts on a 103 Early Hints over HTTP/2 or HTTP/3, unseen.
     assert chrome.options == {
         "executable_path": "/chrome",
         "headless": True,
         "service_workers": "block",
         "ignore_default_args": ["--use-mock-keychain"],
+        "args": ["--disable-http2", "--disable-quic"],
     }
     proxy = {"server": "http://127.0.0.1:1"}
     seams = fake_chrome(monkeypatch)
@@ -3180,7 +3379,7 @@ def test_chrome_checks_certificates_and_uses_no_proxy_unless_a_test_says_so(home
         **chrome.options,
         "proxy": proxy,
         "ignore_https_errors": True,
-        "args": ["--ignore-certificate-errors"],
+        "args": ["--disable-http2", "--disable-quic", "--ignore-certificate-errors"],
     }
 
 

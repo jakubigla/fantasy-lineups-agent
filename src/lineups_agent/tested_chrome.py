@@ -1,9 +1,10 @@
 """The Chrome major version the browser tests last passed on, and the daemon's own.
 
 The guard rests on what only the browser tests prove (``browser/session.py``, its
-limits): what the init script removes from every frame, and what Chrome's "Preload
-pages" setting turns off. They prove it for the Chrome they ran on, while the session
-runs the system Chrome, which updates itself. So each session records the version it
+limits): what the init script removes from every frame, what Chrome's "Preload
+pages" setting turns off, and that Chrome, held to HTTP/1.1, ignores a 103 Early Hints
+response. They prove it for the Chrome they ran on, while the session runs the system
+Chrome, which updates itself. So each session records the version it
 started (``VERSION_KEY``), and one that differs from the pin is an alert and a line
 in ``lineups status``: rerun the browser tests on it.
 
