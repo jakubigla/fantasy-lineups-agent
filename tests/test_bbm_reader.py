@@ -4,7 +4,7 @@ fixtures."""
 
 import json
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -20,7 +20,6 @@ from lineups_agent.bbm.reader import (
     OK,
     BbmReader,
     projections_from,
-    projections_json,
 )
 from lineups_agent.bbm.source import BbmStateError
 from lineups_agent.browser.session import BrowserBusy, NeedsLogin
@@ -178,12 +177,12 @@ def test_a_page_read_before_a_failure_is_kept(store, monkeypatch):
 
 def test_only_a_season_page_read_gives_no_today():
     got = BbmProjections((), None, ROS.rows[:1], NOW)
-    assert projections_from(projections_json(got)) == got
+    assert projections_from(json.loads(json.dumps(asdict(got), default=str))) == got
 
 
 def test_projections_round_trip_as_json():
     tagged = next(r for r in DAILY.rows if r.tags)
     got = BbmProjections((tagged, replace(tagged, status=None)), NOW, ROS.rows[:3], NOW)
-    raw = json.loads(json.dumps(projections_json(got)))
+    raw = json.loads(json.dumps(asdict(got), default=str))
     assert projections_from(raw) == got
     assert projections_from(None) is None

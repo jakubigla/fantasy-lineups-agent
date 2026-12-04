@@ -724,7 +724,8 @@ def test_an_add_card_carries_each_sides_bbm_lines_with_their_read_time(store):
         "ref": "201:today", "read_at": "2026-12-04T01:30:00+00:00", "value": 0.42, "rank": 95,
         "games": 1, "minutes": 33.0, "line": "14.2 pts", "tags": ["Josh: Buy"],
     }  # fmt: skip
-    ros = {"ref": "202:ros", "value": "junk", "rank": True, "line": None, "tags": "junk"}
+    ros = {"ref": "202:ros", "value": "junk", "rank": True, "minutes": False, "line": None}
+    ros["tags"] = "junk"
     raw = inputs()
     raw["candidates"][0] |= {"bbm_today": today, "bbm_ros": "junk"}
     raw["droppable"][0] |= {"bbm_ros": ros}

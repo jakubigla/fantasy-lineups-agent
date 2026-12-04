@@ -36,7 +36,6 @@ __all__ = [
     "BbmOpener",
     "BbmReader",
     "projections_from",
-    "projections_json",
 ]
 
 log = logging.getLogger(__name__)
@@ -69,18 +68,9 @@ def _rows_from(raw: list[dict]) -> tuple[BbmRow, ...]:
     )
 
 
-def projections_json(p: BbmProjections) -> dict:
-    """``p`` as JSON can hold it (times as ISO text): a pass's record, a cache entry."""
-    return {
-        "today": [asdict(r) for r in p.today],
-        "today_at": p.today_at.isoformat() if p.today_at else None,
-        "ros": [asdict(r) for r in p.ros],
-        "ros_at": p.ros_at.isoformat() if p.ros_at else None,
-    }
-
-
 def projections_from(raw: dict | None) -> BbmProjections | None:
-    """What ``projections_json`` wrote, read back; None for none."""
+    """``asdict(BbmProjections)`` as JSON holds it (times as ISO text), read back; None for
+    none: a pass's record."""
     if raw is None:
         return None
 

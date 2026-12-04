@@ -74,7 +74,7 @@ from lineups_agent.adds_once import adds_counter
 from lineups_agent.adds_writer import UNCONFIRMED, Written
 from lineups_agent.adviser.adds import AddDecision, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
-from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from, projections_json
+from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from
 from lineups_agent.browser.session import (
     BrowserBusy,
     FetchFailed,
@@ -523,7 +523,6 @@ def _label(league_id: str) -> str:
 def _inputs_json(inputs: PassInputs, tz_name: str) -> dict:
     raw = asdict(inputs)
     raw["tz"] = tz_name
-    raw["projections"] = projections_json(inputs.projections) if inputs.projections else None
     for league in raw["leagues"]:
         league.pop("team_html")
         league.pop("players_html")
