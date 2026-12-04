@@ -1633,6 +1633,21 @@ def test_illegal_roster_swap_that_sits_goes_out_with_another_change(
     assert o.wrote and held_lines(o) == [] and o.problems == []
 
 
+def test_rejected_save_beside_a_held_swap_is_not_sent_a_third_time(store, notes, alerts, synthetic):
+    # allen would sit (held); z is out at C and b can take it. Yahoo keeps nothing.
+    league = syn_league()
+    z = make_row("z", ("C", "BN"), slot="C", status="O", rank=50)
+    b = make_row("b", ("C", "BN"), slot="BN", tip="20:00", rank=60)
+    page = cade_allen_page(cade="BN", extra=[starter(), z, b], counts=IL_COUNTS | {"C": 1})
+    session = FakeSession({url(league): synthetic.add(page)}, respond="ignore")
+    run(session, [league], store, notes, alerts)
+    assert len(session.submitted) == 2
+    assert all("allen" not in dict(f) for _, f in session.submitted)
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 2
+    assert f"same lineup rejected twice for {FDATE}; not sent again" in o.problems
+
+
 def test_illegal_roster_holds_a_swap_whose_player_would_sit(store, notes, alerts, synthetic):
     league = syn_league()
     page = cade_allen_page(cade="BN", extra=[starter()], roster_illegal=True)
