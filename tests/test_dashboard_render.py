@@ -544,7 +544,7 @@ def test_a_roto_tile_without_an_add_says_why_in_plain_words():
     assert "the watch made no call here" in page(cockpit([view()]))
     bad = model.ReasonGroup("could not read Yahoo: team 1/2", 1, NOW, NOW)
     unread = page(cockpit([view(no_adds=(bad,), decided=1)]))
-    assert "tone-unread" in unread and "call-bad" in unread
+    assert 'class="tile tone-unread"' in unread and 'class="call call-none call-bad"' in unread
 
 
 def test_an_h2h_tile_has_no_add_call_and_shows_its_lineup_and_rate():
@@ -557,7 +557,7 @@ def test_an_h2h_tile_has_no_add_call_and_shows_its_lineup_and_rate():
     quiet = page(cockpit([h2h()]))
     assert "no changes" in quiet and "none judged" in quiet
     live = page(cockpit([h2h(lineup=(lineup(live=True, saved=True),))]))
-    assert "Dry run" not in live.split("tile-head")[1]
+    assert "Dry run" not in live.split('<div class="tile-head">')[1]
 
 
 def test_tonight_sums_the_leagues_and_links_to_where_it_happened():

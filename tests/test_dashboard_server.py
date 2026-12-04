@@ -209,7 +209,11 @@ def test_a_broken_config_still_shows_the_page(live, db, home):
     plan(db)
     status, _, body = request(live)
     assert status == 200 and "Status could not be read" in body
-    assert "League 1" in body  # the defaults stand in
+    db.cache_answer("2001", date(2026, 12, 4), "settings:3", json.dumps({
+        "league_id": "2001", "team_id": "3", "name": "League 7", "account": "roto",
+        "scoring": "roto",
+    }))  # fmt: skip
+    assert "<strong>0 of 2</strong>" in request(live, path="/league/roto/2001")[2]  # defaults
 
 
 # -- verdicts ------------------------------------------------------------------------------

@@ -546,9 +546,10 @@ def test_a_nights_adds_are_its_cards_and_count_against_the_cap(store):
 def test_the_lineup_is_the_plans_from_today_on_and_the_rest_is_history(store):
     log(store, "plan_detail", detail([SIT], fdate="2026-12-05"))
     log(store, "plan_detail", detail([SIT, START]))
+    log(store, "plan_detail", detail([START], fdate="2026-12-04"))  # today
     log(store, "plan_detail", detail([SHIFT], fdate="2026-12-03"))  # past: history
     (v,) = build(store).leagues
-    assert [c.fdate.isoformat() for c in v.lineup] == ["2026-12-05", FD]
+    assert [c.fdate.isoformat() for c in v.lineup] == ["2026-12-04", "2026-12-05", FD]
     assert [c.fdate.isoformat() for c in v.history] == ["2026-12-03"]
 
 
@@ -562,6 +563,14 @@ def test_the_last_lineup_pass_names_its_problems_and_a_skipped_one_is_passed_ove
     assert v.last_pass.problems == tuple(problems) and v.last_pass.fdate == date(2026, 12, 6)
     settings(store, "1002", "League Q", account="h2h")
     assert build(store).league("h2h", "1002").last_pass is None
+
+
+def test_a_leagues_events_are_its_own_account_s_even_with_the_same_id(store):
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "problems": ["h2h one"]}, 0)
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "problems": ["roto one"]}, 5, "roto")
+    cp = build(store)
+    assert cp.league("h2h", "1001").last_pass.problems == ("h2h one",)
+    assert cp.league("roto", "1001").last_pass.problems == ("roto one",)
 
 
 def test_the_droppable_list_is_the_roto_leagues_own_or_none_when_unreadable(store):
