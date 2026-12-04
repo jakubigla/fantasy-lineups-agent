@@ -675,3 +675,15 @@ def test_a_roto_league_shows_the_sources_after_its_adds_even_before_any_read():
     fine = league(v, replace(cockpit([v]), sources=SOURCES[:1]))
     assert "failing" not in fine.split('id="sources"')[1].split("</h2>")[0]
     assert 'id="sources"' not in league(view(scoring="h2h"))
+
+
+def test_a_sources_name_and_an_earlier_failure_are_escaped():
+    """V1-4: an earlier line carries a server's error text; a later source names itself."""
+    v = model.SourceView(
+        model.SourceHealth("B<b>&M", "ok", 1),
+        NOW,
+        (model.SourceFailure("X: failed: <script>alert(1)</script> & co", 1, EARLY),),
+    )
+    part = page(replace(cockpit(), sources=(v,))).split('id="sources"')[1].split("</section>")[0]
+    assert "B&lt;b&gt;&amp;M" in part and "<b>" not in part
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; co" in part and "<script>" not in part
