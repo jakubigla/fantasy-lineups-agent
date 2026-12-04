@@ -181,12 +181,14 @@ class Handler(BaseHTTPRequestHandler):
     def _redirect(self, to: str, headers: dict[str, str] | None = None) -> None:
         self._send(HTTPStatus.SEE_OTHER, b"", headers={"Location": to, **(headers or {})})
 
-    def _guard(self) -> bool:
-        """Host and cookie checked: False when the request was refused."""
+    def _guard(self, active: bool = True) -> bool:
+        """Host and cookie checked: False when the request was refused. Only an ``active``
+        request (the owner's, not the page's own reload) keeps the server up."""
         if not (self._host_ok() and self._cookie_ok()):
             self._refuse()
             return False
-        self.server.last_request = time.monotonic()
+        if active:
+            self.server.last_request = time.monotonic()
         return True
 
     # -- routes ----------------------------------------------------------------------------
@@ -196,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/open":
             self._open(url.query)
             return
-        if not self._guard():
+        if not self._guard(active="auto" not in parse_qs(url.query)):
             return
         if url.path == "/ping":
             self._send(HTTPStatus.OK, PING, type_="text/plain")

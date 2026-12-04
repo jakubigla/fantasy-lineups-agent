@@ -261,6 +261,17 @@ def test_a_request_resets_the_idle_clock(live):
     assert live.last_request == seen
 
 
+def test_the_page_reloading_itself_does_not_keep_the_server_up(live):
+    seen = live.last_request
+    time.sleep(0.01)
+    assert request(live, path="/?auto=1")[0] == 200
+    assert live.last_request == seen
+
+
+def test_it_listens_on_loopback_only(live):
+    assert live.server_address[0] == "127.0.0.1"
+
+
 def test_main_records_its_state_file_and_removes_it_when_it_stops(home):
     done = threading.Thread(target=server.main, kwargs={"idle_s": 0.6})
     done.start()

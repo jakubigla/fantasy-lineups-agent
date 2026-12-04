@@ -490,7 +490,12 @@ JS = """
     return Array.prototype.some.call(document.querySelectorAll('input[name=note]'),
       function (i) { return i.value !== i.defaultValue; });
   }
-  setInterval(function () { if (!busy()) location.reload(); }, 60000);
+  setInterval(function () {
+    if (busy()) return;
+    var u = new URL(location.href);
+    u.searchParams.set('auto', '1');  // the server's idle clock ignores its own reloads
+    location.replace(u.toString());
+  }, 60000);
 })();
 """
 
@@ -574,7 +579,7 @@ main { padding-top: 28px; padding-bottom: 80px; }
 .rate { display: flex; align-items: center; gap: 20px; min-width: 0; }
 .big { margin: 0; font-size: 46px; line-height: 1; font-weight: 680; letter-spacing: -.03em; }
 .big small { font-size: 22px; font-weight: 600; color: var(--muted); margin-left: 2px; }
-.rate .big { color: var(--agree); min-width: 1.6em; }
+.rate .big { color: var(--agree); min-width: 1.6em; flex: none; white-space: nowrap; }
 .big .none { color: var(--muted); }
 .queue { text-align: right; }
 .queue .big { color: var(--accent); }
