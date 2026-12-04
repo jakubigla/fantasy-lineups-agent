@@ -53,7 +53,7 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
-from lineups_agent.models import AddAnswer, Event, SocialPost
+from lineups_agent.models import AddAnswer, Event, SocialPost, Source, WebRead
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.signals.nba_live import parse_boxscore
@@ -80,7 +80,10 @@ BLUESKY = (FIX / "bluesky" / "author_feed_bbmalerts.json").read_bytes()
 SHADOW = Config(
     adds=AddsConfig(mode="shadow", bluesky_accounts=["bbmalerts.bsky.social"], subreddits=[])
 )
-ANSWER = AddAnswer(LID, KUZMA, NESMITH, 7, "medium", "Turner is out; Kuzma starts")
+NEWS = "https://news.example.com/turner-out"
+# A page the call fetched, cited: what an add stands on.
+SOURCED = {"sources": (Source("web", NEWS, "Turner is out"),), "web": (WebRead("fetch", NEWS),)}
+ANSWER = AddAnswer(LID, KUZMA, NESMITH, 7, "medium", "Turner is out; Kuzma starts", **SOURCED)
 
 
 @pytest.fixture(autouse=True)
@@ -1552,7 +1555,9 @@ ROBINSON = "6047"
 BACKUPS_BOX = json.loads(
     json.dumps(BOX).replace("AJ Green", "Mitchell Robinson").replace("Caris LeVert", "Noah Clowney")
 )
-ADD_ROBINSON = AddAnswer(LID, ROBINSON, NESMITH, 5, "medium", "Turner is out; Robinson starts")
+ADD_ROBINSON = AddAnswer(
+    LID, ROBINSON, NESMITH, 5, "medium", "Turner is out; Robinson starts", **SOURCED
+)
 NOBODY = AddAnswer(LID, None, None, 1, "low", "one backup for Turner is enough")
 
 
@@ -1678,6 +1683,40 @@ def test_a_decision_claude_was_asked_for_logs_what_it_decided_on(home):
 
 def test_a_decision_claude_was_not_asked_for_logs_no_inputs(home):
     assert adds_runner._inputs(None) is None
+
+
+def test_a_decision_records_its_checked_sources_drop_reason_and_tool_log(home):
+    invented = Source("web", "https://news.example.com/never-read", "out a month")
+    said = replace(ANSWER, sources=(*ANSWER.sources, invented), drop_reason="weakest")
+    w = World(home, adviser=Adviser(said))
+    (d,) = w.run().decisions
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    (recorded,) = json.loads((folder / "result.json").read_text())["decisions"]
+    for p in (logged["payload"], recorded):
+        assert p["sources"] == [
+            {"kind": "web", "ref": NEWS, "says": "Turner is out", "verified": True},
+            {**vars(invented), "verified": False},
+        ]
+        assert p["drop_reason"] == "weakest"
+        assert p["web"] == [{"kind": "fetch", "url": NEWS, "title": ""}]
+    # The answer, sources and tool log included, replays to the same checked sources.
+    (_, (again,)) = replay(home / "nights", FDATE, ())[0]
+    assert again.decision.sources == d.decision.sources and again.decision.add is not None
+
+
+def test_a_decision_without_an_answer_records_no_sources(home):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s")))
+    w.run()
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    p = logged["payload"]
+    assert (p["sources"], p["drop_reason"], p["web"]) == ([], None, [])
+
+
+def test_an_answer_kept_before_sources_were_reads_back_with_none():
+    raw = {"add_id": KUZMA, "drop_id": NESMITH, "horizon_days": 7}
+    old = adds_runner._answer_from(LID, {**raw, "confidence": "medium", "reason": "r"})
+    assert (old.sources, old.web, old.drop_reason) == ((), (), None)
 
 
 def test_a_recording_or_a_decision_from_before_event_keys_still_reads(home):
@@ -2773,7 +2812,7 @@ class NightClaude:
         if league_id in ("2902", "51005") and event in {e["key"] for e in packet["events"]}:
             (c,) = [c for c in packet["candidates"] if event in c["events"]]
             drop = packet["droppable"][0]["id"]
-            return AddAnswer(league_id, c["id"], drop, 5, "medium", "he starts")
+            return AddAnswer(league_id, c["id"], drop, 5, "medium", "he starts", **SOURCED)
         return AddAnswer(league_id, None, None, 1, "low", "thin evidence")
 
 

@@ -96,8 +96,10 @@ from lineups_agent.models import (
     NbaGame,
     NbaPlayerLine,
     SocialPost,
+    Source,
     TeamPage,
     TrendPlayer,
+    WebRead,
 )
 from lineups_agent.names import normalize_name
 from lineups_agent.sanitize import sanitize
@@ -481,9 +483,17 @@ def _answer_json(answer: AddAnswer | NoAnswer) -> dict:
 
 
 def _answer_from(league_id: str, raw: dict) -> AddAnswer | NoAnswer:
+    """An answer as recorded or cached; one kept before sources were has none."""
     if "no_answer" in raw:
         return NoAnswer(raw["no_answer"], raw["detail"])
-    return AddAnswer(league_id=league_id, **raw)
+    return AddAnswer(
+        league_id=league_id,
+        **{
+            **raw,
+            "sources": tuple(Source(**s) for s in raw.get("sources", ())),
+            "web": tuple(WebRead(**w) for w in raw.get("web", ())),
+        },
+    )
 
 
 def _as_fixture(html: str) -> str:
@@ -567,6 +577,11 @@ def _decision_json(d: LeagueDecision) -> dict:
         "confidence": x.answer.confidence if x.answer else None,
         "horizon_days": x.answer.horizon_days if x.answer else None,
         "evidence": list(d.evidence),
+        # Claude's sources, each checked (``verified``), why the drop goes, and every URL
+        # the call's searches and fetches saw. Records before these have none of them.
+        "sources": [asdict(s) for s in x.sources],
+        "drop_reason": x.answer.drop_reason if x.answer else None,
+        "web": [asdict(w) for w in x.answer.web] if x.answer else [],
         "event_keys": list(x.events),
         "inputs": _inputs(x.packet),
         "outcome": d.outcome,

@@ -17,7 +17,7 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.adds import candidates, droppable_rows, has_open_spot
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.events import link_posts
-from lineups_agent.engine.validate import add_blocked, validate_add
+from lineups_agent.engine.validate import add_blocked, check_sources, validate_add
 from lineups_agent.models import (
     IL_SLOTS,
     AddAnswer,
@@ -27,6 +27,7 @@ from lineups_agent.models import (
     LinkedPost,
     NbaBoxScore,
     RosterRow,
+    Source,
     TeamPage,
 )
 from lineups_agent.signals.posts import PostSource, collect
@@ -45,6 +46,8 @@ class AddDecision:
     events: tuple[str, ...] = ()  # with ``add``: the keys of the events it acted on
     # The packet Claude was sent, once the call was made: what the owner judges it against.
     packet: Mapping | None = field(default=None, compare=False, repr=False)
+    # Claude's sources, each checked against the packet and the call's tool log.
+    sources: tuple[Source, ...] = ()
 
 
 def _posts(
@@ -93,7 +96,10 @@ def decide_add(
         problems: Sequence[str] = (),
         packet: Mapping | None = None,
     ) -> AddDecision:
-        return AddDecision(lid, None, None, answer, reason, tuple(problems), packet=packet)
+        cited = check_sources(answer.sources, packet, answer.web) if answer and packet else ()
+        return AddDecision(
+            lid, None, None, answer, reason, tuple(problems), packet=packet, sources=cited
+        )
 
     blocked = add_blocked(league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps)
     if blocked:
@@ -130,6 +136,7 @@ def decide_add(
         adds_today=adds_today,
         adds_tonight=adds_tonight,
         caps=caps,
+        packet=packet,
     )
     if problems:
         return none(
@@ -138,4 +145,13 @@ def decide_add(
     chosen = next(c for c in found if c.agent.yahoo_id == answer.add_id)  # validate_add: one
     drop = next((r for r in page.rows if r.yahoo_id == answer.drop_id), None)
     keys = tuple(e.key for e in chosen.events)
-    return AddDecision(lid, chosen.agent, drop, answer, answer.reason, events=keys, packet=packet)
+    return AddDecision(
+        lid,
+        chosen.agent,
+        drop,
+        answer,
+        answer.reason,
+        events=keys,
+        packet=packet,
+        sources=check_sources(answer.sources, packet, answer.web),
+    )

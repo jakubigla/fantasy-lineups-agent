@@ -38,12 +38,16 @@ __all__ = [
     "Plan",
     "RosterRow",
     "ScoringKind",
+    "Source",
+    "SourceKind",
     "SocialPost",
     "TeamPage",
     "TrendPlayer",
     "Verdict",
     "VerdictKind",
     "VerdictValue",
+    "WebRead",
+    "WebReadKind",
 ]
 
 ScoringKind = Literal["h2h", "roto"]
@@ -334,6 +338,32 @@ class AddForm:
 
 
 Confidence = Literal["low", "medium", "high"]
+# A post handed to Claude in the packet, a web page, or an outside party's projection.
+SourceKind = Literal["post", "web", "projection"]
+WebReadKind = Literal["search", "fetch"]
+
+
+@dataclass(frozen=True)
+class Source:
+    """One source Claude cites for an add decision."""
+
+    kind: SourceKind
+    # post: its URL as the packet gave it; web: the page's URL; projection: the packet's
+    # player id and scope for it.
+    ref: str
+    says: str  # one short line: what the source says
+    # Set by ``engine.validate.check_sources`` against the packet and the call's own tool
+    # log; never Claude's to set.
+    verified: bool = False
+
+
+@dataclass(frozen=True)
+class WebRead:
+    """One page the add call saw: a URL a search returned, or a page it fetched."""
+
+    kind: WebReadKind
+    url: str
+    title: str = ""  # a search result's title; empty for a fetch
 
 
 @dataclass(frozen=True)
@@ -346,6 +376,9 @@ class AddAnswer:
     horizon_days: int  # how long the value should last
     confidence: Confidence
     reason: str
+    sources: tuple[Source, ...] = ()  # as Claude cited them; none in answers kept before
+    drop_reason: str | None = None  # why that player goes; None with no drop
+    web: tuple[WebRead, ...] = ()  # the call's tool log: what its searches and fetches saw
 
 
 # "learned": from the games the out players missed (all of them together when several are

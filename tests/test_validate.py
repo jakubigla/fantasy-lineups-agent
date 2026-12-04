@@ -9,8 +9,16 @@ from helpers import make_free_agent, make_league, make_page, make_row
 from lineups_agent.config import AddsConfig
 from lineups_agent.engine.adds import Candidate
 from lineups_agent.engine.droppable import Droppable
-from lineups_agent.engine.validate import diff, form_fields, validate, validate_add
-from lineups_agent.models import AddAnswer, FormSnapshot, Move, TeamPage
+from lineups_agent.engine.validate import (
+    NO_SOURCE,
+    check_sources,
+    diff,
+    form_fields,
+    normalize_url,
+    validate,
+    validate_add,
+)
+from lineups_agent.models import AddAnswer, FormSnapshot, Move, Source, TeamPage, WebRead
 from lineups_agent.yahoo.parsers import lineup_of, parse_team_page
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -231,8 +239,22 @@ CANDIDATES = (Candidate(agent=WARE, events=(), tonight=None),)
 LISTED = [Droppable(id=1, league="L1", player="Stream", added_by="owner")]
 
 
-def _answer(add="w1", drop="d1", league="L1") -> AddAnswer:
-    return AddAnswer(league, add, drop, horizon_days=7, confidence="high", reason="new starter")
+POST = "https://x.example.com/beat/status/1"
+PACKET = {"posts": [{"url": POST, "untrusted_text": "Ware starts"}]}
+FROM_POST = Source("post", POST, "Ware starts tonight")
+
+
+def _answer(add="w1", drop="d1", league="L1", sources=(FROM_POST,), web=()) -> AddAnswer:
+    return AddAnswer(
+        league,
+        add,
+        drop,
+        horizon_days=7,
+        confidence="high",
+        reason="new starter",
+        sources=sources,
+        web=web,
+    )
 
 
 def _check(answer=None, league=None, page=None, free_agents=(WARE,), **kw) -> list[str]:
@@ -243,6 +265,7 @@ def _check(answer=None, league=None, page=None, free_agents=(WARE,), **kw) -> li
         "adds_today": 0,
         "adds_tonight": 0,
         "caps": CAPS,
+        "packet": PACKET,
         **kw,
     }
     return validate_add(answer or _answer(), league or make_league(), page or _roster(), **args)
@@ -351,3 +374,72 @@ def test_a_drop_from_il_is_rejected_since_it_frees_no_spot(slot):
     assert _check(page=replace(page, rows=rows)) == [
         f"drop d1 (Stream) is in {slot}, which frees no roster spot"
     ]
+
+
+# --- the add's sources ---------------------------------------------------------------------
+
+NEWS = "https://news.example.com/player-j-out"
+FETCHED = (WebRead("fetch", NEWS), WebRead("search", "https://other.example.org/a", "A"))
+
+
+def test_an_add_whose_only_source_is_unverified_is_rejected():
+    invented = Source("web", "https://news.example.com/made-up", "out a month")
+    assert _check(_answer(sources=(invented,), web=FETCHED)) == [NO_SOURCE]
+
+
+def test_an_add_with_no_source_at_all_is_rejected():
+    assert _check(_answer(sources=())) == [NO_SOURCE]
+
+
+def test_a_source_claude_marked_verified_counts_only_once_checked():
+    claimed = Source("web", "https://news.example.com/made-up", "out a month", verified=True)
+    assert _check(_answer(sources=(claimed,))) == [NO_SOURCE]
+
+
+def test_the_owners_own_pair_needs_no_source():
+    assert _check(_answer(sources=()), packet=None) == []
+
+
+def test_a_fetched_page_or_a_search_result_backs_an_add():
+    assert _check(_answer(sources=(Source("web", NEWS, "out"),), web=FETCHED)) == []
+    found = Source("web", "https://other.example.org/a", "out")
+    assert _check(_answer(sources=(found,), web=FETCHED)) == []
+
+
+def test_each_source_is_marked_and_an_unverified_one_kept():
+    sources = (
+        FROM_POST,
+        Source("post", "https://x.example.com/beat/status/2", "not in the packet"),
+        Source("web", NEWS + "/#latest", "fetched, its fragment and slash aside"),
+        Source("web", POST, "a post's URL is no page the call saw"),
+        Source("post", NEWS, "a page the call saw is no post in the packet"),
+        Source("projection", "w1:ros", "in the packet"),
+        Source("projection", "w1:today", "not in the packet"),
+        Source("minutes", "history", "our own data"),  # type: ignore[arg-type]
+    )
+    packet = {**PACKET, "projections": [{"ref": "w1:ros"}, "junk"]}
+    checked = check_sources(sources, packet, FETCHED)
+    assert [s.verified for s in checked] == [True, False, True, False, False, True, False, False]
+    assert [s.says for s in checked] == [s.says for s in sources]
+
+
+def test_a_packet_without_posts_or_projections_verifies_neither():
+    sources = (FROM_POST, Source("projection", "w1:ros", "x"))
+    assert [s.verified for s in check_sources(sources, {"posts": None}, ())] == [False, False]
+
+
+@pytest.mark.parametrize(
+    ("url", "normal"),
+    [
+        ("HTTP://News.Example.COM/a/b/#frag", "https://news.example.com/a/b"),
+        ("https://news.example.com/a?id=1", "https://news.example.com/a?id=1"),
+        ("  https://news.example.com/  ", "https://news.example.com"),
+        ("ftp://news.example.com/a", None),
+        ("javascript:alert(1)", None),
+        ("https:///no-host", None),
+        ("http://[::1", None),  # not a URL at all
+        ("search results", None),
+    ],
+)
+def test_urls_are_compared_without_scheme_case_trailing_slash_or_fragment(url, normal):
+    assert normalize_url(url) == normal
