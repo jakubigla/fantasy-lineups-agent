@@ -1,6 +1,7 @@
 """The cockpit server in-process on a free port, and the start-or-reuse launcher."""
 
 import http.client
+import json
 import os
 import runpy
 import socket
@@ -17,6 +18,7 @@ from lineups_agent.dashboard import launch, server
 from lineups_agent.dashboard.model import lineup_key
 from lineups_agent.dashboard.render import card_id
 from lineups_agent.dashboard.server import COOKIE, CockpitServer, ServerState
+from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.state import StateStore
 
 TOKEN = "test-token"
@@ -126,13 +128,16 @@ def test_the_token_url_from_a_foreign_host_is_refused(live):
 # -- pages ---------------------------------------------------------------------------------
 
 
-def test_the_home_page_renders_the_cards_with_names_escaped(live, db):
+LEAGUE = "/league/h2h/1001"
+
+
+def test_the_home_page_renders_each_league_as_a_tile_with_names_escaped(live, db):
     plan(db, name='<script>alert("x")</script> League 1')
     status, headers, body = request(live)
     assert status == 200 and headers["Content-Type"].startswith("text/html")
     assert "<script>alert" not in body
     assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; League 1" in body
-    assert "Player A" in body and "Would do" in body
+    assert f'href="{LEAGUE}"' in body and "2 changes for Sun 6 Dec" in body
     csp = headers["Content-Security-Policy"]
     nonce = csp.split("'nonce-")[1].split("'")[0]
     assert f'<style nonce="{nonce}">' in body and f'<script nonce="{nonce}">' in body
@@ -140,20 +145,52 @@ def test_the_home_page_renders_the_cards_with_names_escaped(live, db):
     assert headers["Cache-Control"] == "no-store"
 
 
-@pytest.mark.parametrize(
-    ("path", "text"),
-    [
-        ("/saved", "Nothing saved on Yahoo"),
-        ("/leagues", "League 1"),
-        ("/?show=bogus&date=not-a-date", "Player A"),
-        ("/?show=judged", "No judged decisions"),
-        (f"/?show=all&date={FD}", "Player A"),
-    ],
-)
-def test_each_view_renders(live, db, path, text):
+def test_a_league_page_shows_its_actions_and_the_droppable_list_of_its_league(live, db, home):
+    plan(db)
+    DroppableStore(paths.droppable_file()).add("2001", "Player M", date(2026, 12, 4))
+    db.cache_answer("2001", date(2026, 12, 4), "settings:3", json.dumps({
+        "league_id": "2001", "team_id": "3", "name": "League 7", "account": "roto",
+        "scoring": "roto", "num_teams": 12,
+    }))  # fmt: skip
+    status, _, body = request(live, path=LEAGUE)
+    assert status == 200 and "Benched Player A, started Player B" in body
+    assert 'name="back" value="/league/h2h/1001"' in body
+    status, _, body = request(live, path="/league/roto/2001")
+    assert status == 200 and "Player M" in body and "Adds &amp; drops" in body
+
+
+def test_an_unreadable_droppable_file_is_said_on_the_page(live, db, home):
+    db.cache_answer("2001", date(2026, 12, 4), "settings:3", json.dumps({
+        "league_id": "2001", "team_id": "3", "name": "League 7", "account": "roto",
+        "scoring": "roto",
+    }))  # fmt: skip
+    paths.droppable_file().parent.mkdir(parents=True, exist_ok=True)
+    paths.droppable_file().write_text("not json")
+    assert "could not be read" in request(live, path="/league/roto/2001")[2]
+
+
+@pytest.mark.parametrize("path", ["/league/h2h/9999", "/league/roto/1001", "/league/x/1001", "/league/h2h/abc", "/league/h2h/1001/x"])  # fmt: skip
+def test_an_unknown_league_is_not_found(live, db, path):
     plan(db)
     status, _, body = request(live, path=path)
-    assert status == 200 and text in body
+    assert status == 404 and "Not found" in body
+
+
+@pytest.mark.parametrize("path", ["/saved", "/leagues"])
+def test_the_old_pages_redirect_home(live, path):
+    status, headers, _ = request(live, path=path)
+    assert status == 303 and headers["Location"] == "/"
+
+
+def test_the_adds_cap_comes_from_the_config(live, db, home):
+    db.cache_answer("2001", date(2026, 12, 4), "settings:3", json.dumps({
+        "league_id": "2001", "team_id": "3", "name": "League 7", "account": "roto",
+        "scoring": "roto",
+    }))  # fmt: skip
+    cfg = paths.config_file()
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("[adds]\nadds_per_league_day = 1\n")
+    assert "<strong>0 of 1</strong>" in request(live, path="/league/roto/2001")[2]
 
 
 def test_ping_answers_and_an_unknown_path_is_not_found(live):
@@ -171,6 +208,7 @@ def test_a_broken_config_still_shows_the_page(live, db, home):
     plan(db)
     status, _, body = request(live)
     assert status == 200 and "Status could not be read" in body
+    assert "League 1" in body  # the defaults stand in
 
 
 # -- verdicts ------------------------------------------------------------------------------
@@ -182,10 +220,10 @@ def test_a_posted_verdict_lands_in_the_db_and_redirects_back_to_its_card(live, d
         "key": KEY,
         "verdict": "disagree",
         "note": "  I'd start Player C  ",
-        "back": "/?show=all",
+        "back": f"{LEAGUE}?auto=1",
     }
     status, headers, _ = verdict(live, form, headers={"Origin": f"http://127.0.0.1:{live.port}"})
-    assert status == 303 and headers["Location"] == f"/?show=all#{card_id(KEY)}"
+    assert status == 303 and headers["Location"] == f"{LEAGUE}#{card_id(KEY)}"
     (v,) = db.verdicts()
     assert (v.key, v.kind, v.account, v.league, v.fdate) == (
         KEY,
@@ -198,10 +236,20 @@ def test_a_posted_verdict_lands_in_the_db_and_redirects_back_to_its_card(live, d
     # changeable: a second verdict replaces the first, and the card shows it
     verdict(live, {"key": KEY, "verdict": "agree", "back": "/"})
     assert [v.verdict for v in db.verdicts()] == ["agree"]
-    assert "You agreed" in request(live, path="/?show=judged")[2]
+    assert "You agreed" in request(live, path=LEAGUE)[2]
 
 
-@pytest.mark.parametrize("back", ["//evil.example/", "https://evil.example/", "/elsewhere"])
+@pytest.mark.parametrize(
+    "back",
+    [
+        "//evil.example/",
+        "https://evil.example/",
+        "/elsewhere",
+        "/saved",
+        "/league/h2h/1001/../../x",
+        "https://evil.example/league/h2h/1001",
+    ],
+)
 def test_a_verdict_never_redirects_off_the_cockpit(live, db, back):
     plan(db)
     status, headers, _ = verdict(live, {"key": KEY, "verdict": "agree", "back": back})
@@ -265,6 +313,7 @@ def test_the_page_reloading_itself_does_not_keep_the_server_up(live):
     seen = live.last_request
     time.sleep(0.01)
     assert request(live, path="/?auto=1")[0] == 200
+    assert request(live, path="/league/h2h/1001?auto=1")[0] == 404  # no league: still quiet
     assert live.last_request == seen
 
 

@@ -75,9 +75,10 @@ so re-acquiring him never makes him droppable again: list him again if he should
   none runs, opens it in the user's browser and returns the URL. Give the URL in one line, e.g.
   "Opened the cockpit: <url>", so they can open it again; if `opened` is false, say the browser
   did not open and to use the link.
-- The cockpit shows each plan the agent would make (shadow) or made (live) with a reason per move
-  and the roster before and after, plus the roto adds, for the user to mark Agree or "I'd do it
-  differently". Their verdicts and agreement rate stay in the cockpit: they change nothing the
+- The cockpit shows every league as a tile, roto first, and a page per league: the roto adds and
+  drops with what Claude decided them on, the droppable list, the lineup changes with a reason per
+  move and the roster before and after, and the history. Each is the action the agent took,
+  tagged "Dry run" in shadow, for the user to mark Agree or "I'd do it differently". Their verdicts and agreement rate stay in the cockpit: they change nothing the
   agent does, and this chat does not read or set them.
 - If the result has `error`, say so plainly; `uv run lineups dashboard` in a terminal does the
   same and prints the URL.

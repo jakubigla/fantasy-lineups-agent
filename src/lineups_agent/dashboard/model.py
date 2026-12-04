@@ -1,23 +1,33 @@
-"""The cockpit's read model: events, verdicts and status in, view models out.
+"""The cockpit's read model: events, verdicts, league settings, the droppable list and status
+in, view models out, one per league.
 
 Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here.
 
+- The leagues are the cached league settings in the window (``settings:<team>`` answers), so a
+  quiet league still shows, plus any league an event names.
 - A lineup card is the latest plan per account, league and fantasy date (``plan_detail``,
   or an older ``shadow_moves`` with the moves only); older different plans for that key
   count as replaced.
-- An add card is an ``adds_decision`` that would add a player.
-- "Saved on Yahoo" lists the verified lineup writes and the add/drops that held.
+- An add card is an ``adds_decision`` that adds a player, with what Claude decided it on
+  (``inputs``) when logged. The night is the latest fantasy date the adds watch decided on;
+  its passes without an add are grouped by reason.
+- Every card is an action the agent took: a dry run when it was logged in shadow (or an add
+  never sent), else on Yahoo, or rejected by Yahoo. The owner's supervised add/drops
+  (``add_drop``) show beside them.
 """
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from lineups_agent.engine.droppable import Droppable
 from lineups_agent.models import BENCH, IL_SLOTS, Verdict
 from lineups_agent.notify import NOTIFY_KEYS
 from lineups_agent.state import StateStore
@@ -25,10 +35,13 @@ from lineups_agent.state import StateStore
 # ponytail: two weeks of events per page view; a date picker over older nights if wanted
 WINDOW = timedelta(days=14)
 FANTASY_TZ = ZoneInfo("America/Los_Angeles")  # Yahoo's fantasy day, as config's default
+ADDS_CAP = 2  # [adds] adds_per_league_day's default
 KINDS = (
     "plan_detail",
     "shadow_moves",
     "adds_decision",
+    "adds_pass",
+    "league_pass",
     "lineup_write",
     "lineup_write_confirmed",
     "add_drop",
@@ -37,8 +50,17 @@ ACCOUNTS = ("h2h", "roto")
 # Alerts shown in full: the ones the owner must act on (design.md, Quiet by default).
 MUST_ACT_PREFIXES = ("login:", "guard:")
 SLOT_ORDER = ("PG", "SG", "G", "SF", "PF", "F", "C", "Util", BENCH, "IL", "IL+")
-Show = Literal["todo", "judged", "all"]
+# A no-add reason in plain words, by a phrase of the watch's own text (adds_runner, validate).
+UNREAD = "could not read Yahoo"
+PLAIN_REASONS = (
+    ("could not read", UNREAD),
+    ("nobody on the droppable list", "no droppable player"),
+    ("no free agent stands to gain", "no free agent gained"),
+    ("adds in this league today, cap", "cap reached"),
+)
 Direction = Literal["sit", "start", "shift", "il"]
+# What became of an action: shadow only skipped the Yahoo step.
+Outcome = Literal["dry_run", "on_yahoo", "rejected", "not_sent"]
 
 
 def lineup_key(account: str, league: str, fdate: str, moves: Iterable[dict]) -> str:
@@ -50,6 +72,15 @@ def lineup_key(account: str, league: str, fdate: str, moves: Iterable[dict]) -> 
 def add_key(account: str, league: str, fdate: str, add: str, drop: str | None) -> str:
     """An add decision's identity: account, league, fantasy date, the add and the drop."""
     return f"add|{account}|{league}|{fdate}|{add}|{drop or ''}"
+
+
+def plain_reason(reason: str) -> str:
+    """A no-add reason in a few plain words, for a tile."""
+    low = reason.lower()
+    for phrase, words in PLAIN_REASONS:
+        if phrase in low:
+            return words
+    return reason.removeprefix("no add: ")
 
 
 @dataclass(frozen=True)
@@ -97,6 +128,7 @@ class LineupCard:
     at: datetime
     live: bool
     saved: bool  # live only: a verified save for this league and date followed the plan
+    rejected: bool  # live only: a save followed the plan and was not verified
     moves: tuple[MoveView, ...]
     rows: tuple[RowView, ...]
     detailed: bool  # False: recorded before reasons were logged (moves only)
@@ -109,11 +141,72 @@ class LineupCard:
     verdict: Judged | None
     kind: Literal["lineup"] = "lineup"
 
+    @property
+    def outcome(self) -> Outcome:
+        if not self.live:
+            return "dry_run"
+        if self.saved:
+            return "on_yahoo"
+        return "rejected" if self.rejected else "not_sent"
+
 
 @dataclass(frozen=True)
 class PlayerRef:
     id: str
     name: str
+
+
+@dataclass(frozen=True)
+class Side:
+    """One side of an add as Claude saw it: the free agent, or the player to drop."""
+
+    name: str
+    team: str | None
+    where: str | None  # the add's positions, the drop's slot
+    status: str | None
+    news: str | None
+    rostered: float | None  # % rostered across Yahoo (the add)
+    rostered_change: float | None
+    rank_season: int | None
+    rank_l14: int | None
+    opponent: str | None  # the drop's next game
+    tip: datetime | None
+    tonight: str | None  # the add's box line tonight
+
+
+@dataclass(frozen=True)
+class EventView:
+    kind: str
+    player: str
+    team: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class PostView:
+    source: str
+    author: str
+    at: datetime | None
+    text: str
+    url: str | None  # http or https only
+
+
+@dataclass(frozen=True)
+class AddInputs:
+    """What Claude decided an add on: the add and the drop, the events the add acted on and
+    the posts about them, the open spot and how many free agents it was offered."""
+
+    add: Side | None
+    drop: Side | None
+    events: tuple[EventView, ...]
+    posts: tuple[PostView, ...]
+    open_spot: bool
+    offered: int
+
+    @property
+    def trending(self) -> bool:
+        """Yahoo's Transaction Trends flagged the add."""
+        return any(e.kind == "trending" for e in self.events)
 
 
 @dataclass(frozen=True)
@@ -134,23 +227,30 @@ class AddCard:
     sent: bool
     saved: bool
     verdict: Judged | None
+    inputs: AddInputs | None = None  # None: logged before inputs were
     kind: Literal["add"] = "add"
+
+    @property
+    def outcome(self) -> Outcome:
+        """An add never sent is a dry run, shadow or not; a sent one held or was rejected."""
+        if not self.sent:
+            return "dry_run"
+        return "on_yahoo" if self.saved else "rejected"
 
 
 Card = LineupCard | AddCard
 
 
 @dataclass(frozen=True)
-class SavedView:
+class Supervised:
+    """An add/drop the owner made with ``lineups adds-once`` that Yahoo kept."""
+
     at: datetime
     account: str
     league: str
-    league_name: str
     fdate: date
-    moves: tuple[MoveView, ...]  # a lineup save
-    add: PlayerRef | None  # an add/drop
+    add: PlayerRef
     drop: PlayerRef | None
-    supervised: bool
 
 
 @dataclass(frozen=True)
@@ -165,6 +265,72 @@ class Rate:
     @property
     def pct(self) -> int | None:
         return round(100 * self.agreed / self.judged) if self.judged else None
+
+
+@dataclass(frozen=True)
+class ReasonGroup:
+    """The night's watch passes that added nobody in one league for one reason."""
+
+    reason: str  # the watch's full text
+    count: int
+    first: datetime
+    last: datetime
+
+    @property
+    def plain(self) -> str:
+        return plain_reason(self.reason)
+
+
+@dataclass(frozen=True)
+class LinePass:
+    """A league's latest lineup pass: the problems it raised (rank floor, games-played pace)."""
+
+    fdate: date
+    at: datetime
+    problems: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LeagueView:
+    account: str
+    league: str
+    name: str
+    scoring: str  # roto | h2h
+    teams: int | None
+    rate: Rate
+    adds: tuple[AddCard, ...]  # the night's would-adds, latest first
+    no_adds: tuple[ReasonGroup, ...]  # the night's passes without an add, latest reason first
+    decided: int  # the night's watch decisions in this league
+    adds_used: int  # the night's adds against the cap, counted as the watch counts them
+    lineup: tuple[LineupCard, ...]  # plans from today on, earliest date first
+    last_pass: LinePass | None
+    history: tuple[Card, ...]  # earlier nights' adds and past plans, newest date first
+    supervised: tuple[Supervised, ...]  # newest first
+    droppable: tuple[Droppable, ...] | None  # None: the droppable file could not be read
+
+    @property
+    def roto(self) -> bool:
+        return self.scoring == "roto"
+
+    @property
+    def unread(self) -> bool:
+        """The night's latest watch decision here could not read Yahoo, and none added."""
+        return not self.adds and bool(self.no_adds) and self.no_adds[0].plain == UNREAD
+
+    @property
+    def cards(self) -> tuple[Card, ...]:
+        return (*self.adds, *self.lineup, *self.history)
+
+
+@dataclass(frozen=True)
+class Night:
+    """The adds watch's latest night: the fantasy date it last decided on and its passes."""
+
+    fdate: date | None
+    passes: int
+    last_at: datetime | None
+    last_result: str | None
+    last_reason: str | None
 
 
 @dataclass(frozen=True)
@@ -205,15 +371,18 @@ class Header:
 class Cockpit:
     header: Header
     cards: tuple[Card, ...]  # newest fantasy date first
-    saved: tuple[SavedView, ...]  # newest first
     overall: Rate
-    leagues: tuple[Rate, ...]
-    fdates: tuple[date, ...]  # newest first
+    leagues: tuple[LeagueView, ...]  # roto first, then H2H, each by name
+    night: Night
+    adds_cap: int
     now: datetime  # local
     today: date  # the fantasy date now: older plans can no longer happen
 
     def card(self, key: str) -> Card | None:
         return next((c for c in self.cards if c.key == key), None)
+
+    def league(self, account: str, league: str) -> LeagueView | None:
+        return next((v for v in self.leagues if (v.account, v.league) == (account, league)), None)
 
     def to_judge(self) -> int:
         return sum(1 for c in self.cards if _open(c, self.today))
@@ -221,8 +390,9 @@ class Cockpit:
 
 @dataclass(frozen=True)
 class Snapshot:
-    """What one page view reads: the window's events, every verdict, ``status()`` and the
-    Yahoo pages of today per account."""
+    """What one page view reads: the window's events, every verdict, ``status()``, the Yahoo
+    pages of today per account, the leagues' cached settings (league id to ``LeagueInfo``
+    JSON), the droppable list (None: unreadable) and the adds cap per league and night."""
 
     events: Sequence[dict]
     verdicts: Sequence[Verdict]
@@ -231,6 +401,9 @@ class Snapshot:
     now: datetime
     tz: ZoneInfo
     fantasy_tz: ZoneInfo = FANTASY_TZ
+    settings: Mapping[str, str] | None = None
+    droppable: Sequence[Droppable] | None = ()
+    adds_cap: int = ADDS_CAP
 
 
 def snapshot(
@@ -239,6 +412,9 @@ def snapshot(
     now: datetime,
     tz: ZoneInfo,
     fantasy_tz: ZoneInfo = FANTASY_TZ,
+    *,
+    droppable: Sequence[Droppable] | None = (),
+    adds_cap: int = ADDS_CAP,
 ) -> Snapshot:
     """Read the cockpit's inputs from the state DB."""
     day = now.astimezone(tz).date()  # the page counters' day
@@ -250,64 +426,172 @@ def snapshot(
         now=now,
         tz=tz,
         fantasy_tz=fantasy_tz,
+        settings=store.latest_settings((now - WINDOW).date()),
+        droppable=droppable,
+        adds_cap=adds_cap,
     )
 
 
 def _open(card: Card, today: date) -> bool:
-    """Still to judge: no verdict, and its fantasy date has not passed. A past plan the
-    owner never judged stays under All."""
-    return card.verdict is None and card.fdate >= today
-
-
-def select(cards: Iterable[Card], show: Show, fdate: date | None, today: date) -> list[Card]:
-    """The cards a filter shows: to judge, judged or all, on one fantasy date or all."""
-    return [
-        c
-        for c in cards
-        if (fdate is None or c.fdate == fdate)
-        and (
-            show == "all"
-            or (show == "todo" and _open(c, today))
-            or (show == "judged" and c.verdict is not None)
-        )
-    ]
+    """Still to judge: no verdict, and its fantasy date has not passed. A night's adds stay
+    to judge through the next fantasy date: the owner judges them the morning after."""
+    since = today - timedelta(days=1) if card.kind == "add" else today
+    return card.verdict is None and card.fdate >= since
 
 
 def build(snap: Snapshot) -> Cockpit:
     tz = snap.tz
     events = [{**e, "at": e["at"].astimezone(tz)} for e in snap.events]
-    names = _league_names(events)
+    registry = _registry(snap.settings or {}, events)
+    names = {k: v[0] for k, v in registry.items()}
     players = _player_names(events)
     judged = {v.key: Judged(v.verdict, v.note, v.at.astimezone(tz)) for v in snap.verdicts}
     cards: list[Card] = [
         *_lineup_cards(events, names, judged, tz),
-        *_add_cards(events, names, judged),
+        *_add_cards(events, names, judged, tz),
     ]
     cards.sort(key=lambda c: (-c.fdate.toordinal(), c.account, c.league_name.lower(), c.kind))
     today = snap.now.astimezone(snap.fantasy_tz).date()
-    overall, leagues = _rates(snap.verdicts, cards, names, today)
+    supervised = _supervised(events, players)
+    overall, rates = _rates(snap.verdicts, cards, names, today)
+    night = _night(events)
+    leagues = tuple(
+        _league_view(
+            account, league, info, rates, cards, events, supervised, snap.droppable, night, today
+        )
+        for (account, league), info in registry.items()
+    )
     return Cockpit(
         header=_header(snap, tz),
         cards=tuple(cards),
-        saved=tuple(_saved(events, names, players)),
         overall=overall,
-        leagues=leagues,
-        fdates=tuple(sorted({c.fdate for c in cards}, reverse=True)),
+        leagues=tuple(sorted(leagues, key=lambda v: (not v.roto, v.name.lower(), v.league))),
+        night=night,
+        adds_cap=snap.adds_cap,
         now=snap.now.astimezone(tz),
         today=today,
     )
 
 
-# -- lineups -------------------------------------------------------------------------------
+# -- leagues -------------------------------------------------------------------------------
+
+Info = tuple[str, str, int | None]  # name, scoring, teams
 
 
-def _league_names(events: Iterable[dict]) -> dict[tuple[str, str], str]:
-    names: dict[tuple[str, str], str] = {}
+def _registry(settings: Mapping[str, str], events: Iterable[dict]) -> dict[tuple[str, str], Info]:
+    """Every league: the cached settings first, then any other league an event names, by
+    the name the events give it."""
+    found: dict[tuple[str, str], Info] = {}
     for e in events:
         p = e["payload"]
-        if p.get("league_name") and p.get("league"):
-            names[(p.get("account", ""), p["league"])] = p["league_name"]
-    return names
+        account, league = p.get("account"), p.get("league")
+        if account in ACCOUNTS and league:
+            old = found.get((account, league))
+            name = p.get("league_name") or (old[0] if old else f"League {league}")
+            found[(account, league)] = (name, account, None)
+    for raw in settings.values():
+        try:
+            info = json.loads(raw)
+            key = (info["account"], info["league_id"])
+            found[key] = (info["name"], info["scoring"], info.get("num_teams"))
+        except (ValueError, KeyError, TypeError):  # a settings row of another shape
+            continue
+    return found
+
+
+def _night(events: Sequence[dict]) -> Night:
+    fdates = [e["payload"].get("fdate") for e in events if e["kind"] == "adds_decision"]
+    fdate = max((f for f in fdates if f), default=None)
+    passes = [e for e in events if e["kind"] == "adds_pass" and e["payload"].get("fdate") == fdate]
+    last = passes[-1] if passes else None
+    return Night(
+        fdate=date.fromisoformat(fdate) if fdate else None,
+        passes=len(passes),
+        last_at=last["at"] if last else None,
+        last_result=last["payload"].get("result") if last else None,
+        last_reason=last["payload"].get("reason") if last else None,
+    )
+
+
+def _groups(decisions: Sequence[dict]) -> tuple[ReasonGroup, ...]:
+    by: dict[str, list[datetime]] = defaultdict(list)
+    for e in decisions:
+        by[e["payload"].get("reason") or "no reason given"].append(e["at"])
+    groups = [ReasonGroup(r, len(ats), min(ats), max(ats)) for r, ats in by.items()]
+    return tuple(sorted(groups, key=lambda g: g.last, reverse=True))
+
+
+def _used(decisions: Sequence[dict], supervised: Sequence[dict]) -> int:
+    """The night's adds as the watch counts them against the cap (``AddsWatcher._taken``):
+    each shadow "would add" and each add sent to Yahoo, plus the owner's supervised add/drops
+    that reached Yahoo."""
+    watch = sum(
+        1
+        for e in decisions
+        if e["payload"].get("add")
+        and (e["payload"].get("outcome", "shadow") == "shadow" or e["payload"].get("sent"))
+    )
+    return watch + sum(1 for e in supervised if e["payload"].get("posts"))
+
+
+def _league_view(
+    account: str,
+    league: str,
+    info: Info,
+    rates: Mapping[tuple[str, str], Rate],
+    cards: Sequence[Card],
+    events: Sequence[dict],
+    supervised: Sequence[Supervised],
+    droppable: Sequence[Droppable] | None,
+    night: Night,
+    today: date,
+) -> LeagueView:
+    name, scoring, teams = info
+    mine = [c for c in cards if (c.account, c.league) == (account, league)]
+    here = [
+        e
+        for e in events
+        if e["payload"].get("league") == league and e["payload"].get("account", account) == account
+    ]
+    tonight = night.fdate.isoformat() if night.fdate else None
+    decisions = [
+        e for e in here if e["kind"] == "adds_decision" and e["payload"].get("fdate") == tonight
+    ]
+    owner_adds = [
+        e for e in here if e["kind"] == "add_drop" and e["payload"].get("fdate") == tonight
+    ]
+    adds = [c for c in mine if isinstance(c, AddCard) and c.fdate == night.fdate]
+    lineup = [c for c in mine if isinstance(c, LineupCard) and c.fdate >= today]
+    passes = [e for e in here if e["kind"] == "league_pass" and "skipped" not in e["payload"]]
+    last = passes[-1] if passes else None
+    return LeagueView(
+        account=account,
+        league=league,
+        name=name,
+        scoring=scoring,
+        teams=teams,
+        rate=rates.get((account, league), Rate(account, league, name, 0, 0, 0)),
+        adds=tuple(sorted(adds, key=lambda c: c.at, reverse=True)),
+        no_adds=_groups([e for e in decisions if not e["payload"].get("add")]),
+        decided=len(decisions),
+        adds_used=_used(decisions, owner_adds),
+        lineup=tuple(sorted(lineup, key=lambda c: c.fdate)),
+        last_pass=LinePass(
+            date.fromisoformat(last["payload"]["fdate"]),
+            last["at"],
+            tuple(last["payload"].get("problems") or ()),
+        )
+        if last
+        else None,
+        history=tuple(c for c in mine if c not in adds and c not in lineup),
+        supervised=tuple(s for s in supervised if (s.account, s.league) == (account, league)),
+        droppable=None
+        if droppable is None
+        else tuple(d for d in droppable if d.league == league and account == "roto"),
+    )
+
+
+# -- lineups -------------------------------------------------------------------------------
 
 
 def _name(names: dict[tuple[str, str], str], account: str, league: str) -> str:
@@ -394,6 +678,7 @@ def _lineup_cards(
 ) -> list[LineupCard]:
     plans: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     writes: dict[tuple[str, str, str], list[datetime]] = defaultdict(list)
+    tried: dict[tuple[str, str, str], list[datetime]] = defaultdict(list)  # any save sent
     for e in events:
         p = e["payload"]
         where = (p.get("account", ""), p.get("league", ""), p.get("fdate", ""))
@@ -403,6 +688,8 @@ def _lineup_cards(
             e["kind"] == "lineup_write_confirmed"
         ):
             writes[where].append(e["at"])
+        if e["kind"] == "lineup_write":
+            tried[where].append(e["at"])
     cards = []
     for (account, league, fdate), group in plans.items():
         keys = [lineup_key(account, league, fdate, e["payload"]["moves"]) for e in group]
@@ -415,6 +702,8 @@ def _lineup_cards(
         older_judged = [judged[k] for k in older if k in judged]
         live = detail is not None and p.get("shadow") is False
         rows = _rows(p.get("rows") or (), tz) if detail else ()
+        saved = live and any(at >= chosen["at"] for at in writes[(account, league, fdate)])
+        sent = live and any(at >= chosen["at"] for at in tried[(account, league, fdate)])
         by_id = {r.id: r.name for r in rows}
         kept = p.get("kept") or {}
         cards.append(
@@ -426,7 +715,8 @@ def _lineup_cards(
                 fdate=date.fromisoformat(fdate),
                 at=latest["at"],
                 live=live,
-                saved=live and any(at >= chosen["at"] for at in writes[(account, league, fdate)]),
+                saved=saved,
+                rejected=sent and not saved,
                 moves=_moves(p["moves"], p.get("reasons") or {}),
                 rows=rows,
                 detailed=detail is not None,
@@ -449,8 +739,89 @@ def _ref(raw: Any) -> PlayerRef | None:
     return PlayerRef(raw["id"], raw["name"]) if isinstance(raw, dict) else None
 
 
+def _safe_url(raw: Any) -> str | None:
+    """A post's link, only when it is an http or https URL with a host."""
+    if not isinstance(raw, str):
+        return None
+    url = urlsplit(raw)
+    return raw if url.scheme in ("http", "https") and url.netloc else None
+
+
+def _posted(raw: Any, tz: ZoneInfo) -> datetime | None:
+    try:
+        return datetime.fromisoformat(raw).astimezone(tz)
+    except (TypeError, ValueError):
+        return None
+
+
+def _side(raw: dict, where: str | None, tz: ZoneInfo) -> Side:
+    game = raw.get("game") if isinstance(raw.get("game"), dict) else {}
+    return Side(
+        name=str(raw.get("name") or ""),
+        team=raw.get("team"),
+        where=where,
+        status=raw.get("status"),
+        news=raw.get("news"),
+        rostered=raw.get("percent_rostered"),
+        rostered_change=raw.get("percent_rostered_change"),
+        rank_season=raw.get("rank_season", raw.get("rank_current")),
+        rank_l14=raw.get("rank_last14"),
+        opponent=game.get("opponent"),
+        tip=_posted(game.get("tip"), tz),
+        tonight=raw.get("tonight"),
+    )
+
+
+def _inputs(raw: Any, add: str, drop: str | None, tz: ZoneInfo) -> AddInputs | None:
+    """The add's ``inputs``, read leniently: a field the event lacks is left out."""
+    if not isinstance(raw, dict):
+        return None
+    offered = [c for c in raw.get("candidates") or () if isinstance(c, dict)]
+    chosen = next((c for c in offered if c.get("id") == add), None)
+    gone = next(
+        (d for d in raw.get("droppable") or () if isinstance(d, dict) and d.get("id") == drop),
+        None,
+    )
+    keys = set(chosen.get("events") or ()) if chosen else set()
+    acted = [e for e in raw.get("events") or () if isinstance(e, dict) and e.get("key") in keys]
+    names = {e.get("player") for e in acted} | ({chosen.get("name")} if chosen else set())
+    posts = [
+        p
+        for p in raw.get("posts") or ()
+        if isinstance(p, dict) and names & set(p.get("players") or ())
+    ]
+    return AddInputs(
+        add=_side(chosen, ", ".join(chosen.get("positions") or ()) or None, tz) if chosen else None,
+        drop=_side(gone, gone.get("slot"), tz) if gone else None,
+        events=tuple(
+            EventView(
+                str(e.get("kind") or ""),
+                str(e.get("player") or ""),
+                str(e.get("team") or ""),
+                str(e.get("reason") or ""),
+            )
+            for e in acted
+        ),
+        posts=tuple(
+            PostView(
+                str(p.get("source") or ""),
+                str(p.get("author") or ""),
+                _posted(p.get("posted_at"), tz),
+                str(p.get("untrusted_text") or ""),
+                _safe_url(p.get("url")),
+            )
+            for p in posts
+        ),
+        open_spot=bool(raw.get("open_spot")),
+        offered=len(offered),
+    )
+
+
 def _add_cards(
-    events: Sequence[dict], names: dict[tuple[str, str], str], judged: dict[str, Judged]
+    events: Sequence[dict],
+    names: dict[tuple[str, str], str],
+    judged: dict[str, Judged],
+    tz: ZoneInfo,
 ) -> list[AddCard]:
     latest: dict[str, dict] = {}
     for e in events:
@@ -482,53 +853,36 @@ def _add_cards(
                 sent=bool(p.get("sent")),
                 saved=bool(p.get("saved")),
                 verdict=judged.get(key),
+                inputs=_inputs(
+                    p.get("inputs"),
+                    p["add"]["id"],
+                    p["drop"]["id"] if isinstance(p.get("drop"), dict) else None,
+                    tz,
+                ),
             )
         )
     return cards
 
 
-# -- saved on Yahoo ------------------------------------------------------------------------
+# -- the owner's add/drops --------------------------------------------------------------------
 
 
-def _saved(
-    events: Sequence[dict], names: dict[tuple[str, str], str], players: dict[str, str]
-) -> list[SavedView]:
-    out: list[SavedView] = []
-    sent: dict[tuple, dict] = {}  # the last write per league, date and attempt
+def _supervised(events: Sequence[dict], players: dict[str, str]) -> list[Supervised]:
+    """The owner's ``lineups adds-once`` add/drops that Yahoo kept, newest first."""
+    out = []
     for e in events:
-        p, kind = e["payload"], e["kind"]
-        account, league = p.get("account", ""), p.get("league", "")
-        where = (account, league, p.get("fdate"), p.get("attempt"))
-        moves: list[dict] | None = None
-        add = drop = None
-        supervised = False
-        if kind == "lineup_write":
-            sent[where] = p
-            moves = p.get("moves") if p.get("verified") else None
-        elif kind == "lineup_write_confirmed" and where in sent:
-            moves = sent[where].get("moves")
-        elif kind == "adds_decision" and p.get("saved"):
-            add, drop = _ref(p.get("add")), _ref(p.get("drop"))
-        elif kind == "add_drop" and p.get("saved"):
-            add = PlayerRef(p["add"], players.get(p["add"], f"player {p['add']}"))
-            drop_id = p.get("drop")
-            drop = (
-                PlayerRef(drop_id, players.get(drop_id, f"player {drop_id}")) if drop_id else None
-            )
-            supervised = bool(p.get("supervised"))
-        if moves is None and add is None:
+        p = e["payload"]
+        if e["kind"] != "add_drop" or not p.get("saved"):
             continue
+        drop = p.get("drop")
         out.append(
-            SavedView(
+            Supervised(
                 at=e["at"],
-                account=account,
-                league=league,
-                league_name=_name(names, account, league),
+                account=p.get("account", "roto"),
+                league=p.get("league", ""),
                 fdate=date.fromisoformat(p["fdate"]),
-                moves=_moves(moves or (), {}),
-                add=add,
-                drop=drop,
-                supervised=supervised,
+                add=PlayerRef(p["add"], players.get(p["add"], f"player {p['add']}")),
+                drop=PlayerRef(drop, players.get(drop, f"player {drop}")) if drop else None,
             )
         )
     return sorted(out, key=lambda s: s.at, reverse=True)
@@ -542,7 +896,7 @@ def _rates(
     cards: Sequence[Card],
     names: dict[tuple[str, str], str],
     today: date,
-) -> tuple[Rate, tuple[Rate, ...]]:
+) -> tuple[Rate, dict[tuple[str, str], Rate]]:
     judged: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0])
     for v in verdicts:
         tally = judged[(v.account, v.league)]
@@ -551,19 +905,14 @@ def _rates(
     for c in cards:
         if _open(c, today):
             judged[(c.account, c.league)][2] += 1
-    leagues = tuple(
-        sorted(
-            (Rate(a, lg, _name(names, a, lg), *t) for (a, lg), t in judged.items()),
-            key=lambda r: (r.account, r.league_name.lower()),
-        )
-    )
+    leagues = {(a, lg): Rate(a, lg, _name(names, a, lg), *t) for (a, lg), t in judged.items()}
     overall = Rate(
         "",
         "",
         "All leagues",
-        sum(r.judged for r in leagues),
-        sum(r.agreed for r in leagues),
-        sum(r.to_judge for r in leagues),
+        sum(r.judged for r in leagues.values()),
+        sum(r.agreed for r in leagues.values()),
+        sum(r.to_judge for r in leagues.values()),
     )
     return overall, leagues
 

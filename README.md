@@ -106,19 +106,26 @@ day's Yahoo pages could take (`[limits]`, at least two hours), which a restart c
 
 ## Judge it in the cockpit
 
-The cockpit is a local page where you go through what the agent would do (shadow) or did (live)
-and say whether you'd have done it. Ask Claude to *"open the dashboard"*, or run:
+The cockpit is a local page where you judge the agent league by league: every add, drop and
+lineup change it made, and whether you'd have done it. In shadow mode it does everything but the
+Yahoo step, so each action shows the same way, tagged **Dry run**; in live mode it reads **On
+Yahoo** or **Yahoo rejected**. Ask Claude to *"open the dashboard"*, or run:
 
 ```sh
 uv run lineups dashboard             # opens your browser; --no-open prints the URL
 ```
 
-- **Would do:** one card per league and fantasy date, newest first, and one per roto add. Each
-  move has its reason (no game, out, rank, your note, Claude's pick) and the roster before and
-  after, with each player's game, status and rank. Press **Agree** or **I'd do it differently**,
-  with an optional note. A plan the agent changes after you judged it comes back as a new card.
-- **Saved on Yahoo:** the lineups and adds it actually saved.
-- **By league:** your agreement rate per league and overall: your evidence for going live.
+- **Home:** the night in a few figures (watch passes, adds, lineup changes, actions not judged
+  yet, leagues it could not read), then every league as a tile, roto first: the night's add
+  ("Added X, dropped Y") or why there was none, the next lineup change, and your agreement rate.
+- **A league's page:** for roto, the night's adds first, each with Claude's reason and what it
+  decided on (the add and the drop side by side with their ranks, % rostered, status and news,
+  the events, the posts it read), or the night's passes grouped by why they added nobody, and
+  the adds used against the cap; then the league's droppable list. For both kinds: the lineup
+  changes with a reason per move, the roster before and after and the problems the last pass
+  raised (rank floor, games-played pace), then the history of earlier actions. Press **Agree**
+  or **I'd do it differently**, with an optional note, on any action. A lineup the agent changes
+  after you judged it comes back as a new card.
 
 At the top: the mode, the daemon, both logins, Claude calls and Yahoo pages used today, and only
 the alerts you must act on. The page is served from your Mac only (127.0.0.1, opened by a private

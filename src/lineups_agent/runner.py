@@ -63,7 +63,7 @@ from lineups_agent.models import (
     Plan,
     TeamPage,
 )
-from lineups_agent.state import StateStore
+from lineups_agent.state import SETTINGS_KEY, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
@@ -78,7 +78,6 @@ __all__ = ["LeagueOutcome", "load_leagues", "run_pass"]
 
 # Settings are cached in StateStore's answer cache under this input key (plus
 # the team id): one row per league and local day, no extra table.
-SETTINGS_KEY = "settings"
 CLAUDE_FAILS = 3  # fallbacks in a row before the "claude" alert
 CLAUDE_FAILING = "Claude keeps failing; using rules-only lineups"
 _EVENT_WINDOW = timedelta(days=7)
