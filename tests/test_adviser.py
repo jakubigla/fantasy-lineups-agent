@@ -22,6 +22,7 @@ from lineups_agent.adviser.claude import (
     ANSWER_SCHEMA,
     DISALLOWED_TOOLS,
     INSTRUCTIONS,
+    MAX_REF_CHARS,
     MAX_SAYS_CHARS,
     MAX_SOURCES,
     MAX_TITLE_CHARS,
@@ -1032,6 +1033,17 @@ def test_the_tool_log_keeps_each_url_once_fetched_first_capped_and_titles_cut():
     assert len(web) == MAX_WEB_READS and web[0] == WebRead("fetch", many[3])
     assert [w.url for w in web[1:4]] == many[:3] and len({w.url for w in web}) == len(web)
     assert all(len(w.title) == MAX_TITLE_CHARS for w in web[1:])
+
+
+def test_a_url_too_long_to_cite_stays_out_of_the_tool_log():
+    long = "https://a.example.com/" + "x" * MAX_REF_CHARS
+    text = _lines(
+        _use("s1", "WebSearch", query="q"),
+        _seen("s1", _found(long, "https://a.example.com/short")),
+        END,
+    )
+    _, web = parse_stream(text)
+    assert [w.url for w in web] == ["https://a.example.com/short"]
 
 
 def test_an_answer_keeps_its_first_sources_each_line_cut(fake_claude, store, tmp_path):
