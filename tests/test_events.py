@@ -485,6 +485,7 @@ WILLIAMSES = {"Jalen Williams": "OKC", "Mark Williams": "PHX", "Brice Sensabaugh
         ("Williams (ankle) is questionable. More from Phoenix later", ("Mark",)),
         ("Williams starts tonight", ()),
         ("Thunder at Suns: Williams is out", ()),
+        ("J. Williams (wrist) is questionable", ()),  # his initial, but the surname is shared
         ("Jazz: Williams and Sensabaugh both start", ("Brice Sensabaugh",)),
     ],
 )
@@ -605,6 +606,7 @@ def test_a_surname_is_capitalised_where_his_own_name_is(text, linked):
         ("J. Williams (wrist) is questionable", True),
         ("Williams ruled out per Daigneault", True),
         ("after 2 Williams threes the Thunder lead", True),
+        ("Thunder say 'Williams' will play", True),
         ("Starting Williams tonight", False),
     ],
 )
