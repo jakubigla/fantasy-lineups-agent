@@ -125,6 +125,12 @@ class AddsConfig:
     # A league's free-agent list is read again only after a new or changed event, a new
     # trending player, or once this old; its team page at twice this age. 0: every pass.
     reread_minutes: int = 90
+    # Basketball Monster's projections (#75), read on the bbm profile (`lineups login bbm`):
+    # the BBM league whose view (values, ranks) the add decision sees, as BBM's league switch
+    # numbers it (h2h-advisor's name). Unset: Basketball Monster is not read.
+    bbm_league_id: str | None = None
+    # Basketball Monster pages a day, the bbm profile's own cap (Yahoo's is [limits]).
+    bbm_daily_pages: int = 40
 
 
 @dataclass(frozen=True)
@@ -172,6 +178,7 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
         "page_reserve": adds.page_reserve,
         "page_reserve_margin": adds.page_reserve_margin,
         "reread_minutes": adds.reread_minutes,
+        "bbm_daily_pages": adds.bbm_daily_pages,
     }
     if adds.adds_per_night is not None:
         caps["adds_per_night"] = adds.adds_per_night
@@ -194,6 +201,13 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
     if key_file is not None and not (isinstance(key_file, str) and key_file.strip()):
         raise ValueError(
             f"[adds] scrapecreators_key_file must be a path or left out, got {key_file!r}"
+        )
+    league = adds.bbm_league_id
+    if league is not None and not (
+        isinstance(league, str) and league.isascii() and league.isdigit()
+    ):
+        raise ValueError(
+            f"[adds] bbm_league_id must be BBM's league number as a string, got {league!r}"
         )
     if not isinstance(adds.x_bearer_token_file, str):
         raise ValueError(

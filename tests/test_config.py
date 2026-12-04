@@ -118,6 +118,7 @@ def test_adds_section_defaults_to_off(tmp_path):
     assert (a.subreddits, a.scrapecreators_key_file) == (["fantasybball"], None)
     assert (a.social_daily_calls, a.claude_daily_cap, a.page_reserve) == (50, 10, 120)
     assert (a.page_reserve_margin, a.reread_minutes) == (40, 90)
+    assert (a.bbm_league_id, a.bbm_daily_pages) == (None, 40)  # BBM not read unless set
     p = tmp_path / "c.toml"
     p.write_text('mode = "live"\n')
     assert load_config(p).adds.mode == "off"  # the lineup mode does not carry over
@@ -179,6 +180,12 @@ def test_adds_section_rejects_bad_modes(tmp_path, bad):
         ("x_accounts = [1, 2]", "x_accounts must be a list of strings"),
         ('subreddits = "fantasybball"', "subreddits must be a list of strings"),
         ('subreddits = ["ok", 3]', "subreddits must be a list of strings"),
+        ("bbm_daily_pages = -1", "bbm_daily_pages must be a whole number"),
+        ('bbm_daily_pages = "40"', "bbm_daily_pages must be a whole number"),
+        ("bbm_league_id = 703", "bbm_league_id must be BBM's league number"),
+        ('bbm_league_id = ""', "bbm_league_id must be BBM's league number"),
+        ('bbm_league_id = "70a"', "bbm_league_id must be BBM's league number"),
+        ('bbm_league_id = "\u0667\u0660\u0663"', "bbm_league_id must be BBM's league number"),
     ],
 )
 def test_adds_section_refuses_bad_caps_and_lists(tmp_path, line, message):
@@ -186,6 +193,13 @@ def test_adds_section_refuses_bad_caps_and_lists(tmp_path, line, message):
     p.write_text(f"[adds]\n{line}\n")
     with pytest.raises(ValueError, match=rf"\[adds\] {message}"):
         load_config(p)
+
+
+def test_the_bbm_league_and_page_cap_are_the_owners_to_set(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[adds]\nbbm_league_id = "703"\nbbm_daily_pages = 12\n')
+    a = load_config(p).adds
+    assert (a.bbm_league_id, a.bbm_daily_pages) == ("703", 12)
 
 
 def test_adds_caps_may_be_zero(tmp_path):
