@@ -215,6 +215,12 @@ def test_an_empty_row_is_skipped():
     assert len(parsers.parse_page(html, "ros").rows) == 1
 
 
+def test_a_header_row_in_the_body_is_skipped_even_with_a_data_cell():
+    # A repeated header (any th) is never a player row, whatever td it carries beside.
+    html = _page().replace("<tbody>", "<tbody><tr><th>Value</th><td></td></tr>")
+    assert len(parsers.parse_page(html, "ros").rows) == 1
+
+
 def test_a_name_link_without_an_id_reads_an_empty_id():
     html = _page().replace("playerinfo.aspx?i=1", "playerinfo.aspx")
     assert parsers.parse_page(html, "ros").rows[0].bbm_id == ""

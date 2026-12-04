@@ -88,6 +88,12 @@ def test_two_spelled_out_names_on_one_team_match_neither():
     assert match("J. Smith", "BOS", rows) is None
 
 
+def test_two_spelled_out_names_on_his_team_are_no_match_even_with_his_name_elsewhere():
+    rows = [row("John Smith", "BOS"), row("Jake Smith", "BOS"), row("J. Smith", "LAL")]
+    assert match("J. Smith", "BOS", rows) is None  # ambiguous at home: no guess elsewhere
+    assert match("J. Smith", "MIA", rows) is rows[2]  # no row on his team: traded since
+
+
 def test_a_first_name_that_is_no_prefix_does_not_match():
     assert match("Nick Claxton", "CHI", [row("Nicolas Claxton", "CHI")]) is None
 

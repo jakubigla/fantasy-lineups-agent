@@ -106,18 +106,18 @@ def _near(key: str, rows: Sequence[BbmRow], taken: set[int]) -> int | None:
     canonical, _, code = key.rpartition("|")
     tokens = canonical.split()
     free = [i for i in range(len(rows)) if i not in taken]
-    if len(tokens) > 1:
-        near = [
-            i
-            for i in free
-            if team_code(rows[i].nba_team) == code
-            and len(other := normalize_name(rows[i].name).split()) > 1
-            and other[1:] == tokens[1:]
-            and _first_names_align(tokens[0], other[0])
-        ]
-        if len(near) == 1:
-            return near[0]
-        if near:
-            return None
+    # A one-token name has no near match: no row of two tokens or more has its rest, [].
+    near = [
+        i
+        for i in free
+        if team_code(rows[i].nba_team) == code
+        and len(other := normalize_name(rows[i].name).split()) > 1
+        and other[1:] == tokens[1:]
+        and _first_names_align(tokens[0], other[0])
+    ]
+    if len(near) == 1:
+        return near[0]
+    if near:
+        return None
     same_name = [i for i in free if normalize_name(rows[i].name) == canonical]
     return same_name[0] if len(same_name) == 1 else None
