@@ -395,7 +395,7 @@ class _Pass:
         self.outcomes: list[LeagueOutcome] = []
         self.failed: set[str] = set()  # leagues skipped for the rest of the pass
         self.gp: dict[str, GamesPlayed] = {}
-        self.read: dict[tuple[str, date], TeamPage] = {}  # first page read per league, date
+        self.read: dict[str, dict[date, TeamPage]] = {}  # league -> date -> first page read
         self.held: list[tuple[LeagueOutcome, TeamPage, tuple[ILSwap, ...]]] = []
 
     # -- driver ----------------------------------------------------------------
@@ -527,7 +527,7 @@ class _Pass:
                 self.gp[lid] = {}
         t = _Target(league, fdate, url, self.gp.get(lid, {}), pregame)
         page = self._parse(t, html)
-        self.read[(lid, fdate)] = page
+        self.read.setdefault(lid, {})[fdate] = page
         if self.on_roster is not None:
             try:
                 self.on_roster(league, page)
@@ -820,6 +820,7 @@ class _Pass:
     def _finish(self, work: _Work) -> None:
         t, plan, page = work.target, work.plan, work.page
         lid, fdate = t.league.league_id, t.fdate
+        problems = validate(page, plan.lineup)
         moves, wrote = diff(page, plan.lineup), False
         held = held_swaps(page)
         # Nothing saves on an illegal page without the swaps that fix it: they
@@ -827,7 +828,6 @@ class _Pass:
         alone = page.roster_illegal and _held_alone(held, moves)
         if page.roster_illegal and not alone:
             held = ()
-        problems = [] if alone else validate(page, plan.lineup)
         if alone:
             moves = []  # nothing to save
         elif problems:
@@ -879,11 +879,12 @@ class _Pass:
         pass found for the same date."""
         for outcome, page, swaps in self.held:
             lid, fdate = outcome.league_id, outcome.fdate
-            later = sorted(d for league, d in self.read if league == lid and d > fdate)
+            read = self.read[lid]
+            later = sorted(d for d in read if d > fdate)
             names = {r.yahoo_id: r.name for r in page.rows}
             for s in swaps:
                 key = f"{IL_HELD}:{s.il_id}"
-                found = next((d for d in later if _plays(self.read[(lid, d)], s.il_id)), None)
+                found = next((d for d in later if _plays(read[d], s.il_id)), None)
                 if found is not None:
                     self.store.cache_answer(lid, fdate, key, found.isoformat())
                     until: str | None = found.isoformat()
