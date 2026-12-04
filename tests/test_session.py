@@ -1696,8 +1696,13 @@ def test_a_session_runs_no_field_trial_of_a_seed_stored_in_its_profile(
             time.sleep(0.1)
     finally:
         login_chrome.terminate()
-        login_chrome.wait(timeout=30)
-    assert (profile / "VariationsSeedV2").exists()  # stored by Chrome itself
+        try:
+            login_chrome.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            login_chrome.kill()
+            login_chrome.wait()
+    # Stored by Chrome itself, where it keeps a seed (``VARIATIONS_SEED_FILES``).
+    assert (profile / "VariationsSeedV2").exists(), "the login Chrome stored no seed in 15 s"
     if not forgotten:
         monkeypatch.setattr(session_mod, "forget_variations_seed", lambda profile_dir: None)
     netlog = home / "netlog.json"
