@@ -100,12 +100,12 @@ def view(**over) -> model.LeagueView:
         rate=model.Rate("roto", "2001", "League 7", 0, 0, 0),
         adds=(),
         no_adds=(),
-        decided=0,
         adds_used=0,
         lineup=(),
         last_pass=None,
         history=(),
         supervised=(),
+        saves=(),
         droppable=(),
     )
     return replace(v, **over)
@@ -119,7 +119,6 @@ def cockpit(leagues=(), cards=(), header=HEADER, night=NIGHT, today=None) -> mod
     return model.Cockpit(
         header=header,
         cards=tuple(every),
-        overall=model.Rate("", "", "All leagues", 0, 0, 0),
         leagues=tuple(leagues),
         night=night,
         adds_cap=2,
@@ -341,11 +340,20 @@ def test_an_add_into_an_open_spot_says_so():
 
 
 @pytest.mark.parametrize(
-    ("over", "tag"),
-    [({"sent": True, "saved": True}, "On Yahoo"), ({"sent": True}, "Yahoo rejected")],
-)
-def test_an_add_card_says_what_yahoo_did_with_it(over, tag):
-    assert f">{tag}</span>" in league(view(adds=(add(**over),)))
+    ("over", "tag", "why"),
+    [
+        ({"sent": True, "saved": True, "result": "saved"}, "On Yahoo", None),
+        ({"sent": True, "result": "not saved: Yahoo said <no>"}, "Yahoo rejected", "Yahoo said &lt;no&gt;"),
+        ({"sent": True, "result": "unconfirmed: no read-back; Yahoo may have kept it"}, "Unconfirmed", "may have kept it"),
+        ({"result": "not sent: yielded to a lineup check"}, "Not sent", "yielded to a lineup check"),
+        ({"result": "shadow"}, "Dry run", None),
+    ],
+)  # fmt: skip
+def test_an_add_card_says_what_yahoo_did_with_it_and_why(over, tag, why):
+    body = league(view(adds=(add(live=over["result"] != "shadow", **over),)))
+    assert f">{tag}</span>" in body
+    assert (why is not None) == ('<p class="flag">Yahoo: ' in body)
+    assert why is None or why in body
 
 
 def side(**over) -> model.Side:
@@ -441,7 +449,7 @@ def test_no_add_tonight_groups_the_passes_by_reason_with_their_times():
         model.ReasonGroup("no add: nobody <droppable>", 3, NOW, NOW.replace(hour=15)),
         model.ReasonGroup("no add: no free agent stands to gain", 1, NOW, NOW),
     )
-    body = league(view(no_adds=groups, decided=4, adds_used=2))
+    body = league(view(no_adds=groups, adds_used=2))
     assert "No add tonight" in body and "4 watch passes looked at this league" in body
     assert "no add: nobody &lt;droppable&gt;" in body and "no free agent gained" in body
     assert "13:00 to 15:00" in body and ">3<" in body
@@ -492,6 +500,14 @@ def test_the_last_lineup_pass_shows_its_problems():
     assert "No lineup changes from Fri 4 Dec on." in quiet
 
 
+def test_history_lists_a_lineup_save_no_card_covers_as_on_yahoo_with_its_moves():
+    save = model.LineupSave(NOW, "h2h", "1001", date(2026, 12, 3), (SIT, START))
+    hist = league(h2h(saves=(save,))).split('id="history"')[1]
+    assert "Thursday 3 December" in hist and "<h3>Benched Player A, started Player B</h3>" in hist
+    assert ">On Yahoo</span>" in hist and "saved 13:00" in hist and "2 changes" in hist
+    assert '<li class="group">' in hist and "Agree" not in hist
+
+
 def test_history_lists_earlier_actions_by_date_with_the_owners_own_adds():
     old = add(fdate=date(2026, 12, 2), key="old", verdict=JUDGED)
     own = model.Supervised(
@@ -533,17 +549,17 @@ def test_a_roto_tile_shows_the_add_as_done_with_its_tag():
     tile = body.split('class="tile tone-add"')[1]
     assert "Added <strong>Player H</strong>" in tile and "dropped Player I" in tile
     assert "+1 more add" in tile and ">Dry run</span>" in tile
-    one = page(cockpit([view(adds=(add(sent=True, saved=True),))]))
+    one = page(cockpit([view(adds=(add(live=True, sent=True, saved=True),))]))
     assert "into an open spot" in one and "more add" not in one and ">On Yahoo<" in one
 
 
 def test_a_roto_tile_without_an_add_says_why_in_plain_words():
     g = model.ReasonGroup("no add: nobody on the droppable list can be dropped", 2, NOW, NOW)
-    body = page(cockpit([view(no_adds=(g,), decided=2)]))
+    body = page(cockpit([view(no_adds=(g,))]))
     assert "No add" in body and "no droppable player" in body and "tone-quiet" in body
     assert "the watch made no call here" in page(cockpit([view()]))
     bad = model.ReasonGroup("could not read Yahoo: team 1/2", 1, NOW, NOW)
-    unread = page(cockpit([view(no_adds=(bad,), decided=1)]))
+    unread = page(cockpit([view(no_adds=(bad,))]))
     assert 'class="tile tone-unread"' in unread and 'class="call call-none call-bad"' in unread
 
 
@@ -564,7 +580,10 @@ def test_tonight_sums_the_leagues_and_links_to_where_it_happened():
     night = model.Night(date(2026, 12, 4), 21, NOW, "page_reserve", None)
     bad = model.ReasonGroup("could not read Yahoo: x", 1, NOW, NOW)
     leagues = [
-        view(adds=(add(), add(key="k2", sent=True)), rate=model.Rate("roto", "2001", "L", 0, 0, 2)),
+        view(
+            adds=(add(), add(key="k2", live=True, result="not sent: x")),
+            rate=model.Rate("roto", "2001", "L", 0, 0, 2),
+        ),
         view(league="2002", name="League <8>", no_adds=(bad,)),
         h2h(lineup=(lineup(), lineup(key="k3", fdate=date(2026, 12, 7)))),
     ]

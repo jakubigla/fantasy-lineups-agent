@@ -253,6 +253,7 @@ def test_a_posted_verdict_lands_in_the_db_and_redirects_back_to_its_card(live, d
         "/saved",
         "/league/h2h/1001/../../x",
         "https://evil.example/league/h2h/1001",
+        "/league/h2h/\u0661\u0660\u0660\u0661",  # not ASCII digits
     ],
 )
 def test_a_verdict_never_redirects_off_the_cockpit(live, db, back):

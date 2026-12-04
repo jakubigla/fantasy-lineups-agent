@@ -11,8 +11,10 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
 - An add card is an ``adds_decision`` that adds a player, with what Claude decided it on
   (``inputs``) when logged. The night is the latest fantasy date the adds watch decided on;
   its passes without an add are grouped by reason.
-- Every card is an action the agent took: a dry run when it was logged in shadow (or an add
-  never sent), else on Yahoo, or rejected by Yahoo. The owner's supervised add/drops
+- Every card is an action the agent took: a dry run when it was logged in shadow, else on
+  Yahoo, rejected by Yahoo, unconfirmed (an add Yahoo may have kept) or not sent, as the
+  writer logged it. A verified lineup save no plan card covers (``lineup_write`` before
+  ``plan_detail`` existed, or one whose detail failed) and the owner's supervised add/drops
   (``add_drop``) show beside them.
 """
 
@@ -61,7 +63,8 @@ PLAIN_REASONS = (
 )
 Direction = Literal["sit", "start", "shift", "il"]
 # What became of an action: shadow only skipped the Yahoo step.
-Outcome = Literal["dry_run", "on_yahoo", "rejected", "not_sent"]
+Outcome = Literal["dry_run", "on_yahoo", "rejected", "unconfirmed", "not_sent"]
+UNCONFIRMED = "unconfirmed"  # adds_writer.UNCONFIRMED: sent, and Yahoo may have kept it
 
 
 def lineup_key(account: str, league: str, fdate: str, moves: Iterable[dict]) -> str:
@@ -229,17 +232,34 @@ class AddCard:
     saved: bool
     verdict: Judged | None
     inputs: AddInputs | None = None  # None: logged before inputs were
+    result: str | None = None  # the writer's line in live: "not sent: …", "not saved: …", …
     kind: Literal["add"] = "add"
 
     @property
     def outcome(self) -> Outcome:
-        """An add never sent is a dry run, shadow or not; a sent one held or was rejected."""
-        if not self.sent:
+        """Shadow is a dry run; in live, what the writer logged: kept, maybe kept (it counts
+        as made), sent and not kept, or never sent."""
+        if not self.live:
             return "dry_run"
-        return "on_yahoo" if self.saved else "rejected"
+        if self.saved:
+            return "on_yahoo"
+        if (self.result or "").startswith(UNCONFIRMED):
+            return "unconfirmed"
+        return "rejected" if self.sent else "not_sent"
 
 
 Card = LineupCard | AddCard
+
+
+@dataclass(frozen=True)
+class LineupSave:
+    """A verified lineup save on Yahoo that no plan card covers."""
+
+    at: datetime
+    account: str
+    league: str
+    fdate: date
+    moves: tuple[MoveView, ...]
 
 
 @dataclass(frozen=True)
@@ -301,12 +321,12 @@ class LeagueView:
     rate: Rate
     adds: tuple[AddCard, ...]  # the night's would-adds, latest first
     no_adds: tuple[ReasonGroup, ...]  # the night's passes without an add, latest reason first
-    decided: int  # the night's watch decisions in this league
     adds_used: int  # the night's adds against the cap, counted as the watch counts them
     lineup: tuple[LineupCard, ...]  # plans from today on, earliest date first
     last_pass: LinePass | None
     history: tuple[Card, ...]  # earlier nights' adds and past plans, newest date first
     supervised: tuple[Supervised, ...]  # newest first
+    saves: tuple[LineupSave, ...]  # newest first
     droppable: tuple[Droppable, ...] | None  # None: the droppable file could not be read
 
     @property
@@ -372,7 +392,6 @@ class Header:
 class Cockpit:
     header: Header
     cards: tuple[Card, ...]  # newest fantasy date first
-    overall: Rate
     leagues: tuple[LeagueView, ...]  # roto first, then H2H, each by name
     night: Night
     adds_cap: int
@@ -458,18 +477,28 @@ def build(snap: Snapshot) -> Cockpit:
     cards.sort(key=lambda c: (-c.fdate.toordinal(), c.account, c.league_name.lower(), c.kind))
     today = snap.now.astimezone(snap.fantasy_tz).date()
     supervised = _supervised(events, players)
-    overall, rates = _rates(snap.verdicts, cards, names, today)
+    saves = _saves(events, cards)
+    rates = _rates(snap.verdicts, cards, names, today)
     night = _night(events)
     leagues = tuple(
         _league_view(
-            account, league, info, rates, cards, events, supervised, snap.droppable, night, today
+            account,
+            league,
+            info,
+            rates,
+            cards,
+            events,
+            supervised,
+            saves,
+            snap.droppable,
+            night,
+            today,
         )
         for (account, league), info in registry.items()
     )
     return Cockpit(
         header=_header(snap, tz),
         cards=tuple(cards),
-        overall=overall,
         leagues=tuple(sorted(leagues, key=lambda v: (not v.roto, v.name.lower(), v.league))),
         night=night,
         adds_cap=snap.adds_cap,
@@ -547,6 +576,7 @@ def _league_view(
     cards: Sequence[Card],
     events: Sequence[dict],
     supervised: Sequence[Supervised],
+    saves: Sequence[LineupSave],
     droppable: Sequence[Droppable] | None,
     night: Night,
     today: date,
@@ -578,7 +608,6 @@ def _league_view(
         rate=rates.get((account, league), Rate(account, league, name, 0, 0, 0)),
         adds=tuple(sorted(adds, key=lambda c: c.at, reverse=True)),
         no_adds=_groups([e for e in decisions if not e["payload"].get("add")]),
-        decided=len(decisions),
         adds_used=_used(decisions, owner_adds),
         lineup=tuple(sorted(lineup, key=lambda c: c.fdate)),
         last_pass=LinePass(
@@ -590,6 +619,7 @@ def _league_view(
         else None,
         history=tuple(c for c in mine if c not in adds and c not in lineup),
         supervised=tuple(s for s in supervised if (s.account, s.league) == (account, league)),
+        saves=tuple(s for s in saves if (s.account, s.league) == (account, league)),
         droppable=None
         if droppable is None
         else tuple(d for d in droppable if d.league == league and account == "roto"),
@@ -857,6 +887,7 @@ def _add_cards(
                 horizon_days=p.get("horizon_days"),
                 sent=bool(p.get("sent")),
                 saved=bool(p.get("saved")),
+                result=p.get("outcome"),
                 verdict=judged.get(key),
                 inputs=_inputs(
                     p.get("inputs"),
@@ -870,6 +901,41 @@ def _add_cards(
 
 
 # -- the owner's add/drops --------------------------------------------------------------------
+
+
+def _saves(events: Sequence[dict], cards: Sequence[Card]) -> list[LineupSave]:
+    """The verified lineup saves no plan card covers, newest first: a ``lineup_write`` Yahoo
+    kept, or one a ``lineup_write_confirmed`` later found kept. A live card tagged saved
+    covers every save of its league and date from its plan on."""
+    covered: dict[tuple[str, str, str], datetime] = {
+        (c.account, c.league, c.fdate.isoformat()): c.at
+        for c in cards
+        if isinstance(c, LineupCard) and c.saved
+    }
+    out = []
+    sent: dict[tuple, dict] = {}  # the last write per league, date and attempt
+    for e in events:
+        p, kind = e["payload"], e["kind"]
+        where = (p.get("account", ""), p.get("league", ""), p.get("fdate", ""))
+        if kind == "lineup_write":
+            sent[(*where, p.get("attempt"))] = p
+            kept = p if p.get("verified") else None
+        elif kind == "lineup_write_confirmed":
+            kept = sent.get((*where, p.get("attempt")))
+        else:
+            continue
+        if kept is None or (where in covered and e["at"] >= covered[where]):
+            continue
+        out.append(
+            LineupSave(
+                at=e["at"],
+                account=where[0],
+                league=where[1],
+                fdate=date.fromisoformat(where[2]),
+                moves=_moves(kept.get("moves") or (), {}),
+            )
+        )
+    return sorted(out, key=lambda s: s.at, reverse=True)
 
 
 def _supervised(events: Sequence[dict], players: dict[str, str]) -> list[Supervised]:
@@ -901,7 +967,7 @@ def _rates(
     cards: Sequence[Card],
     names: dict[tuple[str, str], str],
     today: date,
-) -> tuple[Rate, dict[tuple[str, str], Rate]]:
+) -> dict[tuple[str, str], Rate]:
     judged: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0])
     for v in verdicts:
         tally = judged[(v.account, v.league)]
@@ -910,16 +976,7 @@ def _rates(
     for c in cards:
         if _open(c, today):
             judged[(c.account, c.league)][2] += 1
-    leagues = {(a, lg): Rate(a, lg, _name(names, a, lg), *t) for (a, lg), t in judged.items()}
-    overall = Rate(
-        "",
-        "",
-        "All leagues",
-        sum(r.judged for r in leagues.values()),
-        sum(r.agreed for r in leagues.values()),
-        sum(r.to_judge for r in leagues.values()),
-    )
-    return overall, leagues
+    return {(a, lg): Rate(a, lg, _name(names, a, lg), *t) for (a, lg), t in judged.items()}
 
 
 # -- header --------------------------------------------------------------------------------

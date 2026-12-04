@@ -22,6 +22,7 @@ from lineups_agent.dashboard.model import (
     Judged,
     LeagueView,
     LineupCard,
+    LineupSave,
     MoveView,
     Outcome,
     PostView,
@@ -36,6 +37,7 @@ OUTCOME_TAGS: dict[Outcome, tuple[str, str]] = {
     "dry_run": ("Dry run", "t-dry"),
     "on_yahoo": ("On Yahoo", "t-saved"),
     "rejected": ("Yahoo rejected", "t-bad"),
+    "unconfirmed": ("Unconfirmed", "t-live"),
     "not_sent": ("Not sent", "t-live"),
 }
 OUT_STATUSES = frozenset({"O", "INJ", "OUT", "SUSP", "NA"})
@@ -327,7 +329,7 @@ def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
 
 
 def _rank(n: int | None) -> str:
-    return f"{n}" if n is not None else "–"
+    return _e(n) if n is not None else "–"
 
 
 def _rostered(s: Side) -> str:
@@ -414,6 +416,8 @@ def _add_card(c: AddCard, back: str, now: datetime) -> str:
         sure.append(f"for about {_s(c.horizon_days, 'day')}")
     title = add_words(c.add.name, c.drop.name if c.drop else None)
     parts = [_card_head(c, title, ", ".join(sure) or "roto add", now)]
+    if c.outcome in ("rejected", "unconfirmed", "not_sent") and c.result:
+        parts.append(f'<p class="flag">Yahoo: {_e(c.result)}</p>')
     if c.reason:
         parts.append(f'<p class="reason">{_e(c.reason)}</p>')
     parts.append(_inputs(c, now))
@@ -684,10 +688,22 @@ def _supervised(s: Supervised, now: datetime) -> str:
     )
 
 
+def _save(s: LineupSave, now: datetime) -> str:
+    return (
+        f'<article class="card is-agree own"><header class="card-head"><div>'
+        f"<h3>{_e(lineup_words(s.moves))}</h3>"
+        f'<p class="meta"><span>for {_e(_day(s.fdate))}</span><span>saved {_e(_when(s.at, now))}</span>'
+        f'<span>{_e(_s(len(s.moves), "change"))}</span></p></div><p class="tags">{_tag("on_yahoo")}</p>'
+        f"</header>{_moves(s.moves)}</article>"
+    )
+
+
 def _history(v: LeagueView, back: str, now: datetime) -> str:
     days: dict[date, list[str]] = {}
     for c in v.history:
         days.setdefault(c.fdate, []).append(_cards((c,), back, now))
+    for save in v.saves:
+        days.setdefault(save.fdate, []).append(_save(save, now))
     for s in v.supervised:
         days.setdefault(s.fdate, []).append(_supervised(s, now))
     if not days:

@@ -109,7 +109,8 @@ day's Yahoo pages could take (`[limits]`, at least two hours), which a restart c
 The cockpit is a local page where you judge the agent league by league: every add, drop and
 lineup change it made, and whether you'd have done it. In shadow mode it does everything but the
 Yahoo step, so each action shows the same way, tagged **Dry run**; in live mode it reads **On
-Yahoo** or **Yahoo rejected**. Ask Claude to *"open the dashboard"*, or run:
+Yahoo**, **Yahoo rejected**, **Unconfirmed** (an add Yahoo may have kept) or **Not sent**, with
+Yahoo's reason. Ask Claude to *"open the dashboard"*, or run:
 
 ```sh
 uv run lineups dashboard             # opens your browser; --no-open prints the URL

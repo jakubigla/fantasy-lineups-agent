@@ -254,15 +254,19 @@ def test_an_adds_decision_with_an_add_becomes_a_card_and_one_without_does_not(st
     ("outcome", "sent", "saved", "seen"),
     [
         ("shadow", False, False, "dry_run"),
-        ("held", False, False, "dry_run"),  # live, never sent: Yahoo saw nothing
+        (None, False, False, "dry_run"),  # logged before outcomes were: shadow
         ("saved", True, True, "on_yahoo"),
-        ("rejected", True, False, "rejected"),
+        ("unconfirmed: no read-back; Yahoo may have kept it", True, False, "unconfirmed"),
+        ("not saved: Yahoo said no", True, False, "rejected"),
+        ("not sent: yielded to a lineup check", False, False, "not_sent"),
+        ("not sent: the league changes rosters weekly", False, False, "not_sent"),
     ],
 )
-def test_an_add_is_a_dry_run_until_it_is_sent(store, outcome, sent, saved, seen):
+def test_an_add_is_tagged_with_what_the_writer_logged(store, outcome, sent, saved, seen):
     add = {"league": "2001", "fdate": FD, "add": {"id": "201", "name": "Player H"}}
     log(store, "adds_decision", {**add, "outcome": outcome, "sent": sent, "saved": saved}, account="roto")  # fmt: skip
-    assert build(store).cards[0].outcome == seen
+    card = build(store).cards[0]
+    assert card.outcome == seen and card.result == outcome
 
 
 def test_an_add_into_an_open_spot_has_no_drop(store):
@@ -285,7 +289,6 @@ def test_verdicts_count_into_the_per_league_and_overall_rates(store):
     assert (by["1001"].judged, by["1001"].agreed, by["1001"].pct) == (1, 1, 100)
     assert (by["1003"].judged, by["1003"].agreed, by["1003"].pct) == (2, 1, 50)
     assert by["1003"].league_name == "League 3" and by["1003"].to_judge == 0
-    assert (cp.overall.judged, cp.overall.agreed, cp.overall.pct) == (3, 2, 67)
     assert cp.card(k1).verdict.verdict == "agree" and cp.card("nope") is None
 
 
@@ -498,7 +501,7 @@ def test_a_nights_passes_without_an_add_are_grouped_by_reason_latest_first(store
     ]
     g = v.no_adds[1]
     assert (g.last - g.first) == timedelta(minutes=40)
-    assert v.decided == 6 and v.adds == () and not v.unread
+    assert v.adds == () and not v.unread
 
 
 @pytest.mark.parametrize(
@@ -529,7 +532,15 @@ def test_a_nights_adds_are_its_cards_and_count_against_the_cap(store):
     decision(store, "2001", "starts", ADD, None, minutes=0)
     decision(store, "2001", "starts more", {"id": "203", "name": "Player K"}, DROP, minutes=30)
     decision(store, "2001", "no add: 2 adds in this league today, cap 2", minutes=40)
-    decision(store, "2001", "x", {"id": "204", "name": "P"}, None, minutes=50, outcome="held")
+    decision(
+        store,
+        "2001",
+        "x",
+        {"id": "204", "name": "P"},
+        None,
+        minutes=50,
+        outcome="not sent: yielded to a lineup check",
+    )
     decision(store, "2001", "x", {"id": "205", "name": "Q"}, None, minutes=55, outcome="saved", sent=True)  # fmt: skip
     decision(store, "2001", "old", {"id": "206", "name": "R"}, None, fdate="2026-12-01")
     log(store, "add_drop", {"league": "2001", "fdate": NIGHT, "add": "207", "posts": 1}, 60, "roto")  # fmt: skip
@@ -739,3 +750,39 @@ def test_inputs_read_leniently_when_a_part_is_missing(store):
 )
 def test_a_post_link_is_kept_only_when_it_is_http_or_https_with_a_host(url, kept):
     assert model._safe_url(url) == (url if kept else None)
+
+
+# -- lineup saves no plan card covers --------------------------------------------------------
+
+
+def write(store, minutes, verified=True, attempt=1, fdate=FD, moves=(SIT, START), league="1001"):
+    payload = {"league": league, "fdate": fdate, "attempt": attempt, "verified": verified}
+    log(store, "lineup_write", {**payload, "moves": list(moves)}, minutes)
+
+
+def test_a_verified_save_without_a_plan_card_is_an_on_yahoo_entry_in_its_league(store):
+    write(store, 0)
+    write(store, 5, verified=False, attempt=2, moves=[SHIFT])  # not kept, never confirmed
+    write(store, 9, verified=False, attempt=3, moves=[SHIFT], fdate="2026-12-05")
+    log(
+        store, "lineup_write_confirmed", {"league": "1001", "fdate": "2026-12-05", "attempt": 3}, 12
+    )
+    log(store, "lineup_write_confirmed", {"league": "1001", "fdate": FD, "attempt": 9}, 13)
+    (v,) = build(store).leagues
+    assert [(s.fdate.isoformat(), [m.name for m in s.moves]) for s in v.saves] == [
+        ("2026-12-05", ["Player C"]),  # confirmed after a slow re-read
+        (FD, ["Player A", "Player B"]),
+    ]
+    assert v.cards == () and v.saves[0].at > v.saves[1].at
+
+
+def test_a_save_a_live_card_already_tags_is_not_listed_twice(store):
+    write(store, -10, moves=[SHIFT])  # an earlier save, before this plan: still its own entry
+    log(store, "plan_detail", detail([SIT, START], shadow=False))
+    write(store, 1)
+    log(store, "plan_detail", detail([SIT], league="1002", name="League 2"))  # shadow
+    write(store, 2, league="1002", moves=[SIT])  # a shadow card covers nothing
+    cp = build(store)
+    assert cp.league("h2h", "1001").lineup[0].outcome == "on_yahoo"
+    assert [[m.name for m in s.moves] for s in cp.league("h2h", "1001").saves] == [["Player C"]]
+    assert len(cp.league("h2h", "1002").saves) == 1

@@ -43,7 +43,7 @@ COOKIE = "lineups_cockpit"
 PING = b"lineups-cockpit"
 MAX_FORM = 4096
 GONE = ("/saved", "/leagues")  # earlier pages, now home and the league pages
-LEAGUE_PATH = re.compile(rf"/league/({'|'.join(model.ACCOUNTS)})/(\d+)")
+LEAGUE_PATH = re.compile(rf"/league/({'|'.join(model.ACCOUNTS)})/([0-9]+)")
 
 
 @dataclass(frozen=True)
