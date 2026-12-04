@@ -172,6 +172,32 @@ def test_disable_session_restore_turns_preloading_off(tmp_path, net, kept):
     assert json.loads(prefs.read_text())["net"] == {**kept, "network_prediction_options": 2}
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            {"safebrowsing": {"enabled": True, "keep": 1}, "autofill": {"keep": 2}},
+            {"safebrowsing": {"enabled": False, "keep": 1}, "autofill": {"keep": 2}},
+        ),
+        ({"safebrowsing": "garbled", "autofill": 3}, {"safebrowsing": {"enabled": False}}),
+    ],
+)
+def test_disable_session_restore_turns_googles_services_off(tmp_path, before, after):
+    prefs = tmp_path / "Default" / "Preferences"
+    prefs.parent.mkdir()
+    prefs.write_text(json.dumps({**before, "credentials_enable_service": True}))
+    disable_session_restore(tmp_path)
+    data = json.loads(prefs.read_text())
+    # Safe Browsing, and every kind of Autofill (each sends forms to Google on its own).
+    assert data["safebrowsing"] == after["safebrowsing"]
+    assert data["autofill"] == {
+        **after.get("autofill", {}),
+        "profile_enabled": False,
+        "credit_card_enabled": False,
+    }
+    assert data["credentials_enable_service"] is False
+
+
 def test_detect_auth_problem():
     assert detect_auth_problem("https://login.yahoo.com/?done=x", "") is not None
     assert detect_auth_problem(TEAM_URL, "<p>Please verify you are human</p>") == "captcha"
@@ -1521,6 +1547,31 @@ def test_the_check_pages_host_is_never_looked_up_or_connected_to(home, monkeypat
         with session:
             pass
     assert CHECK_HOST not in _looked_up_or_connected(netlog)
+
+
+# A form beside the lineup's, as every Yahoo page the session reads has (a search box, a
+# filter): with Autofill on, Chrome sends Google its signature as the page loads.
+FORMS_HTML = TEAM_HTML.replace(
+    "<body>",
+    '<body><form action="/search"><input name="p" type="search"></form>'
+    '<form><input name="a"><input name="b"><input name="c"></form>',
+)
+
+
+@pytest.mark.browser
+def test_a_sessions_chrome_looks_up_or_connects_to_no_host_of_its_own(home, monkeypatch):
+    # Safe Browsing fetched its key from www.gstatic.com at launch, and Autofill sent each
+    # form's signature to content-autofill.googleapis.com: outside every guard.
+    netlog = home / "netlog.json"
+    playwright = _NetLoggedPlaywright(netlog)
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: playwright)
+    stub = Stub({TEAM_URL: html(FORMS_HTML)})
+    session = BrowserSession("h2h", OWN, FAST, sleep=lambda s: None, before_guard=stub.install)
+    with session:
+        assert "roster-edit-form" in session.fetch(TEAM_URL).html
+        session._wait(2000)  # Autofill asks within a few hundred ms of the load
+    assert stub.seen == [f"GET {TEAM_URL}"]  # the read itself was answered here
+    assert _looked_up_or_connected(netlog) == set()
 
 
 # A later Chrome with Shared Storage or Protected Audience, stood in for by a script that

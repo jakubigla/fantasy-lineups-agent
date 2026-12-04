@@ -20,8 +20,11 @@ WebSockets are closed, popups are closed, and Chrome is told not to restore old 
 at startup (they would load before the route hook exists) and not to preload pages
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
 dns-prefetch go from the browser process or a target of their own, unseen by any
-guard). The session does not start unless Chrome reports preloading off by that
-setting, asked before the session navigates anywhere (with it on, Chrome would look
+guard). Chrome's own services that send Google what the profile's pages hold are
+turned off in the profile too (``GOOGLE_SERVICES_OFF``): Safe Browsing, which fetched
+its key from www.gstatic.com at every launch, and Autofill and the password manager,
+which sent each form's signature to Google as a page with one loaded. The session
+does not start unless Chrome reports preloading off by that setting, asked before the session navigates anywhere (with it on, Chrome would look
 up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
 Protected Audience's entry points, is gone from its first page
 (``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
@@ -93,6 +96,16 @@ Its limits:
   preloading off and fetches its preloads from the browser process, unseen by the
   route hook and the hop guard (#49). Only Yahoo's server can send one, for a
   top-frame navigation over HTTP/2; no page script can.
+- Chrome's own traffic: on the Chrome ``tested_chrome`` names, its net log shows no
+  lookup or connection but the session's own, from launch through a page read and
+  three idle minutes (the browser tests show a launch and a read). That rests on the
+  profile settings above and on Playwright's launch flags
+  (``--disable-background-networking``, ``--disable-component-update``, the features
+  it disables), which an update of either may change. The session does not check these settings at startup: Chrome reports
+  none of them, and what they stop carries no cookie and can't reach Yahoo. With Safe
+  Browsing off, Chrome shows no malware or phishing warning in these profiles, whose
+  pages are only Yahoo's, through the guard. ``lineups login``'s plain Chrome reads the
+  same settings but runs no guard and no Playwright flags.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
@@ -190,6 +203,18 @@ RESTORE_NEW_TAB_PAGE = 5
 # go from the browser process or a target of their own, unseen by the route hook and
 # by the hop guard.
 NO_PRELOADING = 2
+# Chrome's own services that send Google what the profile's pages hold, from the
+# browser process, unseen by every guard; each off in the profile, as Chrome's
+# Preferences name it. Safe Browsing fetches its lookup key from www.gstatic.com at
+# launch, then would send a hash prefix of each page visited. Autofill sends each form's
+# signature to content-autofill.googleapis.com as a page with a form loads, while any
+# of address, payment or password autofill is on.
+GOOGLE_SERVICES_OFF = (
+    ("safebrowsing.enabled", False),
+    ("autofill.profile_enabled", False),
+    ("autofill.credit_card_enabled", False),
+    ("credentials_enable_service", False),
+)
 # Removed from every frame before any page script runs: what opens a connection
 # no guard sees. A SharedWorker's requests never reach context.route; a dedicated
 # worker's WebSockets reach neither Fetch nor route_web_socket, and Playwright lets
@@ -576,7 +601,8 @@ def detect_auth_problem(final_url: str, html: str, rules: GuardRules | None = No
 
 
 def disable_session_restore(profile_dir: Path) -> None:
-    """Make Chrome open a New Tab page at startup instead of restoring old tabs.
+    """Make Chrome open a New Tab page at startup instead of restoring old tabs, turn
+    preloading off, and turn off the Google services of ``GOOGLE_SERVICES_OFF``.
 
     Merges into ``Default/Preferences`` (created if missing), keeping every other key.
     """
@@ -600,6 +626,14 @@ def disable_session_restore(profile_dir: Path) -> None:
         net = {}
     net["network_prediction_options"] = NO_PRELOADING
     prefs["net"] = net
+    for name, value in GOOGLE_SERVICES_OFF:
+        *parents, leaf = name.split(".")
+        node = prefs
+        for key in parents:
+            if not isinstance(node.get(key), dict):
+                node[key] = {}
+            node = node[key]
+        node[leaf] = value
     prefs_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = prefs_path.with_name(prefs_path.name + ".lineups-tmp")
     tmp.write_text(json.dumps(prefs), encoding="utf-8")
@@ -645,7 +679,7 @@ class UnguardedApisPresent(RuntimeError):
 def _answer_check(route: Any) -> None:
     """The startup check's only route: its page answered here, every other request
     refused. With preloading off (checked first), nothing the check page causes leaves
-    the machine; Chrome's own background traffic is outside every guard, as ever."""
+    the machine."""
     if route.request.url == STARTUP_CHECK_URL:
         route.fulfill(status=200, content_type="text/html", body=STARTUP_CHECK_HTML)
     else:
