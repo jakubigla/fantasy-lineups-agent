@@ -2359,14 +2359,21 @@ def test_a_check_due_before_an_adds_fresh_read_stops_the_pass_there(home):
 
 
 @pytest.mark.parametrize(
-    ("page", "why"),
-    [(TEAM_PAGE, "roto fetch failed: 404"), (FA_LIST, "roto fetch failed: 404")],
+    ("page", "html", "why"),
+    [
+        (TEAM_PAGE, None, "roto fetch failed: 404"),
+        (FA_LIST, None, "roto fetch failed: 404"),
+        (TEAM_PAGE, "<html><body>moved</body></html>", "team 2902/5: missing table#statTable0"),
+    ],
 )
-def test_an_adds_fresh_read_that_fails_leaves_the_league_unread(home, page, why):
+def test_an_adds_fresh_read_that_fails_leaves_the_league_unread(home, page, html, why):
     w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
     w.run(counted(w))
     broken = counted(w)
-    del broken.pages[page]
+    if html is None:
+        del broken.pages[page]
+    else:
+        broken.pages[page] = html
     result = w.run(broken, now=NOW + MIN17)
     assert result.decisions == () and result.unread == ((LID, f"could not read Yahoo: {why}"),)
     assert result.result == "ok"
