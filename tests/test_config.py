@@ -116,7 +116,7 @@ def test_adds_section_defaults_to_off(tmp_path):
     a = load_config(tmp_path / "none.toml").adds
     assert (a.mode, a.adds_per_league_day, a.adds_per_night) == ("off", 2, None)
     assert (a.subreddits, a.scrapecreators_key_file) == (["fantasybball"], None)
-    assert (a.social_daily_calls, a.claude_daily_cap) == (50, 10)
+    assert (a.social_daily_calls, a.claude_daily_cap, a.page_reserve) == (50, 10, 120)
     p = tmp_path / "c.toml"
     p.write_text('mode = "live"\n')
     assert load_config(p).adds.mode == "off"  # the lineup mode does not carry over
@@ -166,6 +166,8 @@ def test_adds_section_rejects_bad_modes(tmp_path, bad):
         ("social_daily_calls = true", "social_daily_calls must be a whole number"),
         ("claude_daily_cap = -1", "claude_daily_cap must be a whole number"),
         ('claude_daily_cap = "5"', "claude_daily_cap must be a whole number"),
+        ("page_reserve = -1", "page_reserve must be a whole number"),
+        ('page_reserve = "120"', "page_reserve must be a whole number"),
         ("scrapecreators_key_file = 3", "scrapecreators_key_file must be a path or left out"),
         ('scrapecreators_key_file = ""', "scrapecreators_key_file must be a path or left out"),
         ('scrapecreators_key_file = "  "', "scrapecreators_key_file must be a path or left out"),

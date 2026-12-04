@@ -40,11 +40,12 @@ __all__ = [
     "ScoringKind",
     "SocialPost",
     "TeamPage",
+    "TrendPlayer",
 ]
 
 ScoringKind = Literal["h2h", "roto"]
 ChoiceKind = Literal["overflow", "late_swap", "roto_margin"]
-EventKind = Literal["starter_out", "returning", "lineup_change", "breakout"]
+EventKind = Literal["starter_out", "returning", "lineup_change", "breakout", "trending"]
 Availability = Literal["FA", "W"]
 
 IL_SLOTS = frozenset({"IL", "IL+"})
@@ -228,7 +229,9 @@ class SocialPost:
 
 @dataclass(frozen=True)
 class Event:
-    """Something on the NBA side that can make a free agent worth adding."""
+    """Something on the NBA side that can make a free agent worth adding; ``trending``:
+    Yahoo-wide add activity (``engine.trends``), where ``person_id`` is the Yahoo player id,
+    ``team`` Yahoo's tricode and ``game_id`` empty."""
 
     kind: EventKind
     player: str  # the NBA player the event is about
@@ -272,6 +275,20 @@ class FreeAgent:
     percent_rostered_change: int | None  # Research view only; 0 for Yahoo's "(–)"
     rank_season: int | None  # per-game season rank (Ranks view only)
     rank_l14: int | None  # per-game last-14-days rank (Ranks view only)
+
+
+@dataclass(frozen=True)
+class TrendPlayer:
+    """One row of Yahoo's transaction trends (``/nba/buzzindex``): Yahoo-wide, today."""
+
+    yahoo_id: str
+    name: str
+    nba_team: str
+    positions: tuple[str, ...]
+    status: str | None
+    percent_rostered: int
+    adds: int
+    drops: int
 
 
 @dataclass(frozen=True)

@@ -155,6 +155,9 @@ stand to gain from them (candidates: Yahoo ranks, status, box-score line tonight
 teammates did when the player was out before, and posts that name them), the players \
 the owner lets you drop (droppable, weakest first), whether the roster has an open spot \
 (open_spot), and the category standings when known.
+An event of kind trending is no news itself: the player is being added across all Yahoo \
+leagues today (its reason gives the adds and % rostered). The crowd lags the news, so \
+find the role change behind it before you add him.
 Add a candidate only when his value should last: a new role, a starter's absence, a \
 breakout that looks like it will repeat. Short streams count. Adding nobody is a good \
 answer when the evidence is thin.

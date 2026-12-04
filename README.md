@@ -222,6 +222,7 @@ mode = "off"                          # "shadow" decides and records, writes not
 adds_per_league_day = 2               # set 1 for your first week of live
 # adds_per_night = 3                  # across leagues; unset: no cap
 claude_daily_cap = 10                 # the add call's own Claude cap
+page_reserve = 120                    # the day's last Yahoo pages, kept for lineup checks
 x_source = "api"                      # X through the official X API, GET only
 x_accounts = ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]  # whole timelines
 x_filtered_accounts = ["ShamsCharania", "UnderdogNBA"]          # only posts with a keyword
@@ -239,14 +240,20 @@ An unknown key in a table makes loading fail with an error.
 `uv run lineups adds-mode shadow` (or `off` or `live`), or ask Claude for it.
 While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
-reads NBA.com's scoreboard and box scores and the posts of the sources above; only when a player
-is out, back, newly starting or breaking out does it read each roto league's team page and
-free-agent list, and ask Claude for at most one add (and one drop from that league's droppable
-list). Claude sees each add the league already got tonight next to the event it was made for,
-so a second backup for the same absence is a choice it makes knowingly; the caps stay as they
-are. In shadow, nothing is added or dropped: the night summary lists each "would add X for Y"
-with its reason, evidence and confidence, and why nothing was added elsewhere. `lineups status`
-shows the last watch pass. With `off`, none of these sources is read.
+reads NBA.com's scoreboard and box scores and the posts of the sources above, and at most once
+an hour Yahoo's Transaction Trends (one page: today's adds and drops across all Yahoo leagues).
+Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
+(many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
+not yet decided on him, does it read each roto league's team page and free-agent list, and ask
+Claude for at most one add (and one drop from that league's droppable list). A trending player
+is a candidate only where he is a free agent; a league hears of him again only once his adds
+have doubled. Decisions on trends alone take at most 2 of the day's add calls. Claude sees each
+add the league already got tonight next to the event it was made for, so a second backup for
+the same absence is a choice it makes knowingly; the caps stay as they are. A pass reads no
+Yahoo page once the day's count is within `page_reserve` of `yahoo_daily_pages`: those pages
+are the lineup checks'. In shadow, nothing is added or dropped: the night summary lists each
+"would add X for Y" with its reason, evidence and confidence, and why nothing was added
+elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
 registered with the guard, posted once (a rejected save once more at most), and re-read on
