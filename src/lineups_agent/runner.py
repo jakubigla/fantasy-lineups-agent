@@ -6,6 +6,7 @@ an unexpected error in one league is logged as ``league_error``, alerted as
 ``error:<league>``, and the pass goes on with the next league.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -922,8 +923,8 @@ class _Pass:
 
     def _detail(self, work: _Work, moves: Sequence[Move]) -> None:
         """Log ``plan_detail``: the plan about to be shadowed or written, the roster
-        before and after, and why each move happens. It only reads; an error in it is
-        logged and never stops the save."""
+        before and after, and why each move happens. It only reads; an error in it,
+        logging included, is logged if it can be and never stops the save."""
         t, plan, page = work.target, work.plan, work.page
         try:
             pace = self._pace(t)
@@ -948,13 +949,17 @@ class _Pass:
                     "started": sorted(plan.kept.started),
                 },
             }
+            self._log("plan_detail", payload)
         except Exception as exc:  # noqa: BLE001 - the why never costs a lineup
-            self._log(
-                "plan_detail_failed",
-                {"league": t.league.league_id, "fdate": t.fdate.isoformat(), "error": repr(exc)},
-            )
-            return
-        self._log("plan_detail", payload)
+            with contextlib.suppress(Exception):
+                self._log(
+                    "plan_detail_failed",
+                    {
+                        "league": t.league.league_id,
+                        "fdate": t.fdate.isoformat(),
+                        "error": repr(exc),
+                    },
+                )
 
     def _note_held(self) -> None:
         """A summary line for each swap held this pass. A player with no game gets

@@ -1919,11 +1919,15 @@ def test_claude_reason_rides_along_with_the_detail(store, notes, alerts):
     assert any(r.startswith("Claude: ") for r in detail["reasons"].values())
 
 
-def test_roto_detail_reads_pace_from_the_page(store, notes, alerts):
-    session = FakeSession({url(ROTO_83009): roto_83009_html()})
-    run(session, [ROTO_83009], store, notes, alerts, SHADOW)
-    detail = detail_of(store)
-    assert set(detail["reasons"]) == {m["id"] for m in detail["moves"]}
+def test_roto_detail_reads_pace_from_the_page(store, notes, alerts, synthetic):
+    # The agent's own fill holds Util, which is ahead of games-played pace.
+    league = roto_league()
+    store.save_fills("R1", FDATE, Fills(frozenset({"f"}), frozenset()))
+    rows = [make_row("f", ("Util", "BN"), slot="Util", tip="20:00", rank=120)]
+    page = form_page(rows, {"PG": 1, "Util": 1, "BN": 2}, league_id="R1")  # floor 150
+    session = FakeSession({url(league): synthetic.add(page, {"Util": (60, 82)})})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert detail_of(store)["reasons"] == {"f": "Util is ahead of games-played pace"}
 
 
 def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monkeypatch):
@@ -1936,3 +1940,19 @@ def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monke
     (failed,) = events(store, "plan_detail_failed")
     assert failed["error"] == "RuntimeError('no reasons')"
     assert events(store, "plan_detail") == []
+
+
+def test_a_store_that_cannot_log_the_detail_costs_no_lineup(
+    store, notes, alerts, synthetic, monkeypatch
+):
+    real = store.log
+
+    def log(kind, payload, now):
+        if kind.startswith("plan_detail"):
+            raise RuntimeError("database is locked")
+        real(kind, payload, now)
+
+    monkeypatch.setattr(store, "log", log)
+    session = live_out_sub(store, notes, alerts, synthetic)
+    assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+    assert store.saved_lineup("L1", FDATE) == {"og": "BN", "sg": "PG", "sp": "BN"}
