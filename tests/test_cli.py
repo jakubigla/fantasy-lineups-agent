@@ -546,3 +546,25 @@ def test_status_with_every_source_fine_says_none_is_failing(capsys):
     assert cli.main(["status"]) == 0
     local = at.astimezone(ZoneInfo(load_config().local_tz)).isoformat()
     assert f"adds sources: last read {local}: X: 1 post\n" in capsys.readouterr().out
+
+
+def test_status_says_when_an_earlier_pass_read_a_source_the_last_did_not(capsys):
+    from lineups_agent.state import StateStore
+
+    at = datetime.now(UTC).replace(microsecond=0)
+    x = {"source": "X", "status": "ok", "count": 2, "reason": ""}
+    off = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [x, off]}, at - timedelta(hours=1))
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [x]}, at)  # stopped after X
+    st.close()
+    assert cli.main(["status"]) == 0
+    tz = ZoneInfo(load_config().local_tz)
+    last, before = (
+        at.astimezone(tz).isoformat(),
+        (at - timedelta(hours=1)).astimezone(tz).isoformat(),
+    )
+    assert (
+        f"adds sources: 1 failing, last read {last}: Reddit: off: no API key (read {before}); "
+        "X: 2 posts\n"
+    ) in capsys.readouterr().out

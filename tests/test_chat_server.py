@@ -406,5 +406,30 @@ def test_status_names_what_each_source_gave_the_last_watch_pass_that_read_them()
     st.log("adds_sources", {"fdate": "2026-12-03", "sources": [ok, off]}, now - timedelta(hours=1))
     st.close()
     sources = cs.status()["adds"]["sources"]
-    assert sources["lines"] == [ok, off]
+    assert [{k: v for k, v in line.items() if k != "at"} for line in sources["lines"]] == [ok, off]
     assert datetime.fromisoformat(sources["at"]) == now - timedelta(hours=1)
+    assert {datetime.fromisoformat(line["at"]) for line in sources["lines"]} == {
+        now - timedelta(hours=1)
+    }
+
+
+def test_status_keeps_a_failing_source_a_partial_pass_did_not_read():
+    """V1-2: a pass that stopped for a lineup check after X keeps Reddit's earlier off line."""
+    now = datetime.now(UTC)
+    x = {"source": "X", "status": "ok", "count": 0, "reason": ""}
+    off = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"}
+    bsky = {"source": "Bluesky", "status": "not configured", "count": 0, "reason": ""}
+    st = StateStore(paths.state_db())
+    st.log(
+        "adds_sources", {"fdate": "2026-12-06", "sources": [x, bsky, off]}, now - timedelta(hours=1)
+    )
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [x]}, now)  # stopped after X
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [{"lines": "of another shape"}]}, now)
+    st.close()
+    sources = cs.status()["adds"]["sources"]
+    assert [(line["source"], datetime.fromisoformat(line["at"])) for line in sources["lines"]] == [
+        ("X", now),
+        ("Bluesky", now - timedelta(hours=1)),
+        ("Reddit", now - timedelta(hours=1)),
+    ]
+    assert datetime.fromisoformat(sources["at"]) == now

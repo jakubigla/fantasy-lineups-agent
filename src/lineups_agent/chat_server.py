@@ -273,14 +273,21 @@ def status() -> dict:
 
 
 def _sources(store: StateStore, now: datetime, local: ZoneInfo) -> dict | None:
-    """What each post source gave the latest watch pass that read them (``adds_sources``)."""
+    """Each post source's latest line over the last week's watch passes (``adds_sources``),
+    the most recently read first, each with when it was read: a pass that stopped before a
+    source keeps that source's earlier line."""
     events = store.events(now - timedelta(days=7), [health.EVENT])
     if not events:
         return None
-    last = events[-1]
+    latest: dict[str, tuple[datetime, dict]] = {}  # in the order a pass reads them
+    for e in events:
+        for raw in e["payload"].get("sources") or []:
+            if isinstance(raw, dict) and "source" in raw:
+                latest[str(raw["source"])] = (e["at"], raw)
+    newest = sorted(latest.values(), key=lambda line: line[0], reverse=True)
     return {
-        "at": last["at"].astimezone(local).isoformat(),
-        "lines": list(last["payload"].get("sources") or []),
+        "at": events[-1]["at"].astimezone(local).isoformat(),
+        "lines": [{**raw, "at": at.astimezone(local).isoformat()} for at, raw in newest],
     }
 
 

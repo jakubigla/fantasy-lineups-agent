@@ -407,18 +407,23 @@ def _droppable(args: argparse.Namespace) -> int:
 
 
 def _sources_line(sources: dict | None) -> None:
-    """What each post source gave the last watch pass that read them, a failing one first,
-    with its reason."""
+    """Each post source's latest line, a failing one first with its reason, and when it was
+    read if an earlier pass than the last read it."""
     from lineups_agent.signals.health import SourceHealth
 
     if not sources:
         print("adds sources: no watch pass has read them yet")
         return
-    lines = [h for raw in sources["lines"] if (h := SourceHealth.from_json(raw)) is not None]
-    lines.sort(key=lambda h: not h.failing)
-    failing = sum(1 for h in lines if h.failing)
+    lines = [
+        (h, raw.get("at"))
+        for raw in sources["lines"]
+        if (h := SourceHealth.from_json(raw)) is not None
+    ]
+    lines.sort(key=lambda line: not line[0].failing)
+    failing = sum(1 for h, _ in lines if h.failing)
     head = f"{failing} failing, " if failing else ""
-    print(f"adds sources: {head}last read {sources['at']}: " + "; ".join(h.line for h in lines))
+    said = [h.line if at == sources["at"] else f"{h.line} (read {at})" for h, at in lines]
+    print(f"adds sources: {head}last read {sources['at']}: " + "; ".join(said))
 
 
 def _status() -> int:
