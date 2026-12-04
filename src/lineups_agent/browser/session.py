@@ -21,8 +21,8 @@ at startup (they would load before the route hook exists) and not to preload pag
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
 dns-prefetch go from the browser process or a target of their own, unseen by any
 guard). The session does not start unless Chrome reports preloading off by that
-setting, asked before any page loads (with it on, Chrome would look up and
-preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
+setting, asked before the session navigates anywhere (with it on, Chrome would look
+up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
 Protected Audience's entry points, is gone from its first page
 (``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
 session. That page is answered by a route of its own, before the hop guard starts,
@@ -644,7 +644,8 @@ class UnguardedApisPresent(RuntimeError):
 
 def _answer_check(route: Any) -> None:
     """The startup check's only route: its page answered here, every other request
-    refused. With preloading off (checked first), nothing leaves while it runs."""
+    refused. With preloading off (checked first), nothing the check page causes leaves
+    the machine; Chrome's own background traffic is outside every guard, as ever."""
     if route.request.url == STARTUP_CHECK_URL:
         route.fulfill(status=200, content_type="text/html", body=STARTUP_CHECK_HTML)
     else:
@@ -881,11 +882,11 @@ class BrowserSession:
             page = pages[0] if pages else context.new_page()
             for extra in pages[1:]:
                 extra.close()
-            # Asked before any page loads: with preloading on, even the check page
-            # below would make Chrome look up and preconnect to its host.
+            # Asked before the session navigates anywhere: with preloading on, even the
+            # check page below would make Chrome look up and preconnect to its host.
             cdp = context.new_cdp_session(page)
             _require_no_preloading(cdp, self._account)
-            # Only a page answered locally comes next; nothing leaves while it runs.
+            # Only a page answered locally comes next; nothing it causes leaves.
             _require_unguarded_apis_gone(context, page, self._account)
             # Before the first request that can leave; if it can't be enabled, no session.
             self._guard_hops(context, cdp)
