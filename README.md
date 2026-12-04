@@ -300,7 +300,7 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 | **needs login** | The Yahoo session expired or Yahoo asked for a check. Run `uv run lineups login <account>`, log in, then quit Chrome with Cmd+Q. |
 | **browser busy** | A login window (or another session) still holds that account's browser. Quit it; the next pass retries. |
 | **ad-block / broken page** | Yahoo served a page the agent could not read, often because of an ad blocker or a changed layout. Open the account's Chrome profile, allow yahoo.com, and check the page loads. |
-| **roster illegal** | Yahoo blocks lineup edits until the roster is legal again (for example a healthy player still on IL). If an out player can take his IL slot, the agent swaps them; otherwise only an add or drop fixes it: make it yourself on Yahoo. |
+| **roster illegal** | Yahoo shows the roster as illegal (for example a healthy player still on IL), and the agent saves no lineup that leaves it so. If an out player can take his IL slot, the agent swaps them (on a day the player coming back has no game or would sit on the bench, only when the lineup needs another change too); otherwise only an add or drop fixes it: make it yourself on Yahoo. |
 | **on battery** | The Mac is unplugged on a game night, so the overnight checks may not run. Plug it in. |
 | The plugin's tools do not show up | Run `/mcp` in Claude Code to see the server's error. |
 
@@ -312,6 +312,9 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 > fantasy-lineups moves players between active slots and the bench, on your own teams. The
 > one IL change it makes is a swap: an out player whom Yahoo lets go to IL takes the slot of a
 > player there who is no longer out, in the same save, so IL never gains or loses a player.
+> It swaps only on a date the player coming back has a game and would start: Yahoo carries a
+> lineup forward, so a swap that gains nothing that day could strand the out player in IL once
+> he is cleared. The nightly summary lists each swap it holds ("IL swap held: …").
 >
 > One more change is opt-in: in your **roto** account, with adds mode set to `live` (it is `off`
 > by default, and only you change it), it may add a free agent and drop at most one player, and

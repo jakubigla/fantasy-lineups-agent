@@ -5,6 +5,7 @@ from helpers import make_page, make_row
 from lineups_agent.engine.il_swaps import (
     editable_ids,
     find_swaps,
+    held_swaps,
     illegal_resolved,
     swapped_view,
 )
@@ -113,3 +114,49 @@ def test_illegal_resolved():
     still_out = allen(status="O")
     assert not illegal_resolved(page(other(), still_out))  # no swap: another cause
     assert not illegal_resolved(page(other()))
+
+
+# --- a player leaves IL only on a date he has a game --------------------------
+
+
+def test_returning_player_without_a_game_is_held():
+    p = page(cade(slot="BN"), allen(tip=None), other())
+    assert find_swaps(p) == ()
+    assert held_swaps(p) == (ILSwap("cade", "allen", "IL"),)
+    assert swapped_view(p) is p
+    assert editable_ids(p) == ["cade", "x"]
+
+
+def test_returning_player_with_a_game_is_not_held():
+    p = page(cade(slot="BN"), allen(), other())
+    assert find_swaps(p) == (ILSwap("cade", "allen", "IL"),)
+    assert held_swaps(p) == ()
+
+
+def test_out_row_goes_to_the_il_row_that_plays():
+    idle = allen(tip=None)
+    plays = make_row("ben", ("SG", "BN", "IL"), slot="IL", tip="20:00", rank=70)
+    counts = COUNTS | {"IL": 2}
+    p = make_page((cade(), idle, plays), counts)
+    assert find_swaps(p) == (ILSwap("cade", "ben", "IL"),)
+    assert held_swaps(p) == ()  # cade is taken: nobody is left for allen
+    dee = make_row("dee", ("PG", "BN", "IL"), slot="BN", status="O", rank=15)
+    p = make_page((cade(), idle, plays, dee), counts)
+    assert find_swaps(p) == (ILSwap("cade", "ben", "IL"),)
+    assert held_swaps(p) == (ILSwap("dee", "allen", "IL"),)
+
+
+def test_illegal_page_keeps_the_swap_for_the_runner_to_hold():
+    p = page(cade(slot="BN"), allen(tip=None), other(), roster_illegal=True)
+    assert find_swaps(p) == (ILSwap("cade", "allen", "IL"),)
+    assert held_swaps(p) == (ILSwap("cade", "allen", "IL"),)
+    assert illegal_resolved(p)
+    plays = page(cade(slot="BN"), allen(), other(), roster_illegal=True)
+    assert held_swaps(plays) == ()
+
+
+def test_held_il_rows_never_leave():
+    p = replace(page(cade(slot="BN"), allen(), other()), held_il=frozenset({"allen"}))
+    assert find_swaps(p) == ()
+    assert swapped_view(p) is p
+    assert editable_ids(p) == ["cade", "x"]
