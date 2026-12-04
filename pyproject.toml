@@ -9,7 +9,14 @@ dependencies = ["playwright", "selectolax", "mcp"]
 lineups = "lineups_agent.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff", "pytest-cov>=7.1", "pytest-testmon>=2.2", "diff-cover>=10.3"]
+dev = [
+    "pytest",
+    "ruff",
+    "pytest-cov>=7.1",
+    "pytest-testmon>=2.2",
+    "diff-cover>=10.3",
+    "h2>=4.4.1",
+]
 
 [build-system]
 requires = ["uv_build>=0.8,<0.12"]
