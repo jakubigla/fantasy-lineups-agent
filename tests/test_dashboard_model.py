@@ -173,6 +173,8 @@ def test_an_old_shadow_moves_plan_is_a_card_marked_older_and_a_detail_of_the_sam
     log(store, "shadow_moves", {"league": "1002", "fdate": FD, "moves": [SIT, START]}, minutes=1)
     (card,) = build(store).cards
     assert card.detailed and card.replaced == 0 and card.league_name == "League 2"
+    assert [m.reason for m in card.moves] == [f"reason for {m['name']}" for m in (SIT, START)]
+    assert len(card.rows) == 2
 
 
 def test_a_plan_with_no_moves_is_no_card(store):
