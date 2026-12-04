@@ -132,6 +132,7 @@ def run_adds_once(
         adds_tonight=sum(store.count(adds_counter(lg.league_id), fdate) for lg in leagues),
         # --live-ok is the owner's word for this one save, whatever [adds] mode says.
         caps=replace(cfg.adds, mode="live"),
+        packet=None,  # the owner's own pair: no Claude answer, so no source to check
     )
     if listed is None:
         problems.append(f"choose a free agent shown on {urls.free_agents(league_id)}")

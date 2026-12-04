@@ -7,6 +7,7 @@ import signal
 import sqlite3
 import sys
 import time
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -21,16 +22,30 @@ from lineups_agent.adviser.claude import (
     ANSWER_SCHEMA,
     DISALLOWED_TOOLS,
     INSTRUCTIONS,
+    MAX_REF_CHARS,
+    MAX_SAYS_CHARS,
+    MAX_SOURCES,
+    MAX_TITLE_CHARS,
     NO_H2H_ADVISOR,
     AddAdviser,
     AdviceAnswer,
     Adviser,
     NoAnswer,
+    parse_stream,
 )
 from lineups_agent.adviser.packet import build_packet, packet_hash
 from lineups_agent.config import ClaudeConfig
 from lineups_agent.engine.notes import Note
-from lineups_agent.models import AddAnswer, ChoicePoint, KeptChoices, LeagueInfo, Plan
+from lineups_agent.engine.validate import check_sources
+from lineups_agent.models import (
+    AddAnswer,
+    ChoicePoint,
+    KeptChoices,
+    LeagueInfo,
+    Plan,
+    Source,
+    WebRead,
+)
 from lineups_agent.state import StateStore
 
 TODAY = date(2026, 11, 26)
@@ -681,6 +696,9 @@ def test_the_lineup_call_argv_is_unchanged(store, tmp_path):
 # --- the add-decision call -----------------------------------------------------------------
 
 ADD_PACKET = {"candidates": [{"id": "w1"}], "droppable": [{"id": "d1"}]}
+POST_URL = "https://x.example.com/beat/status/1"
+CITED = {"kind": "post", "ref": POST_URL, "says": "Turner out two weeks"}
+STREAMS = Path(__file__).parent / "fixtures" / "claude"
 
 
 def _add_answer(**changes) -> dict:
@@ -690,8 +708,25 @@ def _add_answer(**changes) -> dict:
         "horizon_days": 7,
         "confidence": "high",
         "reason": "starts while Turner is out",
+        "sources": [CITED],
+        "drop_reason": "weakest on the list",
         **changes,
     }
+
+
+def _added(**changes) -> AddAnswer:
+    """``_add_answer`` as the call returns it, with no tool log (the fake streams none)."""
+    out = AddAnswer(
+        "L1",
+        "w1",
+        "d1",
+        7,
+        "high",
+        "starts while Turner is out",
+        sources=(Source("post", POST_URL, "Turner out two weeks"),),
+        drop_reason="weakest on the list",
+    )
+    return replace(out, **changes)
 
 
 def _add_adviser(store, tmp_path, exe: Path, cap: int = 10) -> AddAdviser:
@@ -709,7 +744,7 @@ def test_the_add_call_may_search_and_fetch_the_web_and_nothing_else(fake_claude,
     exe = fake_claude(_add_answer())
     out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
 
-    assert out == AddAnswer("L1", "w1", "d1", 7, "high", "starts while Turner is out")
+    assert out == _added()
     (call,) = _calls(tmp_path)
     argv = call["argv"]
     head, body = _argv_prompt(argv)
@@ -725,6 +760,7 @@ def test_the_add_call_may_search_and_fetch_the_web_and_nothing_else(fake_claude,
     assert flag("--setting-sources") == ""
     assert json.loads(flag("--json-schema")) == ADD_ANSWER_SCHEMA
     assert flag("--model") == "claude-sonnet-5-5"
+    assert flag("--output-format") == "stream-json" and "--verbose" in argv  # the tool log
     # No MCP server at all: no h2h-advisor, no connectors.
     assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
     assert not (tmp_path / "work" / "claude-mcp.json").exists()
@@ -736,6 +772,7 @@ def test_the_add_call_may_search_and_fetch_the_web_and_nothing_else(fake_claude,
     assert set(ADD_TOOLS) <= set(DISALLOWED_TOOLS)  # the lineup call never gets them
     (ok,) = store.events(SINCE, ["add_claude_ok"])
     assert ok["payload"]["league"] == "L1"
+    assert (ok["payload"]["sources"], ok["payload"]["web"]) == (1, 0)
 
 
 def test_add_instructions_treat_posts_and_the_web_as_untrusted():
@@ -756,9 +793,10 @@ def test_add_instructions_explain_an_add_already_made_for_an_event_tonight():
 
 
 def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
-    exe = fake_claude(_add_answer(add_id=None, drop_id=None, confidence="low"))
+    answer = _add_answer(add_id=None, drop_id=None, confidence="low", sources=[])
+    exe = fake_claude({**answer, "drop_reason": None})
     out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
-    assert out == AddAnswer("L1", None, None, 7, "low", "starts while Turner is out")
+    assert out == _added(add_id=None, drop_id=None, confidence="low", sources=(), drop_reason=None)
 
 
 @pytest.mark.parametrize(
@@ -773,6 +811,13 @@ def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
         {"reason": None},
         {"league": "L1"},  # the answer names no league
         {"extra": "x"},
+        {"sources": None},
+        {"sources": [{**CITED, "kind": "tweet"}]},
+        {"sources": [{**CITED, "ref": None}]},
+        {"sources": [{**CITED, "says": 3}]},
+        {"sources": [{**CITED, "verified": True}]},  # never Claude's to say
+        {"sources": ["https://x.example.com/beat/status/1"]},
+        {"drop_reason": 3},
     ],
 )
 def test_an_add_answer_off_the_schema_is_no_answer(fake_claude, store, tmp_path, bad):
@@ -838,6 +883,8 @@ def test_json_that_is_not_an_object_is_unparsable(store, tmp_path):
     exe = _write_fake(tmp_path, "print('[1, 2]')\n")
     out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert isinstance(out, NoAnswer) and out.reason == "unparsable"
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is None
+    assert [p["reason"] for p in _fallbacks(store)] == ["unparsable"]
 
 
 def test_is_error_without_a_limit_is_an_exit(store, tmp_path):
@@ -872,3 +919,167 @@ def test_an_interrupt_while_waiting_stops_the_child_and_propagates(
         time.sleep(0.05)
     else:
         pytest.fail("the child's group survived the interrupt")
+
+
+# --- the add call's stream: its answer and its tool log ------------------------------------
+
+NEWS = "https://news.example.com/player-j-out"
+
+
+def _stream(name: str) -> str:
+    return (STREAMS / name).read_text()
+
+
+def _streaming(tmp_path: Path, text: str) -> Path:
+    return _write_fake(tmp_path, f"sys.stdout.write({text!r})\n")
+
+
+def test_a_streamed_add_answer_comes_with_what_its_searches_and_fetches_saw(store, tmp_path):
+    exe = _streaming(tmp_path, _stream("stream_web.jsonl"))
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
+
+    assert isinstance(out, AddAnswer) and out.add_id == "w1"
+    assert out.sources == (Source("web", NEWS, "Player J is out at least two weeks."),)
+    assert out.drop_reason == "The weakest player on the droppable list."
+    # The page it read first, then each search result once; the 404 read nothing.
+    assert out.web == (
+        WebRead("fetch", NEWS),
+        WebRead("search", "https://injuries.example.org/team-a", "Team A injury report"),
+    )
+
+
+def test_a_stream_with_no_tool_call_has_an_empty_tool_log():
+    result, web = parse_stream(_stream("stream_no_tools.jsonl"))
+    assert result["structured_output"]["add_id"] is None and web == ()
+
+
+def test_a_stream_cut_short_is_no_answer(store, tmp_path):
+    exe = _streaming(tmp_path, _stream("stream_truncated.jsonl"))
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
+    assert out.reason == "unparsable" and out.detail.startswith("no result in the stream")
+
+
+def test_an_is_error_result_in_the_stream_is_no_answer(store, tmp_path):
+    lines = _stream("stream_no_tools.jsonl").splitlines()
+    failed = {"type": "result", "subtype": "error", "is_error": True, "result": "limit reached"}
+    exe = _streaming(tmp_path, "\n".join([*lines[:-1], json.dumps(failed)]))
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
+    assert out == NoAnswer("usage_limit", "limit reached")
+
+
+def _use(i: str, name: str, **given) -> dict:
+    block = {"type": "tool_use", "id": i, "name": name, "input": given}
+    return {"type": "assistant", "message": {"content": [block]}}
+
+
+def _seen(i: str, tur: object, *, error: bool = False, blocks: int = 1) -> dict:
+    block = {"type": "tool_result", "tool_use_id": i, "content": "", "is_error": error}
+    return {"type": "user", "message": {"content": [block] * blocks}, "tool_use_result": tur}
+
+
+def _found(*urls: str, title: str = "t") -> dict:
+    return {"results": [{"content": [{"title": title, "url": u} for u in urls]}, "summary"]}
+
+
+def _lines(*msgs: object) -> str:
+    return "\n".join(m if isinstance(m, str) else json.dumps(m) for m in msgs)
+
+
+END = _result({"add_id": None})
+
+
+def test_only_a_tools_own_successful_result_enters_the_tool_log():
+    text = _lines(
+        "not json",
+        json.dumps([1, 2]),
+        {"type": "assistant", "message": "not a message"},
+        {"type": "assistant", "message": {"content": "text only"}},
+        _use("s1", "WebSearch", query="q"),
+        _seen("s1", _found("https://a.example.com/1")),
+        _use("s2", "WebSearch", query="q"),
+        _seen("s2", _found("https://a.example.com/denied"), error=True),
+        _use("s3", "WebSearch", query="q"),
+        _seen("s3", _found("https://a.example.com/two-blocks"), blocks=2),
+        _use("s4", "WebSearch", query="q"),
+        _seen("s4", "a plain string"),
+        _seen("unknown", _found("https://a.example.com/no-call")),
+        _use("f1", "WebFetch", url="https://b.example.com/asked"),
+        _seen("f1", {"code": 200}),  # no url of its own: the one asked for
+        _use("f2", "WebFetch", url="https://b.example.com/moved"),
+        _seen("f2", {"code": 301, "url": "https://b.example.com/moved"}),
+        _use("f3", "WebFetch"),
+        _seen("f3", {"code": 200}),  # no url at all
+        _use("s5", "WebSearch", query="q"),
+        _seen("s5", {"results": "none"}),
+        END,
+    )
+    _, web = parse_stream(text)
+    assert web == (
+        WebRead("fetch", "https://b.example.com/asked"),
+        WebRead("search", "https://a.example.com/1", "t"),
+    )
+
+
+def test_the_tool_log_keeps_each_url_once_fetched_first_and_titles_cut():
+    many = [f"https://a.example.com/{n}" for n in range(65)]
+    text = _lines(
+        _use("s1", "WebSearch", query="q"),
+        _seen("s1", _found(*many, "https://a.example.com/" + "x" * 3000, title="T" * 500)),
+        _use("f1", "WebFetch", url=many[3]),
+        _seen("f1", {"code": 200, "url": many[3]}),
+        END,
+    )
+    _, web = parse_stream(text)
+    assert len(web) == len(many) and web[0] == WebRead("fetch", many[3])
+    assert [w.url for w in web[1:4]] == many[:3] and len({w.url for w in web}) == len(web)
+    assert all(len(w.title) == MAX_TITLE_CHARS for w in web[1:])
+
+
+def test_a_search_result_past_what_a_decision_records_still_backs_a_citation():
+    """Real searches return about 25 URLs each: three of them cross the record's cap, and a
+    page the third returned is still one the call saw."""
+    text = _lines(
+        *(
+            m
+            for n in range(3)
+            for m in (
+                _use(f"s{n}", "WebSearch", query="q"),
+                _seen(f"s{n}", _found(*(f"https://news.example.com/{n}/{i}" for i in range(25)))),
+            )
+        ),
+        END,
+    )
+    _, web = parse_stream(text)
+    cited = Source("web", "https://news.example.com/2/24", "says")
+    assert len(web) == 75 and check_sources((cited,), {"posts": []}, web)[0].verified
+
+
+def test_a_url_too_long_to_cite_stays_out_of_the_tool_log():
+    long = "https://a.example.com/" + "x" * MAX_REF_CHARS
+    text = _lines(
+        _use("s1", "WebSearch", query="q"),
+        _seen("s1", _found(long, "https://a.example.com/short")),
+        END,
+    )
+    _, web = parse_stream(text)
+    assert [w.url for w in web] == ["https://a.example.com/short"]
+
+
+def test_an_answer_keeps_its_first_sources_each_line_cut(fake_claude, store, tmp_path):
+    cited = [{**CITED, "says": "s" * 1000}] * (MAX_SOURCES + 3)
+    exe = fake_claude(_add_answer(sources=cited))
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
+    assert len(out.sources) == MAX_SOURCES
+    assert all(len(s.says) == MAX_SAYS_CHARS for s in out.sources)
+
+
+def test_add_instructions_ask_for_sources_read_in_the_call_and_no_add_without_one():
+    text = ADD_INSTRUCTIONS.lower()
+    for phrase in (
+        "cite only what you read in this call",
+        "never a url you did not see",
+        "never a source",
+        "is no add",
+        "drop_reason",
+    ):
+        assert phrase in text, phrase

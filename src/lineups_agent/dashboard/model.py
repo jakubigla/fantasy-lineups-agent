@@ -9,8 +9,9 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   or an older ``shadow_moves`` with the moves only); older different plans for that key
   count as replaced.
 - An add card is an ``adds_decision`` that adds a player, with what Claude decided it on
-  (``inputs``) when logged. The night is the latest fantasy date the adds watch decided on;
-  its passes without an add are grouped by reason.
+  (``inputs``) and the sources it cited, each as the watch checked it (``sources``), when
+  logged. The night is the latest fantasy date the adds watch decided on; its passes without
+  an add are grouped by reason.
 - Every card is an action the agent took: a dry run when it was logged in shadow, else on
   Yahoo, rejected by Yahoo, unconfirmed (an add Yahoo may have kept) or not sent, as the
   writer logged it. A verified lineup save no plan card covers (``lineup_write`` before
@@ -32,6 +33,7 @@ from zoneinfo import ZoneInfo
 from lineups_agent import power
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.models import BENCH, IL_SLOTS, Verdict
+from lineups_agent.names import normalize_name
 from lineups_agent.notify import NOTIFY_KEYS
 from lineups_agent.state import StateStore
 
@@ -60,6 +62,7 @@ PLAIN_REASONS = (
     ("nobody on the droppable list", "no droppable player"),
     ("no free agent stands to gain", "no free agent gained"),
     ("adds in this league today, cap", "cap reached"),
+    ("no source backs it", "no verified source"),
 )
 Direction = Literal["sit", "start", "shift", "il"]
 # What became of an action: shadow only skipped the Yahoo step.
@@ -184,6 +187,10 @@ class EventView:
     player: str
     team: str
     reason: str
+    # The minutes history for the add, our own data: its line (the sample in it) and how it
+    # was learned. None when the event has none for him.
+    history: str | None = None
+    basis: str | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +200,19 @@ class PostView:
     at: datetime | None
     text: str
     url: str | None  # http or https only
+
+
+@dataclass(frozen=True)
+class SourceView:
+    """One source Claude cited for an add, as the daemon checked it."""
+
+    kind: str  # post, web or projection
+    verified: bool
+    by: str  # a post's author, a page's site, a projection's ref
+    at: datetime | None  # a post's time, when known
+    says: str
+    url: str | None  # http or https only
+    title: str = ""  # a search result's title, when known
 
 
 @dataclass(frozen=True)
@@ -233,6 +253,8 @@ class AddCard:
     verdict: Judged | None
     inputs: AddInputs | None = None  # None: logged before inputs were
     result: str | None = None  # the writer's line in live: "not sent: …", "not saved: …", …
+    sources: tuple[SourceView, ...] | None = None  # None: recorded before sources were kept
+    drop_reason: str | None = None
     kind: Literal["add"] = "add"
 
     @property
@@ -775,10 +797,14 @@ def _ref(raw: Any) -> PlayerRef | None:
 
 
 def _safe_url(raw: Any) -> str | None:
-    """A post's link, only when it is an http or https URL with a host."""
+    """A link, only when it is an http or https URL with a host; None for anything
+    ``urlsplit`` refuses (a cited ref is Claude's, untrusted)."""
     if not isinstance(raw, str):
         return None
-    url = urlsplit(raw)
+    try:
+        url = urlsplit(raw)
+    except ValueError:
+        return None
     return raw if url.scheme in ("http", "https") and url.netloc else None
 
 
@@ -807,6 +833,85 @@ def _side(raw: dict, where: str | None, tz: ZoneInfo) -> Side:
     )
 
 
+_BASIS = {
+    "learned": "from the games they missed",
+    "summed": "each out player's games added up",
+}
+
+
+def _history(event: dict, name: str) -> tuple[str | None, str | None]:
+    """The minutes-history line naming ``name`` in ``event``'s gains, and its basis."""
+    gains = event.get("gains")
+    if not isinstance(gains, dict) or not name:
+        return None, None
+    key = normalize_name(name)
+    line = next(
+        (
+            x
+            for x in gains.get("lines") or ()
+            if isinstance(x, str) and normalize_name(x.split(": ", 1)[0]) == key
+        ),
+        None,
+    )
+    if line is None:
+        return None, None
+    return line.split(": ", 1)[1], _BASIS.get(str(gains.get("basis")))
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
+def _sources(p: dict, tz: ZoneInfo) -> tuple[SourceView, ...] | None:
+    """The decision's checked sources, read leniently; None when it was logged before
+    sources were kept."""
+    raw = p.get("sources")
+    if not isinstance(raw, list):
+        return None
+    inputs = p.get("inputs") if isinstance(p.get("inputs"), dict) else {}
+    posts = {x.get("url"): x for x in inputs.get("posts") or () if isinstance(x, dict)}
+    titles = {
+        w.get("url"): w.get("title")
+        for w in p.get("web") or ()
+        if isinstance(w, dict) and w.get("title")
+    }
+    out = []
+    for s in raw:
+        if not isinstance(s, dict):
+            continue
+        kind, ref = str(s.get("kind") or ""), s.get("ref")
+        url = _safe_url(ref) if kind in ("post", "web") else None
+        post = posts.get(ref) if kind == "post" else None
+        if post is not None:
+            by, at = str(post.get("author") or ""), _posted(post.get("posted_at"), tz)
+        else:
+            by, at = (_host(url) if url else str(ref or "")), None
+        out.append(
+            SourceView(
+                kind=kind,
+                verified=s.get("verified") is True,
+                by=by,
+                at=at,
+                says=str(s.get("says") or ""),
+                url=url,
+                title=str(titles.get(ref) or "") if kind == "web" else "",
+            )
+        )
+    return tuple(out)
+
+
+def _event_view(e: dict, name: str) -> EventView:
+    history, basis = _history(e, name)
+    return EventView(
+        str(e.get("kind") or ""),
+        str(e.get("player") or ""),
+        str(e.get("team") or ""),
+        str(e.get("reason") or ""),
+        history,
+        basis,
+    )
+
+
 def _inputs(raw: Any, add: str, drop: str | None, tz: ZoneInfo) -> AddInputs | None:
     """The add's ``inputs``, read leniently: a field the event lacks is left out."""
     if not isinstance(raw, dict):
@@ -828,15 +933,7 @@ def _inputs(raw: Any, add: str, drop: str | None, tz: ZoneInfo) -> AddInputs | N
     return AddInputs(
         add=_side(chosen, ", ".join(chosen.get("positions") or ()) or None, tz) if chosen else None,
         drop=_side(gone, gone.get("slot"), tz) if gone else None,
-        events=tuple(
-            EventView(
-                str(e.get("kind") or ""),
-                str(e.get("player") or ""),
-                str(e.get("team") or ""),
-                str(e.get("reason") or ""),
-            )
-            for e in acted
-        ),
+        events=tuple(_event_view(e, str((chosen or {}).get("name") or "")) for e in acted),
         posts=tuple(
             PostView(
                 str(p.get("source") or ""),
@@ -888,6 +985,8 @@ def _add_cards(
                 sent=bool(p.get("sent")),
                 saved=bool(p.get("saved")),
                 result=p.get("outcome"),
+                sources=_sources(p, tz),
+                drop_reason=p.get("drop_reason"),
                 verdict=judged.get(key),
                 inputs=_inputs(
                     p.get("inputs"),

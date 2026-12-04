@@ -18,6 +18,7 @@ from lineups_agent.dashboard.model import (
     AddCard,
     Card,
     Cockpit,
+    EventView,
     Header,
     Judged,
     LeagueView,
@@ -28,6 +29,7 @@ from lineups_agent.dashboard.model import (
     PostView,
     RowView,
     Side,
+    SourceView,
     Supervised,
 )
 
@@ -379,6 +381,44 @@ def _post(p: PostView, now: datetime) -> str:
     )
 
 
+SOURCE_WORDS = {"post": "Post", "web": "Web page", "projection": "Projection"}
+
+
+def _source(s: SourceView, now: datetime) -> str:
+    when = f'<span class="dim">{_e(_when(s.at, now))}</span>' if s.at else ""
+    unverified = "" if s.verified else '<span class="tag t-bad">Not verified</span>'
+    title = f'<span class="dim">{_e(s.title)}</span>' if s.title else ""
+    link = (
+        f'<a href="{_e(s.url)}" target="_blank" rel="noopener noreferrer">Open</a>' if s.url else ""
+    )
+    return (
+        f'<li class="source{"" if s.verified else " unverified"}"><p class="post-by">'
+        f'<span class="kind">{_e(SOURCE_WORDS.get(s.kind, s.kind))}</span>'
+        f"<strong>{_e(s.by)}</strong>{title}{when}{unverified}{link}</p>"
+        f"<blockquote>{_e(s.says)}</blockquote></li>"
+    )
+
+
+def _sources(c: AddCard, now: datetime) -> str:
+    if c.sources is None:
+        return '<p class="older">Recorded before sources were kept.</p>'
+    if not c.sources:
+        return '<p class="flag">No source cited.</p>'
+    items = "".join(_source(s, now) for s in c.sources)
+    return f'<div class="posts sources"><h4>Sources</h4><ul>{items}</ul></div>'
+
+
+def _event(e: EventView) -> str:
+    line = f"<li><strong>{_e(e.player)}</strong> {_e(e.team)}: {_e(e.reason)}"
+    if e.history:
+        basis = f", {_e(e.basis)}" if e.basis else ""
+        line += (
+            f'<p class="history"><span class="dim">Minutes history, our own box scores'
+            f"{basis}:</span> {_e(e.history)}</p>"
+        )
+    return line + "</li>"
+
+
 def _inputs(c: AddCard, now: datetime) -> str:
     i = c.inputs
     if i is None:
@@ -391,10 +431,7 @@ def _inputs(c: AddCard, now: datetime) -> str:
     ]
     if i.events:
         trending = '<span class="tag t-trend">Trending on Yahoo</span>' if i.trending else ""
-        items = "".join(
-            f"<li><strong>{_e(e.player)}</strong> {_e(e.team)}: {_e(e.reason)}</li>"
-            for e in i.events
-        )
+        items = "".join(_event(e) for e in i.events)
         out.append(
             f'<div class="evidence"><h4>What it acted on {trending}</h4><ul>{items}</ul></div>'
         )
@@ -420,6 +457,11 @@ def _add_card(c: AddCard, back: str, now: datetime) -> str:
         parts.append(f'<p class="flag">Yahoo: {_e(c.result)}</p>')
     if c.reason:
         parts.append(f'<p class="reason">{_e(c.reason)}</p>')
+    if c.drop and c.drop_reason:
+        parts.append(
+            f'<p class="aside"><strong>Drop {_e(c.drop.name)}:</strong> {_e(c.drop_reason)}</p>'
+        )
+    parts.append(_sources(c, now))
     parts.append(_inputs(c, now))
     parts.append(_verdict_line(c.verdict, now))
     parts.append(_judge(c, back))
@@ -1032,7 +1074,11 @@ main > section > h2::after, .part > h2::after { content: ""; flex: 1; height: 1p
 .post { padding: 10px 14px; border-left: 3px solid var(--line-2); background: var(--panel-2); border-radius: 0 10px 10px 0; }
 .post-by { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; align-items: baseline; }
 .post-by a { margin-left: auto; color: var(--accent); font-size: 12.5px; text-underline-offset: 3px; }
-.post blockquote { margin: 4px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.post blockquote, .source blockquote { margin: 4px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.source { padding: 10px 14px; border-left: 3px solid var(--agree); background: var(--panel-2); border-radius: 0 10px 10px 0; }
+.source.unverified { border-left-color: var(--disagree); }
+.source .kind { font-size: 12px; font-weight: 650; color: var(--muted); }
+.history { margin: 4px 0 0; font-size: 13px; }
 
 .roster { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .roster summary { cursor: pointer; font-weight: 600; font-size: 14px; }
