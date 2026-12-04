@@ -193,9 +193,18 @@ def test_sub_fills_in_for_players_who_cannot_play():
         make_row("t", ALL, tip="21:00", rank_preseason=50),
     ]
     got = why(rows, {"o": "BN", "n": "BN", "s": "PG", "t": "Util"})
-    fills = "fills in for o (out: O), n (no game on Thu)"
+    fills = "fills one of 2 places freed by players who can't play"
     assert got["s"] == f"plays at SAC 20:00 (rank 30); {fills}"
     assert got["t"] == f"plays vs SAC 21:00 (rank 50); {fills}"
+
+
+def test_sub_names_the_one_player_he_fills_in_for():
+    rows = [
+        make_row("o", ALL, slot="PG", status="O", tip="20:00"),
+        make_row("s", ALL, tip="20:00", rank=30),
+    ]
+    got = why(rows, {"o": "BN", "s": "PG"})
+    assert got["s"] == "plays vs SAC 20:00 (rank 30); fills in for o (out: O)"
 
 
 def test_player_starts_in_an_empty_slot():

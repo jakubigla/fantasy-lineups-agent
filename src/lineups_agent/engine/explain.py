@@ -221,9 +221,10 @@ class _Explainer:
     def opening(self) -> str:
         """Why an active place was free for a player who starts."""
         out = self.leavers()
-        if out:
-            why = ", ".join(f"{o.name} ({_cannot(o, self.page, self.ctx.now)})" for o in out)
-            return f"fills in for {why}"
+        if len(out) == 1:
+            return f"fills in for {out[0].name} ({_cannot(out[0], self.page, self.ctx.now)})"
+        if out:  # each leaver's own reason is on his own row
+            return f"fills one of {len(out)} places freed by players who can't play"
         held = sum(1 for x in self.page.rows if _active(x.slot))
         places = sum(n for s, n in self.page.slot_counts.items() if _active(s))
         if held < places:
