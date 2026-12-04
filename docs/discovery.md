@@ -345,6 +345,28 @@ Fixtures: `players_2902.html` (that view: 14 `FA`, 11 `W`) and `players_ranks_18
   `/nba/{L}/addplayerwatch?mid={T}&apid={id}&crumb=…&done=…`: a GET that changes state,
   which stays denied (`addplayer`, `crumb=`).
 
+### Transaction Trends: `GET /nba/buzzindex?sort=BI_A&sdir=1&pos=ALL&src=combined&bimtab=A&trendtab=O`
+
+Captured 2026-12-03 23:40 Europe/Warsaw, logged out, on a fresh temporary profile through
+`BrowserSession` with the guard unchanged (a plain `GET read`); it needs no login and no
+league. The page is titled "Transactions: Adds, drops, trades, rostered & started" and
+reached from Research › Transaction Trends. Fixture: `trends.html` (`urls.trends`, most
+added first).
+
+- **Filters**, all in the links: `trendtab=O` Overall Trends (`D`, Diamond Player Trends, is
+  Fantasy Plus), `pos=ALL|PG|SG|G|SF|PF|F|C|Util`, `bimtab=A` All Players, `date=YYYY-MM-DD`
+  "Today" or "Yesterday" (no `date`: today), `sort=BI_S` (Total, the default) `BI_A` adds
+  `BI_D` drops `BI_T` trades `R_PO` % rostered `R_PS` % started `NAME`.
+- **Table:** `table.Tst-table`, one header row: `Player`, `% Ros`, `% Start`, `Drops`,
+  `Adds`, `Trades`, `Total`, and a bar legend whose header reads `Adds Drops`. 50 rows, no
+  paging. The sorted header carries an empty `span.arrow`.
+- **Cells:** plain numbers (`8154`, no separators seen), `% Ros` as `20%` with no change
+  (the trend rule compares with the previous read). The player cell is the free-agent
+  list's: `a.name[data-ys-playerid]` (the same ids), `span.D-b > span.Fz-xxs`
+  `UTA - SG,SF,PF`, `span.ysf-player-status`.
+- **Links:** player cards and news on `sports.yahoo.com`, game links, and the filter links
+  above. No add, drop or claim link, and no crumb.
+
 ### Add/drop page: `GET /nba/{L}/addplayer?apid={player id}`
 
 Loaded once, for a free agent (status `O`) in a league whose roster had no open spot

@@ -708,7 +708,7 @@ def test_rest_foul_trouble_and_blowouts_through_the_3rd_are_not_starter_out(
 
 
 def test_a_starter_on_the_bench_in_the_4th_never_counts():
-    blowout = at(DEN_PHI, "Q4 4:30")  # Philadelphia up 26 after three; starters sat
+    blowout = at(DEN_PHI, "Q4 4:30")  # Philadelphia up 24 after three; starters sat
     assert outs(blowout, replace(LOOSE, hurt_window=(0.0, 36.0))) == []
     assert outs(blowout, LOOSE)
     assert outs(at(LAL_NOP, "Q4 6:46")) == []
@@ -818,6 +818,91 @@ def test_a_q3_rest_of_6_minutes_behind_or_more_is_still_reported_as_may_be_hurt(
             "may be hurt: off the court with 15 min, 7 min behind his usual by now, END Q3",
         )
     ]
+
+
+# --- blowouts (#51) ------------------------------------------------------------------------
+#
+# More of the season, rebuilt the same way, each box score with both teams' points by period
+# from the play-by-play's running score: finals hold the named starter's final line. By the
+# season's box scores: Jalen Smith (CHI, 4 Nov US time) sat from early in the 2nd, 24 down
+# then and 39 down 3 minutes into the 3rd, and played the next game; so did Pelle Larsson
+# (MIA, 18 Nov), with 15 of his usual 30 minutes in a game his team led by 26 after three
+# and won by 7. Ivica Zubac (IND, 25 Oct) left in the 1st with the teams 6 points apart and
+# missed 5 games and more with a sprained ankle; his team won by 27, 22 up after three.
+# Stephen Curry left a close game.
+
+
+def final(name: str) -> NbaBoxScore:
+    return next(b for b in map(parse_boxscore, MOMENTS["finals"]) if b.players[0].name == name)
+
+
+def test_a_starter_benched_in_a_blowout_is_no_starter_out_in_game_or_at_the_final():
+    live, last = moment("Jalen Smith", "Q3 9:00"), final("Jalen Smith")
+    assert outs(live, history=EARLIER) == [] and outs(last, history=EARLIER) == []
+    # 39 points apart now, 34 after three: only the margin keeps him out.
+    assert outs(live, EventThresholds(blowout_margin=40), EARLIER) == [
+        (
+            "Jalen Smith",
+            "may be hurt: off the court with 7 min, 7 min behind his usual by now, Q3 9:00",
+        )
+    ]
+    assert outs(last, EventThresholds(blowout_margin=35), EARLIER) == [
+        ("Jalen Smith", "left early: 7 min (usually 25), Final")
+    ]
+
+
+def test_a_starter_who_left_hurt_in_a_close_game_is_still_reported():
+    assert outs(final("Stephen Curry"), history=EARLIER) == [
+        ("Stephen Curry", "left early: 6 min (usually 29), Final")
+    ]
+    # In-game, 8 points apart: test_a_starter_who_left_in_the_1st_half_and_stayed_out_...
+    # Thybulle on the recorded night, 5 apart in the 3rd and 6 at the final: the tests above.
+    assert outs(at(LAL_NOP, "Q3 :43.4")) == [(THYBULLE, THYBULLE_AT_0_43)]
+
+
+def test_at_the_final_the_margin_is_the_one_after_the_3rd():
+    # Hurt in the 1st of a game won by 27: 22 apart after three, so still reported (his
+    # 3rd game: no usual line yet).
+    assert outs(final("Ivica Zubac"), history=EARLIER) == [
+        ("Ivica Zubac", "left early: 7 min, Final")
+    ]
+    assert outs(final("Ivica Zubac"), EventThresholds(blowout_margin=22), EARLIER) == []
+    # 26 apart after three, won by 7: benched in a blowout.
+    larsson = final("Pelle Larsson")
+    assert outs(larsson, history=EARLIER) == []
+    assert outs(larsson, EventThresholds(blowout_margin=27), EARLIER) == [
+        ("Pelle Larsson", "left early: 15 min (usually 30), Final")
+    ]
+
+
+def test_a_blowout_is_the_margin_or_more():
+    # Philadelphia up 24 at :00.7 of the 3rd, its starters and Denver's on the bench.
+    q3 = at(DEN_PHI, "Q3 :00.7")
+    assert (q3.home_periods, q3.away_periods) == ((36, 34, 29, 0), (27, 21, 27, 0))
+    benched = {"Aaron Gordon", "VJ Edgecombe"}
+    assert benched <= set(dict(outs(q3, LOOSE)))
+    assert not benched & set(dict(outs(q3, replace(LOOSE, blowout_margin=24))))
+    # SYNTHETIC: one more point for Philadelphia is 25, a blowout.
+    q3_25 = replace(q3, home_periods=(36, 34, 30, 0))
+    assert not benched & set(dict(outs(q3_25, LOOSE)))
+
+
+def test_without_both_teams_scores_a_game_is_never_a_blowout():
+    for b in (moment("Jalen Smith", "Q3 9:00"), final("Jalen Smith")):
+        for unknown in ({"home_periods": ()}, {"away_periods": ()}):
+            assert outs(replace(b, **unknown), history=EARLIER)
+
+
+def test_a_starter_ruled_out_before_the_tip_is_starter_out_in_a_blowout():
+    # SYNTHETIC: 28 Nov with Milwaukee 50 up after three; Turner (left early) is left out.
+    blowout = replace(NOV28, home_periods=(50, 50, 50, 0), away_periods=(40, 40, 20, 0))
+    assert {
+        e.player for e in of(detect([blowout], [NOV25, NOV27], thresholds=TWO), "starter_out")
+    } == {
+        "Tyler Herro",
+        "Jaime Jaquez Jr.",
+        "Kyle Kuzma",
+    }
 
 
 # --- in-game: each condition and threshold (synthetic) -----------------------------------

@@ -16,6 +16,7 @@ from lineups_agent.yahoo.parsers import (
     parse_league_list,
     parse_settings,
     parse_team_page,
+    parse_trends,
     roster_ids,
 )
 
@@ -704,3 +705,75 @@ def test_free_agent_and_add_page_urls():
         f"{urls.BASE}/nba/2902/players?status=A&pos=P&stat1=R_O&sort=R_PO&sdir=1"
     )
     assert urls.add_player("2902", "6702") == f"{urls.BASE}/nba/2902/addplayer?apid=6702"
+
+
+# --- transaction trends (logged out, 2026-12-03, most added first) ---------------
+
+
+def trends_html() -> str:
+    return (ADDS / "trends.html").read_text()
+
+
+def test_trends_page_reads_adds_drops_and_rostered_in_page_order():
+    rows = parse_trends(trends_html())
+    assert len(rows) == 50
+    first = rows[0]  # the saved page: "Brice Sensabaugh ... UTA - SG,SF,PF ... 20% 20% 114 8154"
+    assert (first.yahoo_id, first.name, first.nba_team, first.positions) == (
+        "10122",
+        "Brice Sensabaugh",
+        "UTA",
+        ("SG", "SF", "PF"),
+    )
+    assert (first.status, first.percent_rostered, first.adds, first.drops) == (None, 20, 8154, 114)
+    assert [r.adds for r in rows] == sorted((r.adds for r in rows), reverse=True)
+    by_id = {r.yahoo_id: r for r in rows}
+    murray = by_id["5660"]  # out, 88% rostered
+    assert (murray.status, murray.percent_rostered, murray.adds, murray.drops) == (
+        "O",
+        88,
+        1744,
+        64,
+    )
+    dieng = by_id["6701"]  # dropped far more than added
+    assert (dieng.adds, dieng.drops) == (482, 3498)
+    assert by_id["10447"].name == "Khaman Maluach"  # a free agent on the FA fixture
+
+
+def test_trends_counts_may_carry_thousands_separators():
+    html = trends_html().replace("<div>8154</div>", "<div>8,154</div>", 1)
+    assert parse_trends(html)[0].adds == 8154
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('class="Tst-table Table"', 'class="Table"'),  # the table moved
+        ('">Adds<span class="arrow', '">Added<span class="arrow'),  # a header renamed
+        ('&quot;}">Drops</a>', '&quot;}">Dropped</a>'),
+        ('&quot;}">% Ros</a>', '&quot;}">% Owned</a>'),
+        ("<div>8154</div>", "<div>8.1k</div>"),  # a count in an unknown format
+        ("<div>20%</div>", "<div>20</div>"),  # a % rostered in an unknown format
+        ("<div>20%</div>", "<div>200%</div>"),
+        ("UTA - SG,SF,PF", "UTA SG,SF,PF"),
+        (
+            'data-ys-playerid="10122" data-ys-playernote-view="notes" id="playernote-10122" title',
+            'data-ys-playerid="" data-ys-playernote-view="notes" id="playernote-10122" title',
+        ),
+    ],
+)
+def test_trends_changed_layout_raises(old, new):
+    html = trends_html()
+    assert old in html
+    with pytest.raises(ParseError):
+        parse_trends(html.replace(old, new, 1))
+
+
+def test_trends_without_rows_or_with_a_short_row_raises():
+    html = trends_html()
+    start = html.index("<tbody>")
+    empty = html[:start] + "<tbody>" + html[html.index("</tbody>", start) :]
+    with pytest.raises(ParseError, match="no player rows"):
+        parse_trends(empty)
+    short = html.replace('<td class="Ta-end Bdrend"><div>114</div></td>', "", 1)
+    with pytest.raises(ParseError, match="cells for"):
+        parse_trends(short)

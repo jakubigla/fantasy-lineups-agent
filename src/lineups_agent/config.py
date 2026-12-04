@@ -117,6 +117,9 @@ class AddsConfig:
     social_daily_calls: int = 50
     # The add decision's own daily cap of Claude calls, apart from [claude] daily_cap.
     claude_daily_cap: int = 10
+    # Yahoo pages a day ([limits] yahoo_daily_pages) a watch pass never reads into: the last
+    # ones are the lineup checks'.
+    page_reserve: int = 120
 
 
 @dataclass(frozen=True)
@@ -161,6 +164,7 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
         "adds_per_league_day": adds.adds_per_league_day,
         "social_daily_calls": adds.social_daily_calls,
         "claude_daily_cap": adds.claude_daily_cap,
+        "page_reserve": adds.page_reserve,
     }
     if adds.adds_per_night is not None:
         caps["adds_per_night"] = adds.adds_per_night
