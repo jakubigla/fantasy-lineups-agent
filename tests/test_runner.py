@@ -1793,3 +1793,146 @@ def test_a_failing_roster_hook_costs_no_lineup(store, notes, alerts):
     assert o.moves and o.problems == []
     (failed,) = events(store, "roster_hook_failed")
     assert failed["league"] == "83009" and "droppable file is broken" in failed["error"]
+
+
+# --- plan_detail: the why, recorded ----------------------------------------------
+
+
+def out_sub_page(og: str = "PG", sg: str = "BN", **kw) -> TeamPage:
+    """Out Guard (O) holds the one PG place; Sub Guard plays from BN; Spare has no game."""
+    rows = [
+        replace(make_row("og", ("PG", "BN"), slot=og, status="O", rank=10), name="Out Guard"),
+        replace(make_row("sg", ("PG", "BN"), slot=sg, tip="20:30", rank=30), name="Sub Guard"),
+        replace(make_row("sp", ("PG", "BN"), rank=40), name="Spare"),
+    ]
+    return form_page(rows, {"PG": 1, "BN": 3}, **kw)
+
+
+def detail_of(store) -> dict:
+    (detail,) = events(store, "plan_detail")
+    return detail
+
+
+def test_shadow_pass_logs_why_it_benches_the_out_player_and_starts_the_sub(
+    store, notes, alerts, synthetic
+):
+    league = syn_league()
+    session = FakeSession({url(league): synthetic.add(out_sub_page())})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert session.submitted == []  # shadow still writes nothing
+    detail = detail_of(store)
+    assert detail["reasons"] == {
+        "og": "out: O",
+        "sg": "plays vs SAC 20:30 (rank 30); fills in for Out Guard (out: O)",
+    }
+    rows = {r["id"]: r for r in detail["rows"]}
+    assert (rows["og"]["before"], rows["og"]["after"]) == ("PG", "BN")
+    assert (rows["sg"]["before"], rows["sg"]["after"]) == ("BN", "PG")
+    assert (rows["sp"]["before"], rows["sp"]["after"]) == ("BN", "BN")
+    assert rows["sg"] == {
+        "id": "sg",
+        "name": "Sub Guard",
+        "team": "LAL",
+        "status": None,
+        "opponent": "SAC",
+        "tip": datetime(2026, 11, 26, 20, 30, tzinfo=TZ).isoformat(),
+        "locked": False,
+        "rank": 30,
+        "allowed": ["PG", "BN"],
+        "before": "BN",
+        "after": "PG",
+    }
+    assert {k: v for k, v in detail.items() if k not in ("reasons", "rows")} == {
+        "account": "h2h",
+        "league": "L1",
+        "league_name": "L1",
+        "fdate": FDATE.isoformat(),
+        "shadow": True,
+        "moves": [
+            {"id": "og", "name": "Out Guard", "from": "PG", "to": "BN"},
+            {"id": "sg", "name": "Sub Guard", "from": "BN", "to": "PG"},
+        ],
+        "advice": None,
+        "notes_applied": [],
+        "kept": {"benched": [], "started": []},
+    }
+
+
+def live_out_sub(store, notes, alerts, synthetic) -> FakeSession:
+    league = syn_league()
+    before = synthetic.add(out_sub_page())
+    after = synthetic.add(out_sub_page(og="BN", sg="PG"))
+    session = FakeSession({url(league): [before, after]})
+    run(session, [league], store, notes, alerts)
+    return session
+
+
+def test_live_pass_logs_plan_detail_and_writes_as_before(
+    tmp_path, store, notes, alerts, synthetic, monkeypatch
+):
+    session = live_out_sub(store, notes, alerts, synthetic)
+    detail = detail_of(store)
+    assert detail["shadow"] is False and set(detail["reasons"]) == {"og", "sg"}
+    # The same pass with the log call taken out sends, saves and re-reads the same.
+    monkeypatch.setattr(runner._Pass, "_detail", lambda self, work, moves: None)
+    bare_store = StateStore(tmp_path / "bare.db")
+    try:
+        bare = live_out_sub(bare_store, notes, FakeAlerts(), synthetic)
+        assert bare.submitted == session.submitted
+        assert bare.fetched == session.fetched
+        assert bare_store.saved_lineup("L1", FDATE) == store.saved_lineup("L1", FDATE)
+        assert events(bare_store, "lineup_write") == events(store, "lineup_write")
+        assert events(bare_store, "plan_detail") == []
+    finally:
+        bare_store.close()
+    assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+
+
+def test_plan_with_problems_logs_no_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    page = replace(out_sub_page(), form=None)  # validate: "page has no lineup form"
+    session = FakeSession({url(league): synthetic.add(page)})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert events(store, "lineup_invalid") and events(store, "plan_detail") == []
+
+
+def test_plan_without_moves_logs_no_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    session = FakeSession({url(league): synthetic.add(swap_page("PG", "BN"))})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert events(store, "plan_detail") == []
+
+
+def test_held_alone_swap_logs_no_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    page = cade_allen_page(cade="BN", allen_tip=None, roster_illegal=True)
+    session = FakeSession({url(league): synthetic.add(page)})
+    run(session, [league], store, notes, alerts)
+    assert events(store, "plan_detail") == []
+
+
+def test_claude_reason_rides_along_with_the_detail(store, notes, alerts):
+    session = FakeSession({url(H2H_57007): h2h_57007_html()})
+    run(session, [H2H_57007], store, notes, alerts, SHADOW, FakeAdviser(store))
+    detail = detail_of(store)
+    assert detail["advice"] == "fit" and detail["league_name"] == H2H_57007.name
+    assert any(r.startswith("Claude: ") for r in detail["reasons"].values())
+
+
+def test_roto_detail_reads_pace_from_the_page(store, notes, alerts):
+    session = FakeSession({url(ROTO_83009): roto_83009_html()})
+    run(session, [ROTO_83009], store, notes, alerts, SHADOW)
+    detail = detail_of(store)
+    assert set(detail["reasons"]) == {m["id"] for m in detail["moves"]}
+
+
+def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("no reasons")
+
+    monkeypatch.setattr(runner, "reasons", boom)
+    session = live_out_sub(store, notes, alerts, synthetic)
+    assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+    (failed,) = events(store, "plan_detail_failed")
+    assert failed["error"] == "RuntimeError('no reasons')"
+    assert events(store, "plan_detail") == []
