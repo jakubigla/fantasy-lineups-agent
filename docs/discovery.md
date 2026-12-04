@@ -236,6 +236,9 @@ nothing in the fixtures. Careful: the Maximum Games legend contains
 "Once you **exceed the maximum**", one letter away from that pattern. Prefer checking a
 visible `#Alerts .Alert:not(.Hidden)` once real warning text is known.
 
+A player in IL who is not out does not stop Yahoo serving the lineup: in `h2h/team_57007.html`
+(2026-11-26) a `Q` player sits in IL, and the page has the `editroster` form and no warning.
+
 ### Roster-save message
 
 `p#top-rostersave-msg.rostersave-msg` holds a single space on GET. A second
