@@ -668,7 +668,9 @@ def forget_variations_seed(profile_dir: Path) -> None:
     key. A Local State Chrome can't read is left alone: Chrome discards it, seed and all."""
     profile = Path(profile_dir)
     for name in VARIATIONS_SEED_FILES:
-        (profile / name).unlink(missing_ok=True)
+        path = profile / name
+        if not path.is_dir():  # Chrome reads no seed from a directory, nor is one removed
+            path.unlink(missing_ok=True)
     local_state = profile / LOCAL_STATE
     try:
         loaded = json.loads(local_state.read_text(encoding="utf-8"))

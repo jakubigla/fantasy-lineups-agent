@@ -228,6 +228,13 @@ def test_forget_variations_seed_deletes_the_seed_files_and_keys_and_keeps_the_re
     }
 
 
+def test_forget_variations_seed_leaves_a_directory_of_a_seed_files_name(tmp_path):
+    (tmp_path / "Variations").mkdir()
+    (tmp_path / "VariationsSeedV2").write_bytes(b"x")
+    forget_variations_seed(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["Variations"]
+
+
 @pytest.mark.parametrize("local_state", [None, "{not json", "[1]"])
 def test_forget_variations_seed_leaves_a_missing_or_unreadable_local_state(tmp_path, local_state):
     (tmp_path / "VariationsSeedV2").write_bytes(b"x")
