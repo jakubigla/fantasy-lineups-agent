@@ -270,8 +270,9 @@ def test_a_league_with_nothing_judged_has_no_rate_but_counts_what_is_left(store)
     [
         ("todo", None, ["b"]),
         ("judged", None, ["a"]),
-        ("all", None, ["a", "b"]),
+        ("all", None, ["a", "b", "c"]),
         ("all", date(2026, 12, 5), ["b"]),
+        ("all", date(2026, 12, 3), ["c"]),
     ],
 )
 def test_select_filters_by_verdict_and_date(show, fdate, keys):
@@ -282,8 +283,23 @@ def test_select_filters_by_verdict_and_date(show, fdate, keys):
         )  # fmt: skip
 
     judged = model.Judged("agree", "", NOW)
-    cards = [card("a", date(2026, 12, 6), judged), card("b", date(2026, 12, 5), None)]
-    assert [c.key for c in model.select(cards, show, fdate)] == keys
+    cards = [
+        card("a", date(2026, 12, 6), judged),
+        card("b", date(2026, 12, 5), None),
+        card("c", date(2026, 12, 3), None),  # past: no longer to judge, still under All
+    ]
+    assert [c.key for c in model.select(cards, show, fdate, date(2026, 12, 4))] == keys
+
+
+def test_a_plan_for_a_past_fantasy_date_is_not_to_judge(store):
+    """NOW is 04:00 on Dec 4 in Los Angeles: Dec 4 is still to judge, Dec 3 is past."""
+    log(store, "plan_detail", {**detail([SIT, START]), "fdate": "2026-12-03"})
+    log(store, "plan_detail", {**detail([SIT, START]), "fdate": "2026-12-04"})
+    cp = build(store)
+    assert cp.today == date(2026, 12, 4)
+    assert cp.to_judge() == 1 and len(cp.cards) == 2
+    (r,) = cp.leagues
+    assert r.to_judge == 1
 
 
 def test_saved_on_yahoo_lists_verified_writes_and_kept_adds_newest_first(store):

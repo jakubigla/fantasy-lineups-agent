@@ -96,6 +96,7 @@ def cockpit(cards=(), saved=(), leagues=(), header=HEADER, judged=0, agreed=0) -
         leagues=tuple(leagues),
         fdates=tuple(sorted({c.fdate for c in cards}, reverse=True)),
         now=NOW,
+        today=NOW.date(),
     )
 
 

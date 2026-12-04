@@ -79,21 +79,23 @@ def _status() -> dict:
     return chat_server.status()
 
 
-def _local_tz() -> ZoneInfo:
+def _zones() -> tuple[ZoneInfo, ZoneInfo]:
+    """The owner's local zone and Yahoo's fantasy-day zone, from the config."""
     from lineups_agent.config import load_config
 
     try:
-        return ZoneInfo(load_config().local_tz)
+        cfg = load_config()
+        return ZoneInfo(cfg.local_tz), ZoneInfo(cfg.fantasy_day_tz)
     except Exception:  # noqa: BLE001 - a broken config still shows the page
-        return ZoneInfo("UTC")
+        return ZoneInfo("UTC"), model.FANTASY_TZ
 
 
 def load_cockpit(now: datetime) -> model.Cockpit:
     """The model from the state DB as it is now."""
-    tz = _local_tz()
+    tz, fantasy_tz = _zones()
     store = StateStore(paths.state_db())
     try:
-        snap = model.snapshot(store, _status(), now, tz)
+        snap = model.snapshot(store, _status(), now, tz, fantasy_tz)
     finally:
         store.close()
     return model.build(snap)

@@ -368,7 +368,7 @@ def _scoreline(cp: Cockpit, show: Show, fdate: date | None) -> str:
 
 
 def _would(cp: Cockpit, show: Show, fdate: date | None, back: str, now: datetime) -> str:
-    cards = select(cp.cards, show, fdate)
+    cards = select(cp.cards, show, fdate, cp.today)
     if not cards:
         empty = {
             "todo": "Nothing left to judge. New plans appear here after the agent's next pass.",

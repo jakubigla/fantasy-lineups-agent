@@ -24,6 +24,7 @@ from lineups_agent.state import StateStore
 
 # ponytail: two weeks of events per page view; a date picker over older nights if wanted
 WINDOW = timedelta(days=14)
+FANTASY_TZ = ZoneInfo("America/Los_Angeles")  # Yahoo's fantasy day, as config's default
 KINDS = (
     "plan_detail",
     "shadow_moves",
@@ -209,12 +210,13 @@ class Cockpit:
     leagues: tuple[Rate, ...]
     fdates: tuple[date, ...]  # newest first
     now: datetime  # local
+    today: date  # the fantasy date now: older plans can no longer happen
 
     def card(self, key: str) -> Card | None:
         return next((c for c in self.cards if c.key == key), None)
 
     def to_judge(self) -> int:
-        return sum(1 for c in self.cards if c.verdict is None)
+        return sum(1 for c in self.cards if _open(c, self.today))
 
 
 @dataclass(frozen=True)
@@ -228,9 +230,16 @@ class Snapshot:
     pages: dict[str, int]
     now: datetime
     tz: ZoneInfo
+    fantasy_tz: ZoneInfo = FANTASY_TZ
 
 
-def snapshot(store: StateStore, status: dict, now: datetime, tz: ZoneInfo) -> Snapshot:
+def snapshot(
+    store: StateStore,
+    status: dict,
+    now: datetime,
+    tz: ZoneInfo,
+    fantasy_tz: ZoneInfo = FANTASY_TZ,
+) -> Snapshot:
     """Read the cockpit's inputs from the state DB."""
     day = now.astimezone(tz).date()  # the page counters' day
     return Snapshot(
@@ -240,16 +249,27 @@ def snapshot(store: StateStore, status: dict, now: datetime, tz: ZoneInfo) -> Sn
         pages={a: store.count(f"pages:{a}", day) for a in ACCOUNTS},
         now=now,
         tz=tz,
+        fantasy_tz=fantasy_tz,
     )
 
 
-def select(cards: Iterable[Card], show: Show, fdate: date | None) -> list[Card]:
+def _open(card: Card, today: date) -> bool:
+    """Still to judge: no verdict, and its fantasy date has not passed. A past plan the
+    owner never judged stays under All."""
+    return card.verdict is None and card.fdate >= today
+
+
+def select(cards: Iterable[Card], show: Show, fdate: date | None, today: date) -> list[Card]:
     """The cards a filter shows: to judge, judged or all, on one fantasy date or all."""
     return [
         c
         for c in cards
         if (fdate is None or c.fdate == fdate)
-        and (show == "all" or (c.verdict is None) == (show == "todo"))
+        and (
+            show == "all"
+            or (show == "todo" and _open(c, today))
+            or (show == "judged" and c.verdict is not None)
+        )
     ]
 
 
@@ -264,7 +284,8 @@ def build(snap: Snapshot) -> Cockpit:
         *_add_cards(events, names, judged),
     ]
     cards.sort(key=lambda c: (-c.fdate.toordinal(), c.account, c.league_name.lower(), c.kind))
-    overall, leagues = _rates(snap.verdicts, cards, names)
+    today = snap.now.astimezone(snap.fantasy_tz).date()
+    overall, leagues = _rates(snap.verdicts, cards, names, today)
     return Cockpit(
         header=_header(snap, tz),
         cards=tuple(cards),
@@ -273,6 +294,7 @@ def build(snap: Snapshot) -> Cockpit:
         leagues=leagues,
         fdates=tuple(sorted({c.fdate for c in cards}, reverse=True)),
         now=snap.now.astimezone(tz),
+        today=today,
     )
 
 
@@ -516,7 +538,10 @@ def _saved(
 
 
 def _rates(
-    verdicts: Sequence[Verdict], cards: Sequence[Card], names: dict[tuple[str, str], str]
+    verdicts: Sequence[Verdict],
+    cards: Sequence[Card],
+    names: dict[tuple[str, str], str],
+    today: date,
 ) -> tuple[Rate, tuple[Rate, ...]]:
     judged: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0])
     for v in verdicts:
@@ -524,7 +549,7 @@ def _rates(
         tally[0] += 1
         tally[1] += v.verdict == "agree"
     for c in cards:
-        if c.verdict is None:
+        if _open(c, today):
             judged[(c.account, c.league)][2] += 1
     leagues = tuple(
         sorted(
