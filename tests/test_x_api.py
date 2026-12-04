@@ -699,3 +699,12 @@ def test_x_accounts_that_are_not_handles_say_so_rather_than_not_configured(store
                  timeline_accounts=("UnderdogNBA", "@bad"))  # fmt: skip
     assert len(some.latest(SINCE)) == 5
     assert some.health.line == "X: 5 posts, failed: not an X handle: '@bad'"
+
+
+def test_x_news_accounts_that_are_not_handles_say_so_rather_than_not_configured(store, token_file):
+    """V2-1: every news account mistyped (with the @), and no timeline accounts."""
+    t = Transport()
+    news = x_api(store, token_file, t, filtered_accounts=("@ShamsCharania",))
+    assert news.latest(SINCE) == ()
+    assert news.health.line == "X: failed: not an X handle: '@ShamsCharania'"
+    assert t.requests == []
