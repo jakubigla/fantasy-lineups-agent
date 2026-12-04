@@ -1,5 +1,6 @@
 """SQLite state store: saved lineups, the agent's fills, Claude answer cache,
-daily counters, event log, alert throttle, and small named values (signal cursors)."""
+daily counters, event log, alert throttle, small named values (signal cursors) and the
+owner's verdicts from the cockpit."""
 
 import json
 import sqlite3
@@ -8,7 +9,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from lineups_agent.models import Fills, Lineup
+from lineups_agent.models import Fills, Lineup, Verdict
 from lineups_agent.paths import Account
 
 SCHEMA_VERSION = 1
@@ -34,7 +35,12 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_at ON events (at_ts, id);
 CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, last_ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verdicts (
+    key TEXT PRIMARY KEY, kind TEXT NOT NULL, account TEXT NOT NULL, league TEXT NOT NULL,
+    fdate TEXT NOT NULL, verdict TEXT NOT NULL, note TEXT NOT NULL, at TEXT NOT NULL);
 """
+VERDICT_KINDS = ("lineup", "add")
+VERDICTS = ("agree", "disagree")
 
 
 def watch_pages(account: Account) -> str:
@@ -207,3 +213,33 @@ class StateStore:
                 self._db.execute("ROLLBACK")
                 raise
         return allowed
+
+    def set_verdict(self, v: Verdict) -> None:
+        """Store the owner's verdict on one decision, replacing an earlier one on its key."""
+        if v.kind not in VERDICT_KINDS or v.verdict not in VERDICTS:
+            raise ValueError(f"not a verdict: {v.kind!r} {v.verdict!r}")
+        self._write(
+            "INSERT OR REPLACE INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                v.key,
+                v.kind,
+                v.account,
+                v.league,
+                v.fdate.isoformat(),
+                v.verdict,
+                v.note,
+                _aware(v.at).isoformat(),
+            ),
+        )
+
+    def verdicts(self) -> list[Verdict]:
+        """Every verdict, oldest judged first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT key, kind, account, league, fdate, verdict, note, at FROM verdicts"
+            ).fetchall()
+        found = [
+            Verdict(k, kind, acct, lg, date.fromisoformat(fd), v, note, datetime.fromisoformat(at))
+            for k, kind, acct, lg, fd, v, note, at in rows
+        ]
+        return sorted(found, key=lambda v: v.at)

@@ -1793,3 +1793,240 @@ def test_a_failing_roster_hook_costs_no_lineup(store, notes, alerts):
     assert o.moves and o.problems == []
     (failed,) = events(store, "roster_hook_failed")
     assert failed["league"] == "83009" and "droppable file is broken" in failed["error"]
+
+
+# --- plan_detail: the why, recorded ----------------------------------------------
+
+
+def out_sub_page(og: str = "PG", sg: str = "BN", **kw) -> TeamPage:
+    """Out Guard (O) holds the one PG place; Sub Guard plays from BN; Spare has no game."""
+    rows = [
+        replace(make_row("og", ("PG", "BN"), slot=og, status="O", rank=10), name="Out Guard"),
+        replace(make_row("sg", ("PG", "BN"), slot=sg, tip="20:30", rank=30), name="Sub Guard"),
+        replace(make_row("sp", ("PG", "BN"), rank=40), name="Spare"),
+    ]
+    return form_page(rows, {"PG": 1, "BN": 3}, **kw)
+
+
+def detail_of(store) -> dict:
+    (detail,) = events(store, "plan_detail")
+    return detail
+
+
+def test_shadow_pass_logs_why_it_benches_the_out_player_and_starts_the_sub(
+    store, notes, alerts, synthetic
+):
+    league = syn_league()
+    session = FakeSession({url(league): synthetic.add(out_sub_page())})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert session.submitted == []  # shadow still writes nothing
+    detail = detail_of(store)
+    assert detail["reasons"] == {
+        "og": "out: O",
+        "sg": "plays vs SAC 20:30 (rank 30); fills in for Out Guard (out: O)",
+    }
+    rows = {r["id"]: r for r in detail["rows"]}
+    assert (rows["og"]["before"], rows["og"]["after"]) == ("PG", "BN")
+    assert (rows["sg"]["before"], rows["sg"]["after"]) == ("BN", "PG")
+    assert (rows["sp"]["before"], rows["sp"]["after"]) == ("BN", "BN")
+    assert rows["sg"] == {
+        "id": "sg",
+        "name": "Sub Guard",
+        "team": "LAL",
+        "status": None,
+        "opponent": "SAC",
+        "tip": datetime(2026, 11, 26, 20, 30, tzinfo=TZ).isoformat(),
+        "locked": False,
+        "rank": 30,
+        "allowed": ["PG", "BN"],
+        "before": "BN",
+        "after": "PG",
+    }
+    assert {k: v for k, v in detail.items() if k not in ("reasons", "rows")} == {
+        "account": "h2h",
+        "league": "L1",
+        "league_name": "L1",
+        "fdate": FDATE.isoformat(),
+        "shadow": True,
+        "moves": [
+            {"id": "og", "name": "Out Guard", "from": "PG", "to": "BN"},
+            {"id": "sg", "name": "Sub Guard", "from": "BN", "to": "PG"},
+        ],
+        "advice": None,
+        "notes_applied": [],
+        "kept": {"benched": [], "started": []},
+    }
+
+
+def live_out_sub(store, notes, alerts, synthetic) -> FakeSession:
+    league = syn_league()
+    before = synthetic.add(out_sub_page())
+    after = synthetic.add(out_sub_page(og="BN", sg="PG"))
+    session = FakeSession({url(league): [before, after]})
+    run(session, [league], store, notes, alerts)
+    return session
+
+
+def test_live_pass_logs_plan_detail_and_writes_as_before(
+    tmp_path, store, notes, alerts, synthetic, monkeypatch
+):
+    session = live_out_sub(store, notes, alerts, synthetic)
+    detail = detail_of(store)
+    assert detail["shadow"] is False and set(detail["reasons"]) == {"og", "sg"}
+    # The same pass with the log call taken out sends, saves and re-reads the same.
+    monkeypatch.setattr(runner._Pass, "_detail", lambda self, work, moves: None)
+    bare_store = StateStore(tmp_path / "bare.db")
+    try:
+        bare = live_out_sub(bare_store, notes, FakeAlerts(), synthetic)
+        assert bare.submitted == session.submitted
+        assert bare.fetched == session.fetched
+        assert bare_store.saved_lineup("L1", FDATE) == store.saved_lineup("L1", FDATE)
+        assert events(bare_store, "lineup_write") == events(store, "lineup_write")
+        assert events(bare_store, "plan_detail") == []
+    finally:
+        bare_store.close()
+    assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+
+
+def test_detail_carries_the_notes_applied_and_the_kept_choices(store, notes, alerts, synthetic):
+    # k: the user's hand start (BN when the agent saved); n: benched by a note; s: plays.
+    league = syn_league()
+    rows = [
+        make_row("k", ("PG", "BN"), slot="PG", tip="20:00", rank=50),
+        make_row("n", ("Util", "BN"), slot="Util", tip="20:00", rank=10),
+        make_row("s", ("Util", "BN"), tip="20:00", rank=30),
+    ]
+    store.save_lineup("L1", FDATE, {"k": "BN", "n": "Util", "s": "BN"})
+    notes.add("bench", "n", None, "rest him", FDATE)
+    session = FakeSession(
+        {url(league): synthetic.add(form_page(rows, {"PG": 1, "Util": 1, "BN": 2}))}
+    )
+    run(session, [league], store, notes, alerts, SHADOW)
+    detail = detail_of(store)
+    assert detail["notes_applied"] == ["rest him"]  # the note, not its id
+    assert detail["kept"] == {"benched": [], "started": ["k"]}
+    assert detail["reasons"]["n"] == "your bench note: rest him"
+
+
+def test_detail_knows_the_users_starters_from_the_fills(store, notes, alerts, synthetic):
+    # f was the agent's fill; r, the user's starter, plays again.
+    league = syn_league()
+    store.save_fills("L1", FDATE, Fills(frozenset({"f"}), frozenset({"r"})))
+    session = FakeSession({url(league): synthetic.add(fill_page("BN", "PG", "20:00"))})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert detail_of(store)["reasons"] == {
+        "f": "your starter r plays again",
+        "r": "your starter, back in; plays vs SAC 20:00 (rank 90)",
+    }
+
+
+def test_plan_with_problems_logs_no_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    page = replace(out_sub_page(), form=None)  # validate: "page has no lineup form"
+    session = FakeSession({url(league): synthetic.add(page)})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert events(store, "lineup_invalid") and events(store, "plan_detail") == []
+
+
+def test_plan_without_moves_logs_no_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    session = FakeSession({url(league): synthetic.add(swap_page("PG", "BN"))})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert events(store, "plan_detail") == []
+
+
+def test_held_alone_swap_logs_no_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    page = cade_allen_page(cade="BN", allen_tip=None, roster_illegal=True)
+    session = FakeSession({url(league): synthetic.add(page)})
+    run(session, [league], store, notes, alerts)
+    assert events(store, "plan_detail") == []
+
+
+def test_claude_reason_rides_along_with_the_detail(store, notes, alerts):
+    session = FakeSession({url(H2H_57007): h2h_57007_html()})
+    run(session, [H2H_57007], store, notes, alerts, SHADOW, FakeAdviser(store))
+    detail = detail_of(store)
+    assert detail["advice"] == "fit" and detail["league_name"] == H2H_57007.name
+    assert any(r.startswith("Claude: ") for r in detail["reasons"].values())
+
+
+def test_roto_detail_reads_pace_from_the_page(store, notes, alerts, synthetic):
+    # The agent's own fill holds Util, which is ahead of games-played pace.
+    league = roto_league()
+    store.save_fills("R1", FDATE, Fills(frozenset({"f"}), frozenset()))
+    rows = [make_row("f", ("Util", "BN"), slot="Util", tip="20:00", rank=120)]
+    page = form_page(rows, {"PG": 1, "Util": 1, "BN": 2}, league_id="R1")  # floor 150
+    session = FakeSession({url(league): synthetic.add(page, {"Util": (60, 82)})})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert detail_of(store)["reasons"] == {"f": "Util is ahead of games-played pace"}
+
+
+def test_detail_credits_claude_only_with_the_rules_plan_to_compare(
+    store, notes, alerts, monkeypatch
+):
+    seen = []
+    real = runner.reasons
+
+    def spy(page, plan, moves, answer, ctx):
+        seen.append(ctx.by_claude)
+        return real(page, plan, moves, answer, ctx)
+
+    monkeypatch.setattr(runner, "reasons", spy)
+    run(FakeSession({url(H2H_57007): h2h_57007_html()}), [H2H_57007], store, notes, alerts, SHADOW)
+    assert seen == [frozenset()]  # no answer: nothing is Claude's
+    seen.clear()
+    run(
+        FakeSession({url(H2H_57007): h2h_57007_html()}),
+        [H2H_57007],
+        store,
+        notes,
+        alerts,
+        SHADOW,
+        FakeAdviser(store),
+    )
+    (by_claude,) = seen
+    rules, advised = events(store, "plan_detail")
+    before = {r["id"]: r["after"] for r in rules["rows"]}
+    after = {r["id"]: r["after"] for r in advised["rows"]}
+    active = runner._is_active
+    # the oracle: the two passes' own logged lineups, in or out of the lineup
+    assert by_claude == {p for p in after if active(after[p]) != active(before.get(p))}
+    assert by_claude
+    claude = {p for p, r in advised["reasons"].items() if r.startswith("Claude: ")}
+    assert claude and claude <= by_claude  # each Claude reason is a player the answer moved
+
+
+def test_a_move_between_active_slots_is_never_claudes():
+    rules = {"a": "Util", "b": "BN", "c": "PG", "d": "IL"}
+    lineup = {"a": "PG", "b": "Util", "c": "BN", "d": "IL"}
+    assert runner._by_claude(lineup, rules) == {"b", "c"}
+    assert runner._by_claude(lineup, None) == frozenset()
+
+
+def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("no reasons")
+
+    monkeypatch.setattr(runner, "reasons", boom)
+    session = live_out_sub(store, notes, alerts, synthetic)
+    assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+    (failed,) = events(store, "plan_detail_failed")
+    assert failed["error"] == "RuntimeError('no reasons')"
+    assert events(store, "plan_detail") == []
+
+
+def test_a_store_that_cannot_log_the_detail_costs_no_lineup(
+    store, notes, alerts, synthetic, monkeypatch
+):
+    real = store.log
+
+    def log(kind, payload, now):
+        if kind.startswith("plan_detail"):
+            raise RuntimeError("database is locked")
+        real(kind, payload, now)
+
+    monkeypatch.setattr(store, "log", log)
+    session = live_out_sub(store, notes, alerts, synthetic)
+    assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+    assert store.saved_lineup("L1", FDATE) == {"og": "BN", "sg": "PG", "sp": "BN"}

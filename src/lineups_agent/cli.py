@@ -1,6 +1,6 @@
 """Command line entry point (``lineups``): login, discover, run-once, adds-once,
-daemon, status, mode, adds-mode, adds-replay, notes, droppable, install/uninstall and
-chat-serve."""
+daemon, status, mode, adds-mode, adds-replay, notes, droppable, install/uninstall,
+chat-serve and dashboard."""
 
 from __future__ import annotations
 
@@ -77,6 +77,8 @@ def _parser() -> argparse.ArgumentParser:
     adds.add_argument("--out", type=Path, default=None, help="where to keep the pages read")
     sub.add_parser("daemon", help="run the always-on loop")
     sub.add_parser("status", help="show mode, heartbeat, logins and alerts")
+    dash = sub.add_parser("dashboard", help="open the local cockpit to judge the agent's decisions")
+    dash.add_argument("--no-open", action="store_true", help="print the URL, open no browser")
     mode = sub.add_parser("mode", help="switch between shadow and live")
     mode.add_argument("mode", choices=("shadow", "live"))
     adds_mode = sub.add_parser(
@@ -449,6 +451,20 @@ def _status() -> int:
     return 0
 
 
+def _dashboard(open_browser: bool) -> int:
+    from lineups_agent.dashboard.launch import open_dashboard
+
+    r = open_dashboard(open_browser)
+    if "error" in r:
+        print(f"error: {r['error']}")
+        return 1
+    how = "reused the running cockpit" if r["reused"] else "started the cockpit"
+    print(f"{how}: {r['url']}")
+    if r["opened"]:
+        print("opened in your browser")
+    return 0
+
+
 def _daemon_line(d: Any) -> str:
     """``status()``'s daemon as one line: running, busy with a step, hung, or not running."""
     if not isinstance(d, dict):
@@ -658,6 +674,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         return daemon.main()
     if args.command == "status":
         return _status()
+    if args.command == "dashboard":
+        return _dashboard(not args.no_open)
     if args.command == "mode":
         return _mode(args.mode)
     if args.command == "adds-mode":

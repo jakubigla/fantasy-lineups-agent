@@ -341,3 +341,54 @@ def test_status_shows_the_sessions_chrome_against_the_tested_one(monkeypatch):
     chrome = cs.status()["chrome"]
     assert chrome["version"] == "159.0.1.2"
     assert "last passed on Chrome 158" in chrome["untested"]
+
+
+def test_open_dashboard_starts_the_cockpit_opens_the_browser_and_returns_the_url(monkeypatch):
+    import threading
+
+    from lineups_agent.dashboard import launch, server
+
+    started: list[server.CockpitServer] = []
+
+    def start() -> int:  # the detached process, faked: a server in a thread
+        httpd = server.CockpitServer("token-1")
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}).start()
+        started.append(httpd)
+        state = server.ServerState(4242, httpd.port, httpd.token, "2026-12-04T12:00:00+00:00")
+        server.write_state(paths.dashboard_file(), state)
+        return 4242
+
+    opened: list[str] = []
+    monkeypatch.setattr(launch, "start_server", start)
+    monkeypatch.setattr(launch.webbrowser, "open", lambda url: opened.append(url) or True)
+    try:
+        first = cs.open_dashboard()
+        again = cs.open_dashboard()
+    finally:
+        for httpd in started:
+            httpd.shutdown()
+            httpd.server_close()
+    url = f"http://127.0.0.1:{started[0].port}/open?token=token-1"
+    assert first == {"url": url, "reused": False, "opened": True}
+    assert again == {"url": url, "reused": True, "opened": True}
+    assert opened == [url, url] and len(started) == 1
+
+
+def test_open_dashboard_reports_an_error_without_raising(monkeypatch):
+    from lineups_agent.dashboard import launch
+
+    def boom():
+        raise RuntimeError("the dashboard server did not start")
+
+    monkeypatch.setattr(launch, "ensure", boom)
+    assert cs.open_dashboard() == {"error": "the dashboard server did not start"}
+
+
+def test_the_dashboard_does_not_load_the_browser_package():
+    code = (
+        "import sys, lineups_agent.dashboard.launch, lineups_agent.dashboard.server;"
+        "bad=[m for m in sys.modules if m.startswith('lineups_agent.browser') or m.startswith('playwright')];"
+        "print(bad); sys.exit(1 if bad else 0)"
+    )
+    r = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

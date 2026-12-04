@@ -1,8 +1,9 @@
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from lineups_agent.models import Fills
+from lineups_agent.models import Fills, Verdict
 from lineups_agent.state import StateStore, watch_pages
 
 D1 = date(2026, 11, 26)
@@ -163,3 +164,45 @@ def test_the_lineups_reserve_is_their_most_in_a_day_this_week_plus_a_margin(
     store.bump("pages:roto", today - timedelta(days=3), 60)  # a quieter day
     assert store.lineup_reserve("roto", today, floor=120, margin=40) == reserve
     assert store.lineup_reserve("h2h", today, floor=120, margin=40) == 120  # per account
+
+
+def _verdict(key="lineup|h2h|1001|2026-11-26|1:PG>BN", verdict="agree", note="", hour=12):
+    return Verdict(
+        key,
+        "lineup",
+        "h2h",
+        "1001",
+        D1,
+        verdict,
+        note,
+        T0.replace(hour=hour),  # type: ignore[arg-type]
+    )
+
+
+def test_a_verdict_round_trips_and_a_second_one_on_its_key_replaces_it(tmp_path):
+    path = tmp_path / "state.sqlite3"
+    s = StateStore(path)
+    s.set_verdict(_verdict(hour=12))
+    s.set_verdict(_verdict(key="add|roto|1002|2026-11-26|7|", hour=11))
+    s.set_verdict(_verdict(verdict="disagree", note="I'd start him", hour=13))
+    s.close()
+    again = StateStore(path)  # the table survives a reopen
+    found = again.verdicts()
+    again.close()
+    assert [(v.key, v.verdict, v.note) for v in found] == [
+        ("add|roto|1002|2026-11-26|7|", "agree", ""),
+        ("lineup|h2h|1001|2026-11-26|1:PG>BN", "disagree", "I'd start him"),
+    ]
+    assert found[1].fdate == D1 and found[1].at == T0.replace(hour=13)
+
+
+@pytest.mark.parametrize("field", ["kind", "verdict"])
+def test_a_verdict_of_an_unknown_kind_or_value_is_refused(store, field):
+    with pytest.raises(ValueError):
+        store.set_verdict(replace(_verdict(), **{field: "maybe"}))
+    assert store.verdicts() == []
+
+
+def test_a_verdict_needs_an_aware_time(store):
+    with pytest.raises(ValueError):
+        store.set_verdict(replace(_verdict(), at=datetime(2026, 11, 26, 12)))

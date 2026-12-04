@@ -41,12 +41,17 @@ __all__ = [
     "SocialPost",
     "TeamPage",
     "TrendPlayer",
+    "Verdict",
+    "VerdictKind",
+    "VerdictValue",
 ]
 
 ScoringKind = Literal["h2h", "roto"]
 ChoiceKind = Literal["overflow", "late_swap", "roto_margin"]
 EventKind = Literal["starter_out", "returning", "lineup_change", "breakout", "trending"]
 Availability = Literal["FA", "W"]
+VerdictKind = Literal["lineup", "add"]
+VerdictValue = Literal["agree", "disagree"]
 
 IL_SLOTS = frozenset({"IL", "IL+"})
 BENCH = "BN"
@@ -412,3 +417,18 @@ def _gain_line(g: Gain, without: str) -> str:
         f"{g.name}: {stats} per game over {g.games_without} games without {without} "
         f"(vs {g.games_with} with), {g.confidence} confidence"
     )
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """The owner's judgment of one decision in the cockpit. ``key`` is the decision's
+    identity (``dashboard.model``'s ``lineup_key``, ``add_key``): a changed plan is a new key."""
+
+    key: str
+    kind: VerdictKind
+    account: Account
+    league: str
+    fdate: date
+    verdict: VerdictValue
+    note: str
+    at: datetime

@@ -104,6 +104,27 @@ day's budget.
 scores after a restart), or `not running`: gone, or hung in one step for longer than a whole
 day's Yahoo pages could take (`[limits]`, at least two hours), which a restart clears.
 
+## Judge it in the cockpit
+
+The cockpit is a local page where you go through what the agent would do (shadow) or did (live)
+and say whether you'd have done it. Ask Claude to *"open the dashboard"*, or run:
+
+```sh
+uv run lineups dashboard             # opens your browser; --no-open prints the URL
+```
+
+- **Would do:** one card per league and fantasy date, newest first, and one per roto add. Each
+  move has its reason (no game, out, rank, your note, Claude's pick) and the roster before and
+  after, with each player's game, status and rank. Press **Agree** or **I'd do it differently**,
+  with an optional note. A plan the agent changes after you judged it comes back as a new card.
+- **Saved on Yahoo:** the lineups and adds it actually saved.
+- **By league:** your agreement rate per league and overall: your evidence for going live.
+
+At the top: the mode, the daemon, both logins, Claude calls and Yahoo pages used today, and only
+the alerts you must act on. The page is served from your Mac only (127.0.0.1, opened by a private
+link), works offline, never touches Yahoo, and stops after two hours unused. Your verdicts are kept
+in the local state DB and change nothing the agent does.
+
 ## Talk to it
 
 The `fantasy-lineups` plugin lets you talk to the agent from any Claude Code session. Its tools
@@ -115,6 +136,7 @@ touch only local files, never Yahoo.
 - *"What did the lineup agent do last night?"*
 - *"Lineup status."* / *"Is the lineup agent running?"*
 - *"Go live."* / *"Back to shadow."*
+- *"Open the dashboard."* / *"Show me what you'd do."*
 
 | Tool | What it does |
 |---|---|
@@ -124,6 +146,7 @@ touch only local files, never Yahoo.
 | `status` | Mode, daemon heartbeat, last login per account, Claude calls today, the sessions' Chrome against the tested one, alerts (24 h) |
 | `last_night` | The latest nightly summary |
 | `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
+| `open_dashboard` | Open the cockpit in your browser (starting its local server if needed) and return its URL |
 
 Notes work from the terminal too:
 

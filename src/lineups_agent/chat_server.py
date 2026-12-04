@@ -1,5 +1,5 @@
 """MCP server (stdio) for talking to the lineup agent: notes, the droppable list, status,
-last night, mode.
+last night, mode, and opening the cockpit.
 
 Local files and the state database only. It has no tool that touches Yahoo and it
 must never import the browser package (a test pins that).
@@ -310,6 +310,17 @@ def set_mode(mode: str, target: str = "lineups") -> dict:
         # The lineups mode governs lineup saves only: say what the adds keep doing.
         message += f" {ADDS_OWN_MODE.format(adds=adds)}"
     return {"target": "lineups", "mode": mode, "message": message}
+
+
+@mcp.tool()
+def open_dashboard() -> dict:
+    """Open the cockpit in the user's browser: every lineup move and roto add the agent would
+    make (shadow) or made (live), with its reasons and the roster before and after, for the
+    user to judge (Agree / I'd do it differently). Starts its local server if none runs and
+    returns the URL. Reads and writes local state only, never Yahoo."""
+    from lineups_agent.dashboard.launch import open_dashboard as _open
+
+    return _open()
 
 
 def serve() -> None:

@@ -6,6 +6,7 @@ an unexpected error in one league is logged as ``league_error``, alerted as
 ``error:<league>``, and the pass goes on with the next league.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -29,6 +30,7 @@ from lineups_agent.browser.session import (
 )
 from lineups_agent.config import Config
 from lineups_agent.engine.eligibility import OUT_STATUSES
+from lineups_agent.engine.explain import Context, detail_rows, reasons
 from lineups_agent.engine.h2h import KEPT_OVERRIDE, plan_h2h
 from lineups_agent.engine.il_swaps import (
     editable_ids,
@@ -217,6 +219,17 @@ def _is_active(slot: str | None) -> bool:
     return slot is not None and slot != BENCH and slot not in IL_SLOTS
 
 
+def _by_claude(lineup: Lineup, rules: Lineup | None) -> frozenset[str]:
+    """Players Claude's answer put in or kept out of the lineup: active in the plan and
+    not in the plan without the answer, or the other way round. A move between two
+    active slots is the slots' fit, not his."""
+    if rules is None:
+        return frozenset()
+    return frozenset(
+        p for p, slot in lineup.items() if _is_active(slot) != _is_active(rules.get(p))
+    )
+
+
 def _editable(page: TeamPage) -> list[str]:
     return editable_ids(page)
 
@@ -278,6 +291,7 @@ class _Work:
     plan: Plan
     answer: AdviceAnswer | None = None
     fallback_reason: str | None = None
+    rules: Lineup | None = None  # the plan without Claude's answer, once the answer replanned it
 
 
 @dataclass(frozen=True)
@@ -744,7 +758,9 @@ class _Pass:
             if w.answer is None:
                 continue
             try:
+                rules = w.plan.lineup
                 w.plan, w.page = self._plan(w.target, w.page, w.saved, w.answer, w.starters)
+                w.rules = rules
                 w.fallback_reason = None
             except Exception as exc:  # noqa: BLE001 - keep the rules plan
                 self._log(
@@ -868,6 +884,8 @@ class _Pass:
             alone = _held_alone([*idle, *sitting], moves)
             idle = idle if alone else ()
             sits = frozenset(s.il_id for s in sitting) if alone else frozenset()
+        if moves and not problems and not alone:
+            self._detail(work, moves)
         if alone:
             moves = []  # nothing to save
         elif problems:
@@ -916,6 +934,48 @@ class _Pass:
             for r in work.page.rows
             if r.yahoo_id in idle_ids or r.yahoo_id in sits
         ]
+
+    def _detail(self, work: _Work, moves: Sequence[Move]) -> None:
+        """Log ``plan_detail``: the plan about to be shadowed or written, the roster
+        before and after, and why each move happens. It only reads; an error in it,
+        logging included, is logged if it can be and never stops the save."""
+        t, plan, page = work.target, work.plan, work.page
+        try:
+            pace = self._pace(t)
+            ctx = Context(
+                now=self.now,
+                starters=work.starters,
+                notes=self.notes.active(t.fdate, t.league.league_id),
+                ahead=frozenset(s for s, v in pace["slots"].items() if v[2]) if pace else (),
+                by_claude=_by_claude(plan.lineup, work.rules),
+            )
+            texts = {str(n.id): n.text for n in ctx.notes}
+            payload = {
+                "league": t.league.league_id,
+                "league_name": t.league.name,
+                "fdate": t.fdate.isoformat(),
+                "shadow": self.shadow,
+                "moves": _moves_json(moves),
+                "rows": detail_rows(page, plan.lineup),
+                "reasons": reasons(page, plan, moves, work.answer, ctx),
+                "advice": work.answer.reason if work.answer is not None else None,
+                "notes_applied": [texts.get(i, i) for i in plan.notes_applied],
+                "kept": {
+                    "benched": sorted(plan.kept.benched),
+                    "started": sorted(plan.kept.started),
+                },
+            }
+            self._log("plan_detail", payload)
+        except Exception as exc:  # noqa: BLE001 - the why never costs a lineup
+            with contextlib.suppress(Exception):
+                self._log(
+                    "plan_detail_failed",
+                    {
+                        "league": t.league.league_id,
+                        "fdate": t.fdate.isoformat(),
+                        "error": repr(exc),
+                    },
+                )
 
     def _note_held(self) -> None:
         """A summary line for each swap held this pass. A player with no game gets

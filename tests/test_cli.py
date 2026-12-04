@@ -472,3 +472,40 @@ def test_adds_replay_prints_each_pass_and_asks_claude_only_with_the_flag(monkeyp
     assert history == () and adviser is None and timeout_s == 180
     assert cli.main(["adds-replay", "2026-11-28", "--claude"]) == 0
     assert isinstance(asked[1][3], AddAdviser) and asked[1][3]._cap == 10
+
+
+@pytest.mark.parametrize(
+    ("argv", "result", "lines"),
+    [
+        (
+            ["dashboard"],
+            {"url": "http://127.0.0.1:5/open?token=t", "reused": False, "opened": True},
+            ["started the cockpit: http://127.0.0.1:5/open?token=t", "opened in your browser"],
+        ),
+        (
+            ["dashboard", "--no-open"],
+            {"url": "http://127.0.0.1:5/open?token=t", "reused": True, "opened": False},
+            ["reused the running cockpit: http://127.0.0.1:5/open?token=t"],
+        ),
+    ],
+)
+def test_dashboard_starts_or_reuses_the_cockpit_and_prints_its_url(
+    monkeypatch, capsys, argv, result, lines
+):
+    from lineups_agent.dashboard import launch
+
+    seen = []
+    monkeypatch.setattr(
+        launch, "open_dashboard", lambda open_browser: seen.append(open_browser) or result
+    )
+    assert cli.main(argv) == 0
+    assert capsys.readouterr().out.splitlines() == lines
+    assert seen == ["--no-open" not in argv]
+
+
+def test_dashboard_prints_an_error_and_fails(monkeypatch, capsys):
+    from lineups_agent.dashboard import launch
+
+    monkeypatch.setattr(launch, "open_dashboard", lambda open_browser: {"error": "no server"})
+    assert cli.main(["dashboard", "--no-open"]) == 1
+    assert capsys.readouterr().out == "error: no server\n"

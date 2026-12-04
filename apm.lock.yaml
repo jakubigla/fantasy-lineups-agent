@@ -577,7 +577,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:4eee257236747d013d3c18d32edd814e162a1b4e5d5bab42fd95269d8072d090
+  content_hash: sha256:c9c9b55b4c313e432bc8df7ea8d78fb5f0c5d31100462ec392ff8e56f9cecd69
 - kind: project-relative
   target: claude
   value: .claude/rules/project.md
@@ -3155,7 +3155,7 @@ local_deployed_file_hashes:
   .claude/rules/commands.md: sha256:58143bb9e2dffd6be22fa73fb621323d565a166af83ef82e3c01a731562b11d8
   .claude/rules/conventions.md: sha256:6260917dcacbaeb44f2fbaa424f547bc978dd6d8c3a3d359d7be4b3a36d1aafb
   .claude/rules/design.md: sha256:86839abd362b571b68cf388225dfbd097a9fbe77b8ce428ff65ff59ed3e25bbd
-  .claude/rules/overview.md: sha256:4eee257236747d013d3c18d32edd814e162a1b4e5d5bab42fd95269d8072d090
+  .claude/rules/overview.md: sha256:c9c9b55b4c313e432bc8df7ea8d78fb5f0c5d31100462ec392ff8e56f9cecd69
   .claude/rules/project.md: sha256:07595c3777082e74146fb50ae01ec32513ab719b67ae0ee9647cbe8cb013b6d3
   .claude/rules/safety.md: sha256:5a91e3ad81e8e40517721dc0e3c843df2d13fa0a09e066723dac8364beb46866
   .claude/rules/tests.md: sha256:ca3be99e7326f0f207a25226ff726ea476022e80d12123addc3f212b0cbe392c
