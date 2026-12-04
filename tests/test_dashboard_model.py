@@ -786,3 +786,47 @@ def test_a_save_a_live_card_already_tags_is_not_listed_twice(store):
     assert cp.league("h2h", "1001").lineup[0].outcome == "on_yahoo"
     assert [[m.name for m in s.moves] for s in cp.league("h2h", "1001").saves] == [["Player C"]]
     assert len(cp.league("h2h", "1002").saves) == 1
+
+
+# --- the night's sources (#74) -----------------------------------------------------------
+
+X_OK = {"source": "X", "status": "ok", "count": 35, "reason": ""}
+X_DOWN = {"source": "X", "status": "failed", "count": 0, "reason": "could not read @a: HTTP 503"}
+REDDIT_OFF = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"}
+BLUESKY_NONE = {"source": "Bluesky", "status": "not configured", "count": 0, "reason": ""}
+
+
+def sources(store, fdate, lines, minutes):
+    log(store, "adds_sources", {"fdate": fdate, "sources": lines}, minutes, "roto")
+
+
+def test_the_nights_sources_show_each_latest_line_and_any_failure_earlier_that_night(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
+    sources(store, "2026-12-05", [X_DOWN], minutes=-60)  # another night: not this one's
+    sources(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=0)
+    sources(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=15)
+    sources(store, FD, [X_OK, REDDIT_OFF, BLUESKY_NONE, {"source": "BBM"}], minutes=30)
+    cp = build(store)
+    got = {v.health.source: v for v in cp.sources}
+    assert [v.health.line for v in cp.sources] == [
+        "X: 35 posts",
+        "Reddit: off: no API key",
+        "Bluesky: not configured",
+    ]
+    x = got["X"]
+    assert x.at == (NOW - timedelta(hours=2, minutes=-30)).astimezone(TZ)
+    assert [(f.line, f.passes) for f in x.earlier] == [
+        ("X: failed: could not read @a: HTTP 503", 2)
+    ]
+    assert x.earlier[0].last == (NOW - timedelta(hours=2, minutes=-15)).astimezone(TZ)
+    assert got["Reddit"].health.failing and got["Reddit"].earlier == ()  # the same line all night
+
+
+def test_without_a_decided_night_the_sources_are_the_latest_nights(store):
+    sources(store, "2026-12-05", [X_DOWN], minutes=0)
+    sources(store, FD, [X_OK], minutes=10)
+    assert [v.health.line for v in build(store).sources] == ["X: 35 posts"]
+
+
+def test_no_source_line_means_no_sources(store):
+    assert build(store).sources == ()

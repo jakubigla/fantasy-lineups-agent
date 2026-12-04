@@ -313,10 +313,11 @@ def test_an_empty_droppable_list_still_allows_an_add_into_an_open_spot():
 
 
 def test_a_source_that_raises_gives_no_posts():
+    """It costs only its own posts (``collect``, #74): the other source's still go in."""
     fake = FakeAdviser(answer())
     decision = decide(fake, sources=[Source(fail=True), Source(post("Kel'el Ware starts"))])
     assert decision.add == WARE
-    assert fake.packets[0]["posts"] == []
+    assert [p["untrusted_text"] for p in fake.packets[0]["posts"]] == ["Kel'el Ware starts"]
 
 
 # --- the packet ----------------------------------------------------------------------------

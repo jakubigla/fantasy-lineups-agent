@@ -23,6 +23,10 @@ owner sets the same limit in X's console, so X refuses calls (402) even if this 
 
 The token is read from ``x_bearer_token_file`` and goes only into the Authorization header: it
 is never logged and never in an error. Any failure logs one line and gives no posts.
+
+``health`` says what the last ``latest`` gave: ``not configured`` without accounts or a token
+file, ``off`` with no token in the file or the budget reached, else the posts, or the poll's
+first failure.
 """
 
 import logging
@@ -37,6 +41,15 @@ from urllib.parse import urlencode
 from lineups_agent.config import AddsConfig
 from lineups_agent.models import SocialPost
 from lineups_agent.notify import Alerts
+from lineups_agent.signals.health import (
+    FAILED,
+    NOT_CONFIGURED,
+    OFF,
+    HealthStatus,
+    SourceHealth,
+    first_line,
+    report,
+)
 from lineups_agent.signals.http import SourceError, Transport, get_json
 from lineups_agent.state import StateStore
 
@@ -64,6 +77,7 @@ SEARCH_WINDOW = timedelta(days=7)  # recent search's start_time must fall within
 SINCE_ID_MARGIN = timedelta(hours=1)
 # X ids are snowflakes: milliseconds since this epoch, shifted left 22 bits.
 _SNOWFLAKE_EPOCH_MS = 1288834974657
+BUDGET_OFF = "monthly budget reached"  # the health line's reason
 BUDGET_REACHED = "x:budget_reached"  # the state DB key holding the month the budget ran out
 # Monthly counters in the state DB, keyed by the month's first day.
 POSTS = "x_posts"
@@ -91,6 +105,8 @@ class _Stop(Exception):
 
 
 class XApi:
+    name = "X"
+
     def __init__(
         self,
         settings: XSettings,
@@ -105,6 +121,7 @@ class XApi:
         self._timeout_s = timeout_s
         self._transport = transport
         self._now = now
+        self.health: SourceHealth | None = None  # the last ``latest``'s
 
     @classmethod
     def from_config(
@@ -126,14 +143,25 @@ class XApi:
         timeline = _valid(self._settings.timeline_accounts)
         filtered = _valid(self._settings.filtered_accounts)
         if not (timeline or filtered):
+            self.health = SourceHealth(self.name, NOT_CONFIGURED)
             return ()
         now = self._now().astimezone(UTC)
         if self._store.value(BUDGET_REACHED) == now.date().replace(day=1).isoformat():
             log.warning("x: monthly budget reached; X waits for next month")
+            self.health = SourceHealth(self.name, OFF, reason=BUDGET_OFF)
             return ()
-        token = read_token(self._settings.token_file)
+        token_file = self._settings.token_file
+        token = read_token(token_file)
         if token is None:
             log.warning("x: no bearer token in the configured file")
+            # A token file without a token is off; no file at all (the default path names
+            # one), X was never set up.
+            there = token_file is not None and token_file.expanduser().exists()
+            self.health = (
+                SourceHealth(self.name, OFF, reason="no bearer token")
+                if there
+                else SourceHealth(self.name, NOT_CONFIGURED)
+            )
             return ()
         poll = _Poll(self, token, now)
         posts: list[SocialPost] = []
@@ -148,6 +176,7 @@ class XApi:
         except _Stop:
             pass
         fresh = [p for p in posts if p.posted_at >= since]
+        self.health = report(self.name, len(fresh), poll.problems)
         return tuple(sorted(fresh, key=lambda p: p.posted_at, reverse=True))
 
 
@@ -161,6 +190,7 @@ class _Poll:
         self.token = token
         self.now = now
         self.month = now.date().replace(day=1)
+        self.problems: list[tuple[HealthStatus, str]] = []  # for ``XApi.health``
 
     # --- calls ---------------------------------------------------------------------------
 
@@ -295,6 +325,7 @@ class _Poll:
         log.warning(
             "x: monthly budget $%.2f reached ($%.2f spent); X waits for next month", budget, spent
         )
+        self.problems.append((OFF, BUDGET_OFF))
         # Once per month: from now on ``latest`` returns before any call until the 1st.
         month = self.month.isoformat()
         self.store.set_value(BUDGET_REACHED, month)
@@ -308,6 +339,7 @@ class _Poll:
 
     def failed(self, what: str, e: SourceError, note: str = "") -> None:
         log.warning("x: could not %s: %s%s", what, e, note)
+        self.problems.append((FAILED, first_line(f"could not {what}: {e}")))
         if e.status in _STOP:
             raise _Stop from None
 

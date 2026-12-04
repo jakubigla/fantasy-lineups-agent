@@ -315,6 +315,7 @@ def test_status_shows_the_last_watch_pass_and_the_add_calls():
         "claude_cap": 10,
         "last_watch_pass": None,
         "pages": {"watch_today": 0, "roto_today": 0, "cap": 400, "reserve": 120},
+        "sources": None,
     }
     st = StateStore(paths.state_db())
     st.set_value("adds:last_pass", '{"at": "2026-12-03T02:14:00+01:00", "result": "ok"}')
@@ -392,3 +393,18 @@ def test_the_dashboard_does_not_load_the_browser_package():
     )
     r = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_status_names_what_each_source_gave_the_last_watch_pass_that_read_them():
+    now = datetime.now(UTC)
+    off = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-03", "sources": [off]}, now - timedelta(days=8))
+    assert cs.status()["adds"]["sources"] is None  # older than a week
+    ok = {"source": "X", "status": "ok", "count": 35, "reason": ""}
+    st.log("adds_sources", {"fdate": "2026-12-03", "sources": [ok]}, now - timedelta(hours=2))
+    st.log("adds_sources", {"fdate": "2026-12-03", "sources": [ok, off]}, now - timedelta(hours=1))
+    st.close()
+    sources = cs.status()["adds"]["sources"]
+    assert sources["lines"] == [ok, off]
+    assert datetime.fromisoformat(sources["at"]) == now - timedelta(hours=1)

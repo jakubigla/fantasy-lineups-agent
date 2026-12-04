@@ -55,6 +55,7 @@ from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
 from lineups_agent.models import AddAnswer, Event, SocialPost
 from lineups_agent.scheduler import Slate
+from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore, watch_pages
@@ -2813,3 +2814,53 @@ def test_a_night_shaped_like_2026_12_03_reads_under_120_pages_and_decides_the_sa
     assert night == each_pass
     adds = [(lid, add.name) for p in night for lid, add, _, _ in p if add is not None]
     assert adds == [("2902", "Kyle Kuzma"), ("51005", "Kyle Kuzma")]
+
+
+# --- source health (#74) -----------------------------------------------------------------
+
+
+def test_a_key_file_without_the_key_is_recorded_as_reddit_off(home):
+    """3 Dec: every pass logged `scrapecreators: no API key in the configured key file`."""
+    key_file = home / "scrapecreators.env"
+    key_file.write_text("OTHER=1\n")
+    adds = replace(SHADOW.adds, subreddits=["fantasybball"], scrapecreators_key_file=str(key_file))
+    w = World(home, posts=(post(30),))
+    result = w.run(cfg=replace(SHADOW, adds=adds))
+    assert [h.line for h in result.source_health] == [
+        "Bluesky: 20 posts",
+        "Reddit: off: no API key",
+    ]  # the X stub reports no line
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    out = json.loads((folder / "result.json").read_text())
+    assert [h["line"] for h in out["source_health"]] == [
+        "Bluesky: 20 posts",
+        "Reddit: off: no API key",
+    ]
+    (event,) = w.store.events(NOW - timedelta(hours=1), [health.EVENT])
+    assert event["payload"]["fdate"] == FDATE.isoformat()
+    assert event["payload"]["account"] == "roto"
+    assert [h["line"] for h in event["payload"]["sources"]] == [
+        "Bluesky: 20 posts",
+        "Reddit: off: no API key",
+    ]
+
+
+def test_a_source_that_raises_is_recorded_as_failed(home):
+    class Broken:
+        name = "X"
+
+        def latest(self, since):
+            raise RuntimeError("broke its promise")
+
+    w = World(home, x_sources={"api": lambda adds, store, transport=None: Broken()})
+    lines = [h.line for h in w.run().source_health]
+    assert lines[0] == "X: failed: broke its promise"
+
+
+def test_a_pass_that_yields_before_its_sources_logs_no_source_line(home):
+    w = World(home)
+    result = w.run(must_yield=lambda: True)
+    assert result.result == "yielded" and result.source_health == ()
+    assert w.store.events(NOW - timedelta(hours=1), [health.EVENT]) == []
+    out = json.loads(next((home / "nights").glob("*/*/result.json")).read_text())
+    assert out["source_health"] == []

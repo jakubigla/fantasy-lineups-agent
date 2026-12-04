@@ -22,6 +22,7 @@ from lineups_agent.config import set_mode as _set_mode
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.notes import Note, NotesStore
 from lineups_agent.scheduler import fantasy_date
+from lineups_agent.signals import health
 from lineups_agent.state import StateStore, watch_pages
 
 HEARTBEAT_MAX_AGE_S = 300
@@ -201,6 +202,7 @@ def daemon_state(beat: dict | None, now: datetime, hung_after: int) -> Any:
 def status() -> dict:
     """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
     adds watch passes' Yahoo pages today against the roto budget and the lineups' reserve,
+    what each post source gave the last watch pass that read them,
     the Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
     try:
         cfg = load_config()
@@ -230,6 +232,7 @@ def status() -> dict:
                     "roto", day, cfg.adds.page_reserve, cfg.adds.page_reserve_margin
                 ),
             }
+            sources = _sources(store, now, local)
             chrome = store.value(tested_chrome.VERSION_KEY)
             alerts = [
                 {
@@ -258,6 +261,7 @@ def status() -> dict:
             "claude_cap": cfg.adds.claude_daily_cap,
             "last_watch_pass": json.loads(last_watch) if last_watch else None,
             "pages": pages,
+            "sources": sources,
         },
         "chrome": {
             "version": chrome,
@@ -265,6 +269,18 @@ def status() -> dict:
             "untested": tested_chrome.untested(chrome) if chrome else None,
         },
         "alerts": alerts,
+    }
+
+
+def _sources(store: StateStore, now: datetime, local: ZoneInfo) -> dict | None:
+    """What each post source gave the latest watch pass that read them (``adds_sources``)."""
+    events = store.events(now - timedelta(days=7), [health.EVENT])
+    if not events:
+        return None
+    last = events[-1]
+    return {
+        "at": last["at"].astimezone(local).isoformat(),
+        "lines": list(last["payload"].get("sources") or []),
     }
 
 

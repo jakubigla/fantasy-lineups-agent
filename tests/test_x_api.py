@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from lineups_agent.config import AddsConfig
+from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import SourceError, get_json
 from lineups_agent.signals.x_api import (
     HOST,
@@ -611,3 +612,59 @@ def test_the_x_host_is_pinned(url):
     with pytest.raises(SourceError, match="refused"):
         get_json(url, host=HOST, timeout_s=1, transport=t)
     assert t.requests == []
+
+
+# --- health (#74) ------------------------------------------------------------------------
+
+
+def test_x_reports_its_posts_as_an_ok_health_line(store, token_file):
+    source = x_api(store, token_file, Transport(USERS_BY, TIMELINE),
+                   timeline_accounts=("UnderdogNBA",))  # fmt: skip
+    assert source.health is None
+    source.latest(SINCE)
+    assert source.health == SourceHealth("X", "ok", 5)
+    assert source.health.line == "X: 5 posts"
+
+
+def test_x_without_accounts_or_a_token_file_is_not_configured(store, token_file, tmp_path):
+    t = Transport()
+    nobody = x_api(store, token_file, t)
+    nobody.latest(SINCE)
+    assert nobody.health == SourceHealth("X", "not configured")
+    no_file = x_api(store, tmp_path / "none.txt", t, timeline_accounts=("UnderdogNBA",))
+    no_file.latest(SINCE)
+    assert no_file.health == SourceHealth("X", "not configured")
+    unset = x_api(store, None, t, timeline_accounts=("UnderdogNBA",))
+    unset.latest(SINCE)
+    assert unset.health == SourceHealth("X", "not configured")
+    assert t.requests == []
+
+
+def test_x_with_a_token_file_but_no_token_is_off(store, tmp_path):
+    empty = tmp_path / "x-token.txt"
+    empty.write_text("# no token yet\n")
+    source = x_api(store, empty, Transport(), timeline_accounts=("UnderdogNBA",))
+    source.latest(SINCE)
+    assert source.health == SourceHealth("X", "off", reason="no bearer token")
+    assert source.health.line == "X: off: no bearer token"
+
+
+def test_x_with_its_budget_reached_is_off_in_the_poll_and_after(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    store.bump(POSTS, DEC, by=3998)
+    source = x_api(store, token_file, Transport(), timeline_accounts=("UnderdogNBA",))
+    source.latest(SINCE)
+    assert source.health == SourceHealth("X", "off", reason="monthly budget reached")
+    source.latest(SINCE)  # the month's stored stop
+    assert source.health == SourceHealth("X", "off", reason="monthly budget reached")
+
+
+def test_x_reports_its_first_failure_with_the_posts_it_still_read(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG, redrock_bball="2148717062")
+    t = Transport(http_error(503), TIMELINE)
+    source = x_api(store, token_file, t, timeline_accounts=("redrock_bball", "UnderdogNBA"))
+    assert len(source.latest(SINCE)) == 5
+    assert source.health == SourceHealth(
+        "X", "failed", 5, "could not read @redrock_bball: HTTP 503"
+    )
+    assert source.health.line == "X: 5 posts, failed: could not read @redrock_bball: HTTP 503"

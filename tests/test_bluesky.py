@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from lineups_agent.signals.bluesky import HOST, LIMIT, PATH, Bluesky, parse_author_feed
+from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import SourceError, get_json
 
 BSKY = Path(__file__).parent / "fixtures" / "bluesky"
@@ -133,4 +134,29 @@ def test_the_bluesky_host_is_pinned(url):
     t = Transport(b"{}")
     with pytest.raises(SourceError, match="refused"):
         get_json(url, host=HOST, timeout_s=1, transport=t)
+    assert t.requests == []
+
+
+# --- health (#74) ------------------------------------------------------------------------
+
+
+def test_bluesky_reports_its_posts_and_its_first_failure():
+    ok = Bluesky(["bbmalerts.bsky.social"], transport=Transport(BBM))
+    assert ok.health is None
+    n = len(ok.latest(SINCE))
+    assert ok.health == SourceHealth("Bluesky", "ok", n) and n > 0
+    one_down = Bluesky(["joshlloyd.bsky.social", "bbmalerts.bsky.social"],
+                       transport=Transport(http_error(500), BBM))  # fmt: skip
+    assert len(one_down.latest(SINCE)) == n
+    assert one_down.health == SourceHealth(
+        "Bluesky", "failed", n, "could not read 'joshlloyd.bsky.social': HTTP 500"
+    )
+
+
+def test_bluesky_without_accounts_is_not_configured():
+    t = Transport()
+    source = Bluesky([], transport=t)
+    assert source.latest(SINCE) == ()
+    assert source.health == SourceHealth("Bluesky", "not configured")
+    assert source.health.line == "Bluesky: not configured"
     assert t.requests == []
