@@ -76,13 +76,23 @@ def test_applied_bench_note_benches_him():
 
 def test_claude_bench_benches_him():
     rows = [make_row("a", ALL, slot="PG", tip="20:00")]
-    got = why(rows, {"a": "BN"}, answer=answer(bench=["a"]), roto=True)
+    got = why(rows, {"a": "BN"}, answer=answer(bench=["a"]), by_claude={"a"})
     assert got == {"a": f"{CLAUDE}benched him"}
 
 
-def test_claude_bench_is_never_claimed_in_h2h_which_ignores_it_without_a_note():
-    rows = [make_row("a", ALL, slot="PG", tip="20:00")]
+def test_a_bench_claude_asked_for_that_the_rules_made_anyway_is_the_rules():
+    """The plan without the answer benched him too (H2H ignores Claude's bench without a
+    note; roto pace can bench the same player): the rule is the reason, not Claude."""
+    rows = [make_row("a", ALL, slot="Util", tip="20:00")]
     assert why(rows, {"a": "BN"}, answer=answer(bench=["a"])) == {"a": FIT}
+    got = why(rows, {"a": "BN"}, answer=answer(bench=["a"]), ahead={"Util"})
+    assert got == {"a": "Util is ahead of games-played pace"}
+
+
+def test_claude_comes_before_the_rules_when_his_answer_moved_the_player():
+    rows = [make_row("a", ALL, slot="Util", tip="20:00")]
+    got = why(rows, {"a": "BN"}, answer=answer(bench=["a"]), ahead={"Util"}, by_claude={"a"})
+    assert got == {"a": f"{CLAUDE}benched him"}
 
 
 def test_roto_floor_sends_his_fill_back_to_bn():
@@ -127,7 +137,13 @@ def test_fill_gives_way_to_claudes_pick():
         make_row("f", ALL, slot="PG", tip="20:00", rank=10),
         make_row("c", ALL, tip="20:00", rank=90),
     ]
-    got = why(rows, {"f": "BN", "c": "PG"}, answer=answer(start=["c"]), choice=choice("c", "f"))
+    got = why(
+        rows,
+        {"f": "BN", "c": "PG"},
+        answer=answer(start=["c"]),
+        choice=choice("c", "f"),
+        by_claude={"f", "c"},
+    )
     assert got == {
         "f": f"{CLAUDE}picked c over him",
         "c": f"{CLAUDE}picked him among 2 for 1 open slot(s); plays vs SAC 20:00 (rank 90)",
@@ -235,6 +251,21 @@ def test_applied_start_note_starts_him():
     rows = [make_row("a", ALL, tip="20:00")]
     got = why(rows, {"a": "PG"}, notes=[note(7, "start", "a", "play him")], applied=("7",))
     assert got == {"a": "your start note: play him; plays vs SAC 20:00"}
+
+
+def test_a_player_claude_moved_outside_the_choice_point_is_still_his_pick():
+    rows = [make_row("a", ALL, tip="20:00")]
+    got = why(rows, {"a": "PG"}, answer=answer(start=["a"]), by_claude={"a"})
+    assert got == {"a": f"{CLAUDE}picked him; plays vs SAC 20:00"}
+
+
+def test_ranked_behind_never_names_a_player_parked_in_an_empty_slot():
+    rows = [
+        make_row("f", ALL, slot="PG", tip="20:00", rank=90),
+        make_row("x", ALL, status="O", tip="20:00", rank=5),
+    ]
+    got = why(rows, {"f": "BN", "x": "Util"})
+    assert got["f"] == FIT
 
 
 def test_candidate_claude_did_not_rank_is_no_claude_pick():

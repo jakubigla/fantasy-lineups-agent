@@ -280,6 +280,7 @@ class _Work:
     plan: Plan
     answer: AdviceAnswer | None = None
     fallback_reason: str | None = None
+    rules: Lineup | None = None  # the plan without Claude's answer, once the answer replanned it
 
 
 @dataclass(frozen=True)
@@ -746,7 +747,9 @@ class _Pass:
             if w.answer is None:
                 continue
             try:
+                rules = w.plan.lineup
                 w.plan, w.page = self._plan(w.target, w.page, w.saved, w.answer, w.starters)
+                w.rules = rules
                 w.fallback_reason = None
             except Exception as exc:  # noqa: BLE001 - keep the rules plan
                 self._log(
@@ -933,7 +936,11 @@ class _Pass:
                 starters=work.starters,
                 notes=self.notes.active(t.fdate, t.league.league_id),
                 ahead=frozenset(s for s, v in pace["slots"].items() if v[2]) if pace else (),
-                roto=t.league.scoring == "roto",
+                by_claude=frozenset(
+                    p for p, slot in plan.lineup.items() if work.rules.get(p) != slot
+                )
+                if work.rules is not None
+                else frozenset(),
             )
             texts = {str(n.id): n.text for n in ctx.notes}
             payload = {

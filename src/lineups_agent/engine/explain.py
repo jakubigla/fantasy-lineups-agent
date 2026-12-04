@@ -37,7 +37,9 @@ class Context:
     starters: Collection[str] = frozenset()  # engine.manual.user_starters
     notes: Sequence[Note] = ()
     ahead: Collection[str] = frozenset()
-    roto: bool = False  # roto honours Claude's bench list without a note; H2H never does
+    # Players Claude's answer moved: their slot differs from the same pass's plan
+    # without the answer. The only ground for a reason that names Claude.
+    by_claude: Collection[str] = frozenset()
 
 
 def _active(slot: str) -> bool:
@@ -112,8 +114,6 @@ class _Explainer:
         choice = plan.choice if answer is not None else None
         self.candidates = choice.candidates if choice else ()
         self.open_slots = choice.open_slots if choice else 0
-        self.picked = set(answer.start_priority) if answer else set()
-        self.claude_bench = set(answer.bench) if answer else set()
 
     def plays(self, r: RosterRow) -> bool:
         return can_play(r, self.ctx.now, benched_by_note=False)
@@ -183,6 +183,9 @@ class _Explainer:
         note = self.note(r, ("bench", "guidance"))
         if note is not None:
             return note
+        if r.yahoo_id in self.ctx.by_claude:
+            picks = [c for c in self.comers() if c.yahoo_id in self.ctx.by_claude]
+            return f"{CLAUDE}picked {_names(picks)} over him" if picks else f"{CLAUDE}benched him"
         if r.yahoo_id in self.floor:
             rank = _rank(r)
             ranked = f"rank {rank}" if rank is not None else "no rank"
@@ -191,16 +194,12 @@ class _Explainer:
             return FIT  # the planners never bench a starter who plays on their own
         if not self.into(m.from_slot) and m.from_slot in self.ctx.ahead:
             return f"{m.from_slot} is ahead of games-played pace"
-        comers = self.comers()
+        comers = [c for c in self.comers() if self.plays(c)]  # not one parked in an empty slot
         back = [c for c in comers if c.yahoo_id in self.ctx.starters]
         if back:
             return f"your starter {_names(back)} plays again"
-        if comers and self.candidates and all(c.yahoo_id in self.candidates for c in comers):
-            return f"{CLAUDE}picked {_names(comers)} over him"
         if comers and all(_rank_key(c) < _rank_key(r) for c in comers):
             return f"ranked behind {_names(comers)}, who start"
-        if self.ctx.roto and r.yahoo_id in self.claude_bench:
-            return f"{CLAUDE}benched him"  # no rule explains it: roto honoured Claude's bench
         return FIT
 
     def started(self, r: RosterRow, m: Move) -> str:
@@ -212,9 +211,13 @@ class _Explainer:
         note = self.note(r, ("start",))
         if note is not None:
             return f"{note}; {_game(r)}"
-        if r.yahoo_id in self.candidates and r.yahoo_id in self.picked:
-            n = len(self.candidates)
-            return f"{CLAUDE}picked him among {n} for {self.open_slots} open slot(s); {_game(r)}"
+        if r.yahoo_id in self.ctx.by_claude:
+            among = (
+                f" among {len(self.candidates)} for {self.open_slots} open slot(s)"
+                if r.yahoo_id in self.candidates
+                else ""
+            )
+            return f"{CLAUDE}picked him{among}; {_game(r)}"
         if r.yahoo_id in self.ctx.starters:
             return f"your starter, back in; {_game(r)}"
         return f"{_game(r)}; {self.opening()}"

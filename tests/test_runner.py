@@ -1962,28 +1962,33 @@ def test_roto_detail_reads_pace_from_the_page(store, notes, alerts, synthetic):
     assert detail_of(store)["reasons"] == {"f": "Util is ahead of games-played pace"}
 
 
-@pytest.mark.parametrize(("roto", "expected"), [(True, True), (False, False)])
-def test_detail_tells_the_reasons_which_scoring_the_league_has(
-    store, notes, alerts, synthetic, monkeypatch, roto, expected
+def test_detail_credits_claude_only_with_the_rules_plan_to_compare(
+    store, notes, alerts, monkeypatch
 ):
     seen = []
     real = runner.reasons
 
     def spy(page, plan, moves, answer, ctx):
-        seen.append(ctx.roto)
+        seen.append(ctx.by_claude)
         return real(page, plan, moves, answer, ctx)
 
     monkeypatch.setattr(runner, "reasons", spy)
-    if roto:
-        league = roto_league()
-        store.save_fills("R1", FDATE, Fills(frozenset({"f"}), frozenset()))
-        rows = [make_row("f", ("Util", "BN"), slot="Util", tip="20:00", rank=120)]
-        page = form_page(rows, {"PG": 1, "Util": 1, "BN": 2}, league_id="R1")
-        session = FakeSession({url(league): synthetic.add(page, {"Util": (60, 82)})})
-        run(session, [league], store, notes, alerts, SHADOW)
-    else:
-        live_out_sub(store, notes, alerts, synthetic)
-    assert seen == [expected]
+    run(FakeSession({url(H2H_57007): h2h_57007_html()}), [H2H_57007], store, notes, alerts, SHADOW)
+    assert seen == [frozenset()]  # no answer: nothing is Claude's
+    seen.clear()
+    run(
+        FakeSession({url(H2H_57007): h2h_57007_html()}),
+        [H2H_57007],
+        store,
+        notes,
+        alerts,
+        SHADOW,
+        FakeAdviser(store),
+    )
+    (by_claude,) = seen
+    last = events(store, "plan_detail")[-1]
+    claude = {p for p, r in last["reasons"].items() if r.startswith("Claude: ")}
+    assert claude and claude <= by_claude  # each Claude reason is a player the answer moved
 
 
 def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monkeypatch):
