@@ -150,6 +150,24 @@ def test_fill_gives_way_to_claudes_pick():
     }
 
 
+def test_claudes_bench_names_only_the_players_his_answer_put_in():
+    """f was benched by Claude's answer; c starts because of it, r would start anyway
+    (the plan without the answer starts him too): only c is Claude's pick."""
+    rows = [
+        make_row("f", ALL, slot="PG", tip="20:00", rank=10),
+        make_row("o", ALL, slot="Util", status="O", tip="20:00"),
+        make_row("c", ALL, tip="20:00", rank=90),
+        make_row("r", ALL, tip="20:00", rank=20),
+    ]
+    got = why(
+        rows,
+        {"f": "BN", "o": "BN", "c": "PG", "r": "Util"},
+        answer=answer(start=["c"], bench=["f"]),
+        by_claude={"f", "c"},
+    )
+    assert got["f"] == f"{CLAUDE}picked c over him"
+
+
 def test_fill_gives_way_to_a_better_ranked_player():
     rows = [
         make_row("f", ALL, slot="PG", tip="20:00", rank=90),
