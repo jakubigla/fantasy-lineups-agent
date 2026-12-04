@@ -420,14 +420,22 @@ def _status() -> int:
     a = r["adds"]
     last = a["last_watch_pass"]
     if last:
+        leagues = last.get("leagues", 0)
+        read = last.get("leagues_read", leagues)  # a pass from before #57 read them all
         print(
             f"adds watch: last pass {last['at']} ({last['result']}): "
-            f"{last.get('events', 0)} events, {last.get('leagues', 0)} leagues read, "
+            f"{last.get('events', 0)} events, {read} leagues read, "
+            f"{leagues - read} on their last read, "
             f"{last.get('adds', 0)} adds decided; Claude {a['claude_used_today']}/"
             f"{a['claude_cap']} add calls today"
         )
     else:
         print("adds watch: no pass yet")
+    p = a["pages"]
+    print(
+        f"adds pages: {p['watch_today']} Yahoo pages read by watch passes today; roto "
+        f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups"
+    )
     c = r["chrome"]
     tested = f"the browser tests last passed on Chrome {c['tested_major']}"
     if not c["version"]:

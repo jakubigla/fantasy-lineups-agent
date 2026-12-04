@@ -226,7 +226,9 @@ mode = "off"                          # "shadow" decides and records, writes not
 adds_per_league_day = 2               # set 1 for your first week of live
 # adds_per_night = 3                  # across leagues; unset: no cap
 claude_daily_cap = 10                 # the add call's own Claude cap
-page_reserve = 120                    # the day's last Yahoo pages, kept for lineup checks
+page_reserve = 120                    # the day's last Yahoo pages, kept for lineup checks (the floor)
+page_reserve_margin = 40              # added to the lineups' most pages in a day this week
+reread_minutes = 90                   # a league's free-agent list is read again at this age; 0: every pass
 x_source = "api"                      # X through the official X API, GET only
 x_accounts = ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]  # whole timelines
 x_filtered_accounts = ["ShamsCharania", "UnderdogNBA"]          # only posts with a keyword
@@ -253,9 +255,26 @@ Claude for at most one add (and one drop from that league's droppable list). A t
 is a candidate only where he is a free agent; a league hears of him again only once his adds
 have doubled. Decisions on trends alone take at most 2 of the day's add calls. Claude sees each
 add the league already got tonight next to the event it was made for, so a second backup for
-the same absence is a choice it makes knowingly; the caps stay as they are. A pass reads no
-Yahoo page once the day's count is within `page_reserve` of `yahoo_daily_pages`: those pages
-are the lineup checks'. In shadow, nothing is added or dropped: the night summary lists each
+the same absence is a choice it makes knowingly; the caps stay as they are.
+
+A league's pages are not read again every pass. Its free-agent list is read again when an event
+is new or changes who gains (a game clock in its reason, or the order of who gains, is no
+change), when a player starts trending since the list was read, or once the list is
+`reread_minutes` old; its team page, which only a save changes overnight, at twice that age and
+after each save that left. Otherwise the pass decides on the last read, which gives the same
+decision a fresh read of the same pages would. An add is always decided on pages read in its own
+pass: one decided on an earlier read has those pages read again and is decided again on them. A
+league whose team page loads but can't be read the same way in two passes in a row (a layout
+this version can't parse) is not read again that night, with one line in the summary. A team
+page that loads without its roster (Yahoo's anti-adblock page) is loaded once more first, as the
+lineup passes do, and a team page read fine ends the run; Yahoo or the browser failing (a
+refused connection, a 5xx, a timeout) never skips a league. A pass reads
+no Yahoo page once the day's count is within the lineups' reserve of `yahoo_daily_pages`: the
+most pages the lineups read in one of the last 7 days (the account's pages less the watch
+passes'), plus `page_reserve_margin`, and never under `page_reserve`. `lineups status` shows the
+watch passes' pages today against the budget and that reserve, and the summary the night's.
+
+In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added
 elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
 

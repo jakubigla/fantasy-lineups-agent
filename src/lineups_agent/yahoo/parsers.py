@@ -351,6 +351,13 @@ def is_broken_team_page(html: str) -> bool:
     )
 
 
+def roster_missing(html: str) -> bool:
+    """True for a load without the roster table, as Yahoo's anti-adblock page is (see
+    docs/discovery.md): the caller reloads once. A page with the table and no edit form
+    (every row locked) is a real page."""
+    return LexborHTMLParser(html).css_first("table#statTable0") is None
+
+
 def parse_team_page(
     html: str, league_id: str, team_id: str, page_date: date, local_tz: ZoneInfo
 ) -> TeamPage:

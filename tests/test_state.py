@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from lineups_agent.models import Fills
-from lineups_agent.state import StateStore
+from lineups_agent.state import StateStore, watch_pages
 
 D1 = date(2026, 11, 26)
 D2 = date(2026, 11, 27)
@@ -133,3 +133,33 @@ def test_a_cleared_value_is_gone_and_clearing_twice_is_fine(store):
     store.clear_value("x:since:search:q")
     assert store.value("x:since:search:q") is None
     assert store.value("x:since:search:other") == "13"
+
+
+def test_lineup_pages_are_the_pages_less_the_watch_passes(store):
+    store.bump("pages:roto", D1, 300)
+    store.bump(watch_pages("roto"), D1, 96)
+    assert (store.lineup_pages("roto", D1), store.lineup_pages("roto", D2)) == (204, 0)
+    assert watch_pages("roto") == "pages:roto:watch" and store.lineup_pages("h2h", D1) == 0
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "pages", "reserve"),
+    [
+        (None, 0, 120),  # no use yet: the floor
+        (1, 70, 120),  # 70 + 40 is under the floor
+        (1, 81, 121),  # yesterday's 81 + 40
+        (7, 308, 348),  # the week's last day still counts
+        (8, 308, 120),  # older days do not
+        (0, 308, 120),  # nor does today, still under way
+    ],
+)
+def test_the_lineups_reserve_is_their_most_in_a_day_this_week_plus_a_margin(
+    store, days_ago, pages, reserve
+):
+    today = date(2026, 12, 10)
+    if days_ago is not None:
+        store.bump("pages:roto", today - timedelta(days=days_ago), pages + 50)
+        store.bump(watch_pages("roto"), today - timedelta(days=days_ago), 50)
+    store.bump("pages:roto", today - timedelta(days=3), 60)  # a quieter day
+    assert store.lineup_reserve("roto", today, floor=120, margin=40) == reserve
+    assert store.lineup_reserve("h2h", today, floor=120, margin=40) == 120  # per account

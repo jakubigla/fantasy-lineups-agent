@@ -314,6 +314,7 @@ def test_status_shows_the_last_watch_pass_and_the_add_calls():
         "claude_used_today": 0,
         "claude_cap": 10,
         "last_watch_pass": None,
+        "pages": {"watch_today": 0, "roto_today": 0, "cap": 400, "reserve": 120},
     }
     st = StateStore(paths.state_db())
     st.set_value("adds:last_pass", '{"at": "2026-12-03T02:14:00+01:00", "result": "ok"}')

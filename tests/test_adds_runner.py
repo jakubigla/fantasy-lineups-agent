@@ -53,11 +53,11 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
-from lineups_agent.models import AddAnswer, SocialPost
+from lineups_agent.models import AddAnswer, Event, SocialPost
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.signals.nba_live import parse_boxscore
-from lineups_agent.state import StateStore
+from lineups_agent.state import StateStore, watch_pages
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import parse_settings
 
@@ -127,6 +127,7 @@ class Yahoo:
         self.sent: list[tuple[str, str, str]] = []
         self.blocks = list(blocks)
         self.fail = fail
+        self.missing = 404  # what a page not recorded answers
         self.pages = {
             urls.team(LID, "5", FDATE): (ROTO / "live" / "team_2902.html").read_text(),
             urls.free_agents(LID): (ROTO / "adds" / "players_2902.html").read_text(),
@@ -140,7 +141,7 @@ class Yahoo:
         if self.fail is not None:
             raise self.fail
         if url not in self.pages:
-            raise FetchFailed("roto", 404)
+            raise FetchFailed("roto", self.missing)
         return PageResult(url, url, self.pages[url], NOW)
 
     def fetch_add_page(self, league: str, yahoo_id: str) -> PageResult:
@@ -280,7 +281,7 @@ def test_a_shadow_pass_on_recorded_signals_and_pages_would_add_and_never_posts(h
     lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
     assert lines[0].startswith("04:30 would add Kyle Kuzma for Aaron Nesmith in League 7 — ")
     assert "Turner is out; Kuzma starts" in lines[0] and "confidence medium" in lines[0]
-    assert lines[-1] == "1 watch passes"
+    assert lines[-1] == "1 watch passes, 0 Yahoo pages"  # this fake session counts none
     status = json.loads(w.store.value(adds_runner.LAST_PASS))
     assert status["mode"] == "shadow" and status["adds"] == 1 and status["posts_sent"] == 0
 
@@ -477,7 +478,9 @@ def test_the_last_pass_status_counts_any_request_that_is_not_a_read(home):
         ("POST", "https://b.example", "sent"),
         ("POST", "https://c.example", "blocked: not a lineup save"),
     )
-    w.watcher._finish(SHADOW, empty, WatchResult("ok", None, requests=sent), {})
+    w.watcher._finish(
+        SHADOW, adds_runner._Outcome(empty, []), WatchResult("ok", None, requests=sent)
+    )
     assert json.loads(w.store.value(adds_runner.LAST_PASS))["posts_sent"] == 1
 
 
@@ -922,9 +925,9 @@ def ev(kind: str, hhmm: str, **payload) -> dict:
 def test_summary_lines_list_adds_and_rejections_and_fold_repeated_skips():
     rejected = "no add, Claude's choice rejected: drop 1 is locked"
     events = [
-        ev("adds_pass", "01:00"),
+        ev("adds_pass", "01:00", pages=16),
         ev("adds_decision", "01:00", league="1", league_name="League 1", reason="no add: x"),
-        ev("adds_pass", "01:15"),
+        ev("adds_pass", "01:15", pages=2),
         ev("adds_decision", "01:15", league="1", league_name="League 1", reason="no add: x"),
         ev("adds_decision", "01:15", league="2", reason=rejected, problems=["drop 1 is locked"]),
         ev(
@@ -942,7 +945,7 @@ def test_summary_lines_list_adds_and_rejections_and_fold_repeated_skips():
         f"01:15 2: {rejected}",
         "01:30 would add A B into an open spot in 2 — starts tonight",
         "League 1: no add: x (01:00, then 1 more passes)",
-        "2 watch passes",
+        "2 watch passes, 18 Yahoo pages",
     ]
 
 
@@ -965,7 +968,7 @@ def test_summary_lines_say_once_why_whole_passes_decided_nothing():
         "watch pass: the day's Yahoo page budget was spent (01:00)",
         "watch pass: stopped for a lineup check (01:15)",
         "watch pass: yahoo: roto fetch failed: 500 (01:30)",
-        "8 watch passes",
+        "8 watch passes, 0 Yahoo pages",  # a pass recorded before its pages were counted
     ]
 
 
@@ -1918,7 +1921,10 @@ def test_a_trending_player_on_waivers_comes_back_once_he_is_a_free_agent(home, n
     w = trending(home, TrendRule(min_adds=1900, max_rostered=100))  # Maluach alone
     first = w.run(yahoo=on_waivers, now=EARLY)
     assert w.adviser.packets == [] and first.decisions[0].trends_asked == ()
+    # Not a new trending player: the list is read again once it is 90 minutes old.
     w.run(now=EARLY + HOUR)
+    assert w.adviser.packets == [] and w.yahoo.log == [("GET", urls.trends())]
+    w.run(now=EARLY + 2 * HOUR)
     assert [c["id"] for c in w.adviser.packets[-1]["candidates"]] == [MALUACH]
 
 
@@ -2195,3 +2201,598 @@ def test_the_daemons_watcher_reads_trends_by_default(home):
         history=BoxScoreStore(home / "h.sqlite3"),
     )
     assert (watcher._trends, watcher._trend_calls) == (TrendRule(), 2)
+
+
+# --- page spend: a league is read again only when something changed (#57) -----------------
+
+MIL_GAME = "0022600300"
+TEAM_PAGE, FA_LIST = urls.team(LID, "5", FDATE), urls.free_agents(LID)
+WAIT = replace(ANSWER, add_id=None, drop_id=None, reason="wait")
+MIN17 = timedelta(minutes=17)  # the night's passes came about this often
+
+
+def turner_out(reason: str = "left early: 15 min, Q2 5:00", *gains: str) -> Event:
+    return Event(
+        "starter_out", "Myles Turner", 1626167, "MIL", MIL_GAME, reason, gains or ("Kyle Kuzma",)
+    )
+
+
+@pytest.fixture
+def nba(monkeypatch):
+    """Tonight's NBA events as the test sets them (``nba["now"]``), for the pass and its
+    decision alike."""
+    now: dict[str, tuple[Event, ...]] = {"now": (turner_out(),)}
+    monkeypatch.setattr(adds_runner, "detect", lambda games, history, positions: now["now"])
+    return now
+
+
+def counted(w: World) -> Counting:
+    """A session whose page loads count as the real one's do (``pages:roto``)."""
+    return Counting(w.store)
+
+
+def test_unchanged_events_decide_on_the_last_read_as_a_fresh_read_would(home):
+    w = World(home, adviser=Adviser(WAIT))
+    first = w.run(counted(w))
+    assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    second = w.run(counted(w), now=NOW + MIN17)
+    assert w.yahoo.log == [] and w.opener.opened == 1  # no Yahoo page at all
+    assert [d.decision for d in second.decisions] == [d.decision for d in first.decisions]
+    # The pass is recorded with the pages it decided on, and replays the same.
+    (_, again) = replay(home / "nights", FDATE, ())
+    assert again[1][0].decision == second.decisions[0].decision
+    assert (
+        again[0].inputs.leagues[0].team_html
+        == load_night(home / "nights", FDATE)[0].inputs.leagues[0].team_html
+    )
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert (status["pages"], status["leagues"], status["leagues_read"]) == (0, 1, 0)
+
+
+def test_a_new_or_changed_event_reads_the_free_agent_list_again_and_its_clock_does_not(home, nba):
+    w = World(home, adviser=Adviser(WAIT))
+    w.run(counted(w))
+    nba["now"] = (turner_out("left early: 15 min, Q3 9:12"),)  # the same event, later
+    w.run(counted(w), now=NOW + MIN17)
+    assert w.yahoo.log == []
+    nba["now"] = (turner_out("left early: 15 min, Q3 2:40", "Kyle Kuzma", "AJ Green"),)
+    w.run(counted(w), now=NOW + 2 * MIN17)  # who gains changed
+    assert w.yahoo.log == [("GET", FA_LIST)]
+    nba["now"] = (turner_out("left early: 15 min, Q3 1:10", "AJ Green", "Kyle Kuzma"),)
+    w.run(counted(w), now=NOW + 2 * MIN17 + timedelta(minutes=5))  # only their order did
+    assert w.yahoo.log == []
+    nba["now"] = (*nba["now"], replace(turner_out(), person_id=1, player="Bobby Portis"))
+    w.run(counted(w), now=NOW + 3 * MIN17)  # a new event
+    assert w.yahoo.log == [("GET", FA_LIST)]
+    nba["now"] = nba["now"][1:]  # an event gone: nothing new to read for
+    w.run(counted(w), now=NOW + 4 * MIN17)
+    assert w.yahoo.log == []
+
+
+def test_the_free_agent_list_is_read_again_once_90_minutes_old_and_the_team_page_180(home):
+    w = World(home, adviser=Adviser(WAIT))
+    w.run(counted(w))
+    for minutes, log in [
+        (89, []),
+        (90, [("GET", FA_LIST)]),
+        (179, []),
+        (180, [("GET", TEAM_PAGE), ("GET", FA_LIST)]),
+    ]:
+        w.run(counted(w), now=NOW + timedelta(minutes=minutes))
+        assert w.yahoo.log == log, minutes
+
+
+def test_the_reread_interval_is_a_config_value_and_0_reads_every_pass(home):
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n in range(3):
+        w.run(counted(w), cfg=every, now=NOW + n * MIN17)
+        assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    w = World(home / "b", adviser=Adviser(WAIT))
+    short = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=10))
+    w.run(counted(w), cfg=short)
+    w.run(counted(w), cfg=short, now=NOW + MIN17)
+    assert w.yahoo.log == [("GET", FA_LIST)]
+
+
+def test_a_new_trending_player_reads_the_free_agent_list_again(home, no_event):
+    w = trending(home, LOW, replace(ANSWER, add_id=None, reason="not yet"))
+    w.run(yahoo=maluach_adds(), now=EARLY)  # Maluach alone trends
+    assert w.yahoo.log == [("GET", urls.trends()), ("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    w.run(now=EARLY + HOUR)  # Ace Bailey trends too: rostered here, but new since the read
+    assert w.yahoo.log == [("GET", urls.trends()), ("GET", FA_LIST)]
+    w.run(now=EARLY + HOUR + MIN17)  # the trends page is not due: nothing changed
+    assert w.opener.opened == 0
+
+
+def test_a_new_fantasy_date_or_a_restart_reads_every_league_again(home):
+    w = World(home, adviser=Adviser(WAIT))
+    w.run(counted(w))
+    w.watcher = w.make()  # the daemon restarted
+    w.run(counted(w), now=NOW + MIN17)
+    assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    w.watcher._night_reads(FDATE + timedelta(days=1))  # the next night
+    assert w.watcher._reads == {}
+
+
+def test_an_add_decided_on_the_last_read_is_decided_again_on_pages_read_now(home):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    assert w.run(counted(w)).decisions[0].decision.add is None
+    second = w.run(counted(w), now=NOW + MIN17)
+    # Claude would add on pages read 17 minutes ago: both are read now and it stands, on
+    # the same packet, so Claude is not asked again.
+    assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    (d,) = second.decisions
+    assert (d.decision.add.yahoo_id, d.decision.drop.yahoo_id) == (KUZMA, NESMITH)
+    assert len(w.adviser.packets) == 2
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))
+    assert (status["pages"], status["leagues_read"]) == (2, 1)
+
+
+def test_an_add_whose_player_is_gone_from_the_list_read_now_is_not_made(home):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    w.run(counted(w))
+    taken = edited(counted(w), FA_LIST, "Kyle Kuzma", 'hidden;">FA<', 'hidden;">W (Dec 3)<')
+    (d,) = w.run(taken, now=NOW + MIN17).decisions
+    assert taken.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    assert d.decision.add is None
+    assert d.decision.reason.startswith("no add: no free agent stands to gain")
+
+
+def test_only_the_pages_not_read_in_the_pass_are_read_again_for_an_add(home, nba):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    w.run(counted(w))
+    nba["now"] = (turner_out("left early", "Kyle Kuzma", "AJ Green"),)  # the list is due
+    (d,) = w.run(counted(w), now=NOW + MIN17).decisions
+    assert w.yahoo.log == [("GET", FA_LIST), ("GET", TEAM_PAGE)]
+    assert d.decision.add.yahoo_id == KUZMA
+
+
+def test_a_check_due_before_an_adds_fresh_read_stops_the_pass_there(home):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    w.run(counted(w))
+    result = w.run(counted(w), now=NOW + MIN17, must_yield=lambda: len(w.adviser.packets) == 2)
+    assert result.result == "yielded" and result.decisions == ()
+    assert result.unread == ((LID, adds_runner.YIELDED),) and w.yahoo.log == []
+    (_, recorded) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.decide_first == 0
+
+
+@pytest.mark.parametrize(
+    ("page", "html", "why"),
+    [
+        (TEAM_PAGE, None, "roto fetch failed: 404"),
+        (FA_LIST, None, "roto fetch failed: 404"),
+        (TEAM_PAGE, "<html><body>moved</body></html>", "team 2902/5: missing table#statTable0"),
+    ],
+)
+def test_an_adds_fresh_read_that_fails_leaves_the_league_unread(home, page, html, why):
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    w.run(counted(w))
+    broken = counted(w)
+    if html is None:
+        del broken.pages[page]
+    else:
+        broken.pages[page] = html
+    result = w.run(broken, now=NOW + MIN17)
+    assert result.decisions == () and result.unread == ((LID, f"could not read Yahoo: {why}"),)
+    assert result.result == "ok"
+
+
+@pytest.mark.parametrize("still_due", [True, False])
+def test_a_check_due_after_an_add_on_the_last_read_stops_the_pass_at_that_league(home, still_due):
+    """A check fell due before the third league's add call: the second league's add, on
+    pages read earlier, is not read again; the pass stops there, and the next decides. The
+    third league is never decided in this pass, even if the check is no longer due."""
+    others = [replace(LEAGUE, league_id=lid, name=f"League {lid}") for lid in ("777", "888")]
+    leagues = [others[0], LEAGUE, others[1]]
+    adviser = ByLeague(
+        L777=[NoAnswer("timeout", "x"), NoAnswer("timeout", "again")],
+        L2902=[NoAnswer("timeout", "x"), ANSWER],
+        L888=[NoAnswer("timeout", "x"), NoAnswer("timeout", "x")],
+    )
+    w = World(home)
+    w.adviser = adviser
+    for lid in ("777", "888"):
+        w.droppable.add(lid, "Aaron Nesmith", FDATE)
+    yahoo = two_leagues(counted(w), "777", "888")
+    w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    yahoo = two_leagues(counted(w), "777", "888")
+    seen: list[int] = []
+
+    def must_yield() -> bool:  # due once the second league was asked: still, or that once
+        if len(adviser.asked) != 5:
+            return False
+        seen.append(1)
+        return still_due or len(seen) == 1
+
+    result = w.run(
+        yahoo, now=NOW + MIN17, opener=Opener(yahoo, leagues=leagues), must_yield=must_yield
+    )
+    assert adviser.asked[3:] == ["777", LID]
+    assert [d.league.league_id for d in result.decisions] == ["777"]
+    assert result.unread == ((LID, adds_runner.YIELDED), ("888", adds_runner.YIELDED))
+    assert result.result == "yielded" and yahoo.log == []
+
+
+def two_leagues(yahoo: Yahoo, *lids: str) -> Yahoo:
+    """``yahoo`` with more roto leagues (777 unless named) on the same pages (their
+    droppable lists are the test's)."""
+    for lid in lids or ("777",):
+        yahoo.pages[urls.team(lid, "5", FDATE)] = yahoo.pages[TEAM_PAGE]
+        yahoo.pages[urls.free_agents(lid)] = yahoo.pages[FA_LIST]
+    return yahoo
+
+
+class ByLeague:
+    """Claude, answering each league from its own list of answers."""
+
+    def __init__(self, **answers: list) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def decide(self, league_id, packet, timeout_s, today):
+        self.asked.append(league_id)
+        return self.answers[f"L{league_id}"].pop(0)
+
+
+def test_a_pass_that_decides_again_asks_claude_nothing_twice(home):
+    other = replace(LEAGUE, league_id="777", name="League 777")
+    adviser = ByLeague(
+        L2902=[NoAnswer("timeout", "x"), ANSWER],
+        L777=[NoAnswer("timeout", "x"), NoAnswer("timeout", "again")],
+    )
+    w = World(home)
+    w.adviser = adviser
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    leagues = [LEAGUE, other]
+    yahoo = two_leagues(counted(w))
+    w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    yahoo = two_leagues(counted(w))
+    result = w.run(yahoo, now=NOW + MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert adviser.asked == [LID, "777", LID, "777"]  # not a third time in the second pass
+    assert [d.decision.reason for d in result.decisions][1].endswith("again)")
+    assert result.decisions[0].decision.add.yahoo_id == KUZMA
+
+
+def test_a_save_that_left_reads_its_league_again_and_a_shadow_add_does_not(home):
+    w = live_world(home, adviser=Adviser(ANSWER, WAIT))
+    w.run(LiveYahoo(), cfg=LIVE)
+    w.run(LiveYahoo(), cfg=LIVE, now=NOW + MIN17)
+    assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    w = World(home / "b")
+    w.run()
+    w.run(now=NOW + MIN17)
+    assert w.yahoo.log == []  # nothing changed on Yahoo: the "would add" is kept tonight
+
+
+# --- a league whose team page keeps failing (#57) ----------------------------------------------
+
+BROKEN = "<html><body>a layout this parser can't read</body></html>"
+
+
+def four_leagues(yahoo: Yahoo, broken: dict[str, str] | None = None) -> tuple[Yahoo, list]:
+    """``yahoo`` with leagues 1-3 as well, on LID's pages; ``broken`` replaces a team page."""
+    leagues = [LEAGUE]
+    for lid in ("1", "2", "3"):
+        yahoo.pages[urls.team(lid, "5", FDATE)] = yahoo.pages[TEAM_PAGE]
+        yahoo.pages[urls.free_agents(lid)] = yahoo.pages[FA_LIST]
+        leagues.append(replace(LEAGUE, league_id=lid, name=f"League {lid}"))
+    for lid, html in (broken or {}).items():
+        yahoo.pages[urls.team(lid, "5", FDATE)] = html
+    return yahoo, leagues
+
+
+def test_a_league_whose_team_page_fails_the_same_way_twice_is_skipped_for_the_night(home):
+    w = World(home, adviser=Adviser(WAIT))
+    runs = []
+    for n in range(4):
+        yahoo, leagues = four_leagues(counted(w), {"2": BROKEN})
+        if n == 3:
+            w.watcher = w.make()  # a restart keeps the skip
+        runs.append(w.run(yahoo, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues)))
+        if n == 0:
+            assert ("GET", urls.free_agents("2")) not in yahoo.log  # the list is not read
+    assert [r.unread for r in runs[:2]] == [
+        (("2", "could not read Yahoo: team 2/5: missing table#statTable0"),)
+    ] * 2
+    assert runs[2].unread == runs[3].unread == ()
+    assert [d.league.league_id for d in runs[3].decisions] == [LID, "1", "3"]
+    assert not any("/2/" in u for _, u in yahoo.log)
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    assert (
+        "League 2: not read again tonight, its team page could not be read in 2 passes in a row: "
+        "team 2/5: missing table#statTable0 (04:47)"
+    ) in lines
+    assert sum("not read again tonight" in line for line in lines) == 1
+    # The next night reads it again.
+    assert w.watcher._skipped(NOW + timedelta(days=1), FDATE + timedelta(days=1)) == set()
+
+
+EMPTY = '<html><body><table id="statTable0"><tbody></tbody></table></body></html>'
+
+
+@pytest.mark.parametrize(
+    "second",
+    [EMPTY, None],  # could not be read another way (no roster rows), or read fine in between
+)
+def test_a_team_page_that_fails_another_way_or_reads_in_between_is_not_skipped(home, second):
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n, page in enumerate([BROKEN, second, BROKEN]):
+        yahoo, leagues = four_leagues(counted(w), {"2": page} if page else None)
+        w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+
+
+ADBLOCK = (FIX / "yahoo" / "roto" / "live" / "error_report_iframe.html").read_text()
+
+
+class AdblockFirst(Counting):
+    """League 2's team page loads as Yahoo's anti-adblock page (docs/discovery.md, "Broken
+    page loads") on its first load in a session, and as the real page when loaded again
+    (verifier repro r7, PR #60 pass 2)."""
+
+    def fetch(self, url: str) -> PageResult:
+        r = super().fetch(url)
+        if url == urls.team("2", "5", FDATE) and self.log.count(("GET", url)) == 1:
+            return replace(r, html=ADBLOCK)
+        return r
+
+
+def test_the_anti_adblock_page_is_loaded_once_more_and_skips_no_league(home):
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n in range(2):
+        yahoo, leagues = four_leagues(AdblockFirst(w.store))
+        out = w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert out.unread == () and "2" in [d.league.league_id for d in out.decisions]
+        assert yahoo.log.count(("GET", urls.team("2", "5", FDATE))) == 2
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    assert w.store.count(watch_pages("roto"), TODAY_LOCAL) == 2 * 9  # the reload is a page
+
+
+def test_a_page_broken_on_both_loads_of_a_pass_counts_once(home):
+    w = World(home, adviser=Adviser(WAIT))
+    yahoo, leagues = four_leagues(counted(w), {"2": ADBLOCK})
+    out = w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    assert yahoo.log.count(("GET", urls.team("2", "5", FDATE))) == 2
+    assert out.unread == (("2", "could not read Yahoo: team 2/5: missing table#statTable0"),)
+    assert w.watcher._failures == {"2": ("team 2/5: missing table#statTable0", 1)}
+
+
+def test_a_team_page_read_fine_breaks_the_run_though_its_free_agent_list_fails(home):
+    """Broken, then the team page parses and its free-agent list answers 503, then broken
+    again: the read in between ends the run (verifier repro r8, PR #60 pass 2)."""
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n, page in enumerate([BROKEN, None, BROKEN]):
+        yahoo, leagues = four_leagues(counted(w), {"2": page} if page else None)
+        if page is None:
+            del yahoo.pages[urls.free_agents("2")]
+            yahoo.missing = 503
+        out = w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert [lid for lid, _ in out.unread] == ["2"]
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_a_team_page_that_did_not_load_neither_counts_nor_breaks_the_run(home, status):
+    """Only the league's own page counts: one that did not load says nothing about it."""
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n, page in enumerate([None, None, BROKEN, None, BROKEN]):
+        yahoo, leagues = four_leagues(counted(w), {"2": page} if page else None)
+        if page is None:
+            del yahoo.pages[urls.team("2", "5", FDATE)]
+            yahoo.missing = status
+        w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        skips = w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP])
+        assert [e["payload"]["league"] for e in skips] == (["2"] if n == 4 else []), n
+
+
+def test_a_failure_of_the_session_on_every_team_page_skips_none(home):
+    w = World(home, adviser=Adviser(WAIT))
+    for n in range(2):
+        yahoo, leagues = four_leagues(Yahoo(fail=FetchFailed("roto", "navigation blocked")))
+        w.run(yahoo, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+
+
+class Resetting(Yahoo):
+    """Yahoo refusing connections, as the session reports it: Playwright's goto error names
+    the URL, so each page's reason differs (verifier repro r6, PR #60 pass 1)."""
+
+    def fetch(self, url: str) -> PageResult:
+        self.log.append(("GET", url))
+        raise FetchFailed("roto", f"navigation error: net::ERR_CONNECTION_RESET at {url}")
+
+
+def test_connections_reset_on_every_team_page_for_two_passes_skip_no_league(home):
+    w = World(home, adviser=Adviser(WAIT))
+    for n in range(2):
+        yahoo, leagues = four_leagues(Resetting())
+        out = w.run(yahoo, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert len(out.unread) == 4 and all("ERR_CONNECTION_RESET" in why for _, why in out.unread)
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    yahoo, leagues = four_leagues(counted(w))
+    out = w.run(yahoo, now=NOW + 2 * MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert [d.league.league_id for d in out.decisions] == [LID, "1", "2", "3"]
+
+
+def test_a_503_after_a_save_when_its_league_alone_is_due_skips_no_league(home):
+    """After a live save in LID its read is dropped, so its team page is the only one due;
+    Yahoo answers 503 to everything for two passes (verifier repro r4, PR #60 pass 1)."""
+    other = replace(LEAGUE, league_id="777", name="League 777")
+    w = live_world(home)
+    w.adviser = ByLeague(L2902=[ANSWER] + [WAIT] * 6, L777=[WAIT] * 7)
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    leagues = [LEAGUE, other]
+    yahoo = two_leagues(LiveYahoo())
+    assert w.run(yahoo, cfg=LIVE, opener=Opener(yahoo, leagues=leagues)).added == (LID,)
+    for n in (1, 2):
+        down = two_leagues(LiveYahoo(fail=FetchFailed("roto", 503)))
+        out = w.run(down, cfg=LIVE, now=NOW + n * MIN17, opener=Opener(down, leagues=leagues))
+        assert down.log == [("GET", TEAM_PAGE)]  # the one page due
+        assert out.unread == ((LID, "could not read Yahoo: roto fetch failed: 503"),)
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    yahoo = two_leagues(LiveYahoo())
+    out = w.run(yahoo, cfg=LIVE, now=NOW + 3 * MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert ("GET", TEAM_PAGE) in yahoo.log and [d.league.league_id for d in out.decisions] == [
+        LID,
+        "777",
+    ]
+
+
+def test_a_free_agent_list_that_fails_twice_skips_nothing(home):
+    w = World(home, adviser=Adviser(WAIT))
+    for n in range(2):
+        yahoo = counted(w)
+        del yahoo.pages[FA_LIST]
+        out = w.run(yahoo, now=NOW + n * timedelta(minutes=91))
+        assert out.unread == ((LID, "could not read Yahoo: roto fetch failed: 404"),)
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+
+
+def test_a_lone_league_failing_twice_is_skipped(home):
+    w = World(home)
+    for n in range(3):
+        yahoo = counted(w)
+        yahoo.pages[TEAM_PAGE] = BROKEN
+        w.run(yahoo, now=NOW + n * MIN17)
+    assert w.yahoo.log == [] and w.opener.opened == 1  # the third pass: no page
+
+
+# --- the watch passes' page spend and the lineups' reserve (#57) ------------------------------
+
+
+def test_the_watch_passes_pages_are_counted_apart_and_shown_in_status_and_summary(home):
+    w = World(home, adviser=Adviser(WAIT))
+    w.store.bump("pages:roto", TODAY_LOCAL, 40)  # a lineup pass's
+    w.run(counted(w))
+    w.run(counted(w), now=NOW + timedelta(minutes=95))
+    assert w.store.count(watch_pages("roto"), TODAY_LOCAL) == 3
+    assert w.store.lineup_pages("roto", TODAY_LOCAL) == 40
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["pages"] == 1
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    assert lines[-1] == "2 watch passes, 3 Yahoo pages"
+
+
+def test_a_pass_that_fails_counts_the_pages_it_read(home):
+    w = World(home)
+    yahoo = Counting(w.store)
+    yahoo.fail = PageBudgetExceeded("roto")
+    assert w.run(yahoo).result == "page_budget"
+    assert w.store.count(watch_pages("roto"), TODAY_LOCAL) == 1
+
+
+def test_the_reserve_follows_the_lineups_most_pages_in_a_day_this_week(home):
+    w = World(home)
+    yesterday = TODAY_LOCAL - timedelta(days=1)
+    w.store.bump("pages:roto", yesterday, 300)
+    w.store.bump(watch_pages("roto"), yesterday, 50)  # the lineups' 250, + 40 kept
+    w.store.bump("pages:roto", TODAY_LOCAL, 110)
+    result = w.run(yahoo=Counting(w.store))
+    assert result.result == adds_runner.PAGE_RESERVE and w.opener.opened == 0
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["reason"] == (
+        "page reserve: 110 of 400 Yahoo pages used today, the last 290 are the lineups'"
+    )
+    w.store.bump(watch_pages("roto"), yesterday, 50)  # their 200: 240 kept
+    assert w.run(yahoo=Counting(w.store), now=NOW + MIN17).result == "ok"
+
+
+# --- the acceptance: a night shaped like 2026-12-03's (#57) -----------------------------------
+
+ROTO_TEAMS = {  # the recorded roto leagues and their teams (test_parsers.ROTO_LEAGUES)
+    "1801": "12",
+    "2902": "5",
+    "20003": "3",
+    "50004": "12",
+    "51005": "9",
+    "91010": "1",
+    "210012": "6",
+    "83009": "5",
+}
+EIGHT = [
+    parse_settings((ROTO / "live" / f"settings_{lid}.html").read_text(), lid, team, "roto")
+    for lid, team in ROTO_TEAMS.items()
+]
+START = datetime(2026, 11, 29, 1, 16, tzinfo=WARSAW)
+# Events each pass of 22, 17 minutes apart (01:16-07:13): as 2026-12-03's night, flat for long
+# stretches: 9 from the second pass for two hours, a climb to 17, flat for two and a half
+# hours, then 18.
+SHAPE = [5, 9, 9, 9, 9, 9, 9, 9, 11, 13, 15, 17, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18]
+GAINERS = [  # free agents on the recorded list, by team, and nobody free
+    ("MIL", "Kyle Kuzma"),
+    ("BOS", "Mitchell Robinson"),
+    ("BKN", "Noah Clowney"),
+    ("DEN", "DeMar DeRozan"),
+    ("SAS", "Keldon Johnson"),
+    ("IND", "Obi Toppin"),
+    ("LAL", "Collin Sexton"),
+    ("GSW", "Gui Santos"),
+    ("PHX", "Nobody Free"),
+]
+ADD_ON = 9  # the event two leagues add for, when it first shows (the ninth pass)
+
+
+def night_events(n: int, at: datetime) -> tuple[Event, ...]:
+    """The night's first ``n`` events at ``at``: each reason carries the live clock, which
+    changes every pass."""
+    out = []
+    for i in range(n):
+        team, gains = GAINERS[i % len(GAINERS)]
+        reason = f"left early: 9 min, {at:%H:%M}"
+        out.append(Event("starter_out", f"Starter {i}", 1000 + i, team, f"g{i}", reason, (gains,)))
+    return tuple(out)
+
+
+class NightClaude:
+    """Adds for event ``ADD_ON`` in two leagues, dropping their weakest droppable; else
+    waits. Its answer follows the packet alone, as a cached one does."""
+
+    def decide(self, league_id, packet, timeout_s, today):
+        event = f"starter_out:{1000 + ADD_ON}:g{ADD_ON}"
+        if league_id in ("2902", "51005") and event in {e["key"] for e in packet["events"]}:
+            (c,) = [c for c in packet["candidates"] if event in c["events"]]
+            drop = packet["droppable"][0]["id"]
+            return AddAnswer(league_id, c["id"], drop, 5, "medium", "he starts")
+        return AddAnswer(league_id, None, None, 1, "low", "thin evidence")
+
+
+def a_night(home: Path, nba: dict, cfg: Config) -> tuple[list[list[tuple]], int]:
+    w = World(home, trends=QUIET)  # the trends page is read too, once an hour
+    w.adviser = NightClaude()
+    w.droppable.add("51005", "De'Anthony Melton", FDATE)
+    yahoo = Counting(w.store)
+    for lg in EIGHT:
+        lid = lg.league_id
+        yahoo.pages[urls.team(lid, lg.team_id, FDATE)] = (
+            ROTO / "live" / f"team_{lid}.html"
+        ).read_text()
+        yahoo.pages[urls.free_agents(lid)] = yahoo.pages[FA_LIST]
+    decided = []
+    for k, n in enumerate(SHAPE):
+        at = START + k * MIN17
+        nba["now"] = night_events(n, at)
+        result = w.run(yahoo, cfg=cfg, now=at, opener=Opener(yahoo, leagues=EIGHT))
+        assert result.result == "ok" and len(result.decisions) == 8
+        decided.append(
+            [
+                (d.league.league_id, d.decision.add, d.decision.drop, d.decision.reason)
+                for d in result.decisions
+            ]
+        )
+    return decided, w.store.count(watch_pages("roto"), TODAY_LOCAL)
+
+
+def test_a_night_shaped_like_2026_12_03_reads_under_120_pages_and_decides_the_same(home, nba):
+    budget = replace(SHADOW, limits=replace(SHADOW.limits, yahoo_daily_pages=600))
+    every = replace(budget, adds=replace(budget.adds, reread_minutes=0))
+    each_pass, pages_each_pass = a_night(home / "each", nba, every)
+    night, pages = a_night(home / "night", nba, budget)
+    assert pages_each_pass == 22 * 16 + 6  # every league's two pages, and the trends hourly
+    assert pages < 120, pages
+    assert night == each_pass
+    adds = [(lid, add.name) for p in night for lid, add, _, _ in p if add is not None]
+    assert adds == [("2902", "Kyle Kuzma"), ("51005", "Kyle Kuzma")]

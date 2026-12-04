@@ -345,7 +345,14 @@ def test_adds_mode_switches_off_shadow_and_live(capsys):
     assert cli.main(["adds-mode", "off"]) == 0 and load_config().adds.mode == "off"
 
 
-def test_status_prints_the_last_watch_pass(capsys):
+@pytest.mark.parametrize(
+    ("counts", "leagues"),
+    [
+        ('"leagues": 1', "1 leagues read, 0 on their last read"),  # from before #57
+        ('"leagues": 8, "leagues_read": 2', "2 leagues read, 6 on their last read"),
+    ],
+)
+def test_status_prints_the_last_watch_pass(capsys, counts, leagues):
     from lineups_agent.state import StateStore
 
     assert cli.main(["status"]) == 0
@@ -353,13 +360,33 @@ def test_status_prints_the_last_watch_pass(capsys):
     st = StateStore(paths.state_db())
     st.set_value(
         "adds:last_pass",
-        '{"at": "2026-12-03T02:14:00+01:00", "result": "ok", "events": 2, "leagues": 1, "adds": 1}',
+        '{"at": "2026-12-03T02:14:00+01:00", "result": "ok", "events": 2, '
+        + counts
+        + ', "adds": 1}',
     )
     st.close()
     assert cli.main(["status"]) == 0
     assert (
-        "adds watch: last pass 2026-12-03T02:14:00+01:00 (ok): 2 events, 1 leagues read, "
+        f"adds watch: last pass 2026-12-03T02:14:00+01:00 (ok): 2 events, {leagues}, "
         "1 adds decided; Claude 0/10 add calls today"
+    ) in capsys.readouterr().out
+
+
+def test_status_prints_the_watch_passes_pages_today_and_the_lineups_reserve(capsys, monkeypatch):
+    from lineups_agent import chat_server as cs
+    from lineups_agent.state import StateStore, watch_pages
+
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 4, 6, 0, tzinfo=UTC))
+    today = date(2026, 12, 4)  # in Warsaw
+    st = StateStore(paths.state_db())
+    st.bump("pages:roto", today, 120)
+    st.bump(watch_pages("roto"), today, 96)
+    st.bump("pages:roto", today - timedelta(days=1), 300)  # the lineups' 300: 340 kept
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert (
+        "adds pages: 96 Yahoo pages read by watch passes today; roto 120 of 400, "
+        "the last 340 kept for lineups"
     ) in capsys.readouterr().out
 
 
