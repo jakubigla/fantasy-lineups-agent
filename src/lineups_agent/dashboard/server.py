@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from http import HTTPStatus
-from http.cookies import CookieError, SimpleCookie
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -113,11 +113,9 @@ class CockpitServer(ThreadingHTTPServer):
     def __init__(
         self,
         token: str,
-        *,
-        port: int = 0,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        super().__init__((HOST, port), Handler)
+        super().__init__((HOST, 0), Handler)  # a free port
         self.token = token
         self.now = now
         self.last_request = time.monotonic()
@@ -143,11 +141,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Host", "") in self.server.hosts()
 
     def _cookie_ok(self) -> bool:
-        try:
-            jar = SimpleCookie(self.headers.get("Cookie", ""))
-        except CookieError:
-            return False
-        got = jar.get(COOKIE)
+        got = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)  # malformed: empty
         return got is not None and hmac.compare_digest(got.value, self.server.token)
 
     def _refuse(self) -> None:
