@@ -2525,6 +2525,57 @@ def test_a_team_page_that_fails_another_way_or_reads_in_between_is_not_skipped(h
     assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
 
 
+ADBLOCK = (FIX / "yahoo" / "roto" / "live" / "error_report_iframe.html").read_text()
+
+
+class AdblockFirst(Counting):
+    """League 2's team page loads as Yahoo's anti-adblock page (docs/discovery.md, "Broken
+    page loads") on its first load in a session, and as the real page when loaded again
+    (verifier repro r7, PR #60 pass 2)."""
+
+    def fetch(self, url: str) -> PageResult:
+        r = super().fetch(url)
+        if url == urls.team("2", "5", FDATE) and self.log.count(("GET", url)) == 1:
+            return replace(r, html=ADBLOCK)
+        return r
+
+
+def test_the_anti_adblock_page_is_loaded_once_more_and_skips_no_league(home):
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n in range(2):
+        yahoo, leagues = four_leagues(AdblockFirst(w.store))
+        out = w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert out.unread == () and "2" in [d.league.league_id for d in out.decisions]
+        assert yahoo.log.count(("GET", urls.team("2", "5", FDATE))) == 2
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    assert w.store.count(watch_pages("roto"), TODAY_LOCAL) == 2 * 9  # the reload is a page
+
+
+def test_a_page_broken_on_both_loads_of_a_pass_counts_once(home):
+    w = World(home, adviser=Adviser(WAIT))
+    yahoo, leagues = four_leagues(counted(w), {"2": ADBLOCK})
+    out = w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    assert yahoo.log.count(("GET", urls.team("2", "5", FDATE))) == 2
+    assert out.unread == (("2", "could not read Yahoo: team 2/5: missing table#statTable0"),)
+    assert w.watcher._failures == {"2": ("team 2/5: missing table#statTable0", 1)}
+
+
+def test_a_team_page_read_fine_breaks_the_run_though_its_free_agent_list_fails(home):
+    """Broken, then the team page parses and its free-agent list answers 503, then broken
+    again: the read in between ends the run (verifier repro r8, PR #60 pass 2)."""
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n, page in enumerate([BROKEN, None, BROKEN]):
+        yahoo, leagues = four_leagues(counted(w), {"2": page} if page else None)
+        if page is None:
+            del yahoo.pages[urls.free_agents("2")]
+            yahoo.missing = 503
+        out = w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert [lid for lid, _ in out.unread] == ["2"]
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+
+
 @pytest.mark.parametrize("status", [404, 503])
 def test_a_team_page_that_did_not_load_neither_counts_nor_breaks_the_run(home, status):
     """Only the league's own page counts: one that did not load says nothing about it."""

@@ -113,6 +113,7 @@ from lineups_agent.yahoo.parsers import (
     parse_free_agents,
     parse_team_page,
     parse_trends,
+    roster_missing,
 )
 
 __all__ = [
@@ -1164,8 +1165,6 @@ class AddsWatcher:
             except (FetchFailed, ParseError) as e:
                 out.unread.append((lid, f"could not read Yahoo: {e}"))
                 continue
-            if team:
-                self._failures.pop(lid, None)
             reads.append(read)
             if not (team and players):
                 reused[lid] = (not team, not players)
@@ -1314,17 +1313,25 @@ class AddsWatcher:
         """One league's team page and free-agent list: each read now when asked (always
         both with none kept), else as last read; the last read is kept with the ``marks``
         its free-agent list was read under. A team page that loaded but can't be parsed
-        raises ``_TeamUnread``: the league's own failure, never Yahoo's or the session's."""
+        raises ``_TeamUnread``: the league's own failure, never Yahoo's or the session's. A
+        load without the roster table (Yahoo's anti-adblock page) is loaded once more first,
+        as the lineup runner does. A team page that parses ends its league's run of
+        failures (``_count_failures``), whatever the free-agent list does next."""
         lid = lg.league_id
         kept = self._reads.get(lid)
         if team or kept is None:
             tz = base.at.tzinfo
             assert tz is not None
-            team_html = _as_fixture(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
+            url = urls.team(lid, lg.team_id, base.fdate)
+            raw = reader.fetch(url).html
+            if roster_missing(raw):
+                raw = reader.fetch(url).html
+            team_html = _as_fixture(raw)
             try:
                 page = parse_team_page(team_html, lid, lg.team_id, base.fdate, tz)
             except ParseError as e:  # it loaded, and this parser can't read it
                 raise _TeamUnread(str(e)) from e
+            self._failures.pop(lid, None)
             self.upkeep(lg, page, base.at)
             if kept is None:
                 kept = _Kept(team_html, base.at)

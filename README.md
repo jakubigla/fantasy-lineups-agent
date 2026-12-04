@@ -265,8 +265,10 @@ after each save that left. Otherwise the pass decides on the last read, which gi
 decision a fresh read of the same pages would. An add is always decided on pages read in its own
 pass: one decided on an earlier read has those pages read again and is decided again on them. A
 league whose team page loads but can't be read the same way in two passes in a row (a layout
-this version can't parse) is not read again that night, with one line in the summary; Yahoo or
-the browser failing (a refused connection, a 5xx, a timeout) never skips a league. A pass reads
+this version can't parse) is not read again that night, with one line in the summary. A team
+page that loads without its roster (Yahoo's anti-adblock page) is loaded once more first, as the
+lineup passes do, and a team page read fine ends the run; Yahoo or the browser failing (a
+refused connection, a 5xx, a timeout) never skips a league. A pass reads
 no Yahoo page once the day's count is within the lineups' reserve of `yahoo_daily_pages`: the
 most pages the lineups read in one of the last 7 days (the account's pages less the watch
 passes'), plus `page_reserve_margin`, and never under `page_reserve`. `lineups status` shows the

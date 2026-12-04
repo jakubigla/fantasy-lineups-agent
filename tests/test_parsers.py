@@ -18,6 +18,7 @@ from lineups_agent.yahoo.parsers import (
     parse_team_page,
     parse_trends,
     roster_ids,
+    roster_missing,
 )
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -491,6 +492,9 @@ def test_broken_team_page_detection():
     assert not is_broken_team_page(live("h2h", "team_51006_season.html"))
     no_form = live("roto", "team_1801.html").replace('id="roster-edit-form"', 'id="something-else"')
     assert is_broken_team_page(no_form)
+    # Only the roster table's absence calls for a reload: no form is every row locked.
+    assert roster_missing(live("roto", "error_report_iframe.html"))
+    assert not roster_missing(no_form)
 
 
 # --- available players and the add/drop page (roto, 2026-12-02) -----------------
