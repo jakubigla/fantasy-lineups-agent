@@ -568,6 +568,65 @@ def test_a_post_naming_a_player_in_full_and_by_surname_lists_him_once():
 
 
 @pytest.mark.parametrize(
+    ("text", "linked"),
+    [
+        ("Green scored 30 in the win", True),
+        ("GREEN SCORED 30", True),
+        ("jalen green scored 30", True),  # a full name in any case
+        ("Rockets get the green light to rest everyone", False),
+        ("green scored 30", False),
+    ],
+)
+def test_a_surname_names_him_only_capitalised(text, linked):
+    found = link_posts([post(text)], {"Jalen Green": "HOU"})
+    assert bool(found) is linked
+
+
+@pytest.mark.parametrize(
+    ("text", "linked"),
+    [
+        ("da Silva starts", True),
+        ("Da Silva starts", True),
+        ("da silva starts", False),
+    ],
+)
+def test_a_surname_is_capitalised_where_his_own_name_is(text, linked):
+    found = link_posts([post(text)], {"Tristan da Silva": "ORL"})
+    assert bool(found) is linked
+
+
+@pytest.mark.parametrize(
+    ("text", "linked"),
+    [
+        ("Jaylin Williams (hip) is out tonight", False),
+        ("Thunder: Williams out", True),
+        ("Thunder will start Williams tonight", True),
+        ("Oklahoma City Williams cleared to play", True),
+        ("J. Williams (wrist) is questionable", True),
+        ("Williams ruled out per Daigneault", True),
+        ("after 2 Williams threes the Thunder lead", True),
+        ("Starting Williams tonight", False),
+    ],
+)
+def test_a_surname_right_after_another_persons_name_does_not_name_him(text, linked):
+    found = link_posts([post(text)], {"Jalen Williams": "OKC"})
+    assert bool(found) is linked
+
+
+@pytest.mark.parametrize(
+    ("text", "player"),
+    [
+        ("Utah's Sensabaugh scores 30", "Brice Sensabaugh"),
+        ("Jaren Jackson (knee) is out", "Jaren Jackson Jr."),
+    ],
+)
+def test_a_team_or_his_own_first_name_before_a_surname_still_names_him(text, player):
+    players = {"Brice Sensabaugh": "UTA", "Jaren Jackson Jr.": "MEM"}
+    [lp] = link_posts([post(text)], players)
+    assert lp.players == (player,)
+
+
+@pytest.mark.parametrize(
     ("text", "player"),
     [
         ("Karl-Anthony Towns (calf) is out", "Karl-Anthony Towns"),
