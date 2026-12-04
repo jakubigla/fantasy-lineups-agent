@@ -37,8 +37,8 @@ class Context:
     starters: Collection[str] = frozenset()  # engine.manual.user_starters
     notes: Sequence[Note] = ()
     ahead: Collection[str] = frozenset()
-    # Players Claude's answer moved: their slot differs from the same pass's plan
-    # without the answer. The only ground for a reason that names Claude.
+    # Players Claude's answer put in or kept out of the lineup, against the same pass's
+    # plan without the answer. The only ground for a reason that names Claude.
     by_claude: Collection[str] = frozenset()
 
 

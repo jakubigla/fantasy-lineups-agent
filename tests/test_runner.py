@@ -1986,9 +1986,22 @@ def test_detail_credits_claude_only_with_the_rules_plan_to_compare(
         FakeAdviser(store),
     )
     (by_claude,) = seen
-    last = events(store, "plan_detail")[-1]
-    claude = {p for p, r in last["reasons"].items() if r.startswith("Claude: ")}
+    rules, advised = events(store, "plan_detail")
+    before = {r["id"]: r["after"] for r in rules["rows"]}
+    after = {r["id"]: r["after"] for r in advised["rows"]}
+    active = runner._is_active
+    # the oracle: the two passes' own logged lineups, in or out of the lineup
+    assert by_claude == {p for p in after if active(after[p]) != active(before.get(p))}
+    assert by_claude
+    claude = {p for p, r in advised["reasons"].items() if r.startswith("Claude: ")}
     assert claude and claude <= by_claude  # each Claude reason is a player the answer moved
+
+
+def test_a_move_between_active_slots_is_never_claudes():
+    rules = {"a": "Util", "b": "BN", "c": "PG", "d": "IL"}
+    lineup = {"a": "PG", "b": "Util", "c": "BN", "d": "IL"}
+    assert runner._by_claude(lineup, rules) == {"b", "c"}
+    assert runner._by_claude(lineup, None) == frozenset()
 
 
 def test_a_failing_detail_costs_no_lineup(store, notes, alerts, synthetic, monkeypatch):

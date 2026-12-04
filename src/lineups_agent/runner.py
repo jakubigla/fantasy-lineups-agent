@@ -219,6 +219,17 @@ def _is_active(slot: str | None) -> bool:
     return slot is not None and slot != BENCH and slot not in IL_SLOTS
 
 
+def _by_claude(lineup: Lineup, rules: Lineup | None) -> frozenset[str]:
+    """Players Claude's answer put in or kept out of the lineup: active in the plan and
+    not in the plan without the answer, or the other way round. A move between two
+    active slots is the slots' fit, not his."""
+    if rules is None:
+        return frozenset()
+    return frozenset(
+        p for p, slot in lineup.items() if _is_active(slot) != _is_active(rules.get(p))
+    )
+
+
 def _editable(page: TeamPage) -> list[str]:
     return editable_ids(page)
 
@@ -936,11 +947,7 @@ class _Pass:
                 starters=work.starters,
                 notes=self.notes.active(t.fdate, t.league.league_id),
                 ahead=frozenset(s for s, v in pace["slots"].items() if v[2]) if pace else (),
-                by_claude=frozenset(
-                    p for p, slot in plan.lineup.items() if work.rules.get(p) != slot
-                )
-                if work.rules is not None
-                else frozenset(),
+                by_claude=_by_claude(plan.lineup, work.rules),
             )
             texts = {str(n.id): n.text for n in ctx.notes}
             payload = {

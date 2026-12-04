@@ -364,6 +364,7 @@ def test_the_page_reloads_itself_marked_auto_and_drops_the_mark_once_loaded():
     body = page(cockpit())
     assert "location.replace(" in body and "location.reload(" not in body
     assert "searchParams.set('auto', '1')" in body
+    assert "if (here.searchParams.has('auto')) {" in body  # strip the mark only where it is
     assert "searchParams.delete('auto')" in body and "history.replaceState(" in body
 
 
