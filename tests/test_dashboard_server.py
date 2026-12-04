@@ -364,6 +364,29 @@ def test_a_server_answering_with_another_token_is_not_reused(fake_start, live):
     assert not launch.ensure().reused and fake_start.calls == 1
 
 
+def test_a_stale_state_file_that_answers_late_is_not_taken_for_the_new_server(monkeypatch):
+    old = ServerState(1, 1, "old", NOW.isoformat())
+    new = ServerState(4242, 2, "new", NOW.isoformat())
+    server.write_state(paths.dashboard_file(), old)
+    calls = []
+
+    def answers(state):  # the old server misses the first probe, then answers
+        calls.append(state)
+        return len(calls) > 1
+
+    def start():
+        def later():
+            time.sleep(0.3)
+            server.write_state(paths.dashboard_file(), new)
+
+        threading.Thread(target=later).start()
+        return 4242
+
+    monkeypatch.setattr(launch, "answers", answers)
+    monkeypatch.setattr(launch, "start_server", start)
+    assert launch.ensure() == launch.Opened(new.url, reused=False)
+
+
 def test_a_server_that_never_comes_up_is_an_error(monkeypatch):
     monkeypatch.setattr(launch, "start_server", FakeStart(write=False))
     with pytest.raises(RuntimeError, match="did not start"):

@@ -110,6 +110,7 @@ def test_the_latest_plan_for_a_league_and_date_wins_and_an_older_different_one_c
     assert card.key == lineup_key("h2h", "1001", FD, [SIT, START, SHIFT])
     assert card.replaced == 1 and card.replaced_judged is None
     assert card.detailed and card.league_name == "League 1"
+    assert not card.live and not card.saved  # a shadow plan
     assert card.at == (NOW - timedelta(hours=2, minutes=-10)).astimezone(TZ)
 
 
@@ -192,7 +193,15 @@ def test_kept_choices_notes_and_advice_come_through_by_name(store):
     assert card.kept_benched == ("Player A", "999") and card.kept_started == ("Player B",)
 
 
+def test_the_same_moves_in_another_order_are_the_same_plan(store):
+    log(store, "plan_detail", detail([SIT, START]))
+    log(store, "plan_detail", detail([START, SIT]), minutes=1)
+    (card,) = build(store).cards
+    assert card.replaced == 0 and card.key == lineup_key("h2h", "1001", FD, [START, SIT])
+
+
 def test_a_live_plan_is_saved_once_a_verified_write_follows_it(store):
+    log(store, "lineup_write", {"league": "1001", "fdate": FD, "verified": True}, minutes=-1)
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     assert build(store).cards[0].live and not build(store).cards[0].saved
     log(store, "lineup_write", {"league": "1001", "fdate": FD, "verified": False}, minutes=1)

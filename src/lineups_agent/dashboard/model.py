@@ -433,7 +433,7 @@ def _add_cards(
     latest: dict[str, dict] = {}
     for e in events:
         p = e["payload"]
-        if e["kind"] == "adds_decision" and isinstance(p.get("add"), dict):
+        if e["kind"] == "adds_decision" and p.get("add"):
             drop = p["drop"]["id"] if isinstance(p.get("drop"), dict) else None
             latest[
                 add_key(p.get("account", "roto"), p["league"], p["fdate"], p["add"]["id"], drop)
