@@ -24,7 +24,8 @@ guard). Chrome's own services that send Google what the profile's pages hold are
 turned off in the profile too (``GOOGLE_SERVICES_OFF``): Safe Browsing, which fetched
 its key from www.gstatic.com at every launch, and Autofill and the password manager,
 which sent each form's signature to Google as a page with one loaded. The session
-does not start unless Chrome reports preloading off by that setting, asked before the session navigates anywhere (with it on, Chrome would look
+does not start unless Chrome reports preloading off by that setting, asked before the
+session navigates anywhere (with it on, Chrome would look
 up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
 Protected Audience's entry points, is gone from its first page
 (``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
@@ -101,11 +102,12 @@ Its limits:
   three idle minutes (the browser tests show a launch and a read). That rests on the
   profile settings above and on Playwright's launch flags
   (``--disable-background-networking``, ``--disable-component-update``, the features
-  it disables), which an update of either may change. The session does not check these settings at startup: Chrome reports
-  none of them, and what they stop carries no cookie and can't reach Yahoo. With Safe
-  Browsing off, Chrome shows no malware or phishing warning in these profiles, whose
-  pages are only Yahoo's, through the guard. ``lineups login``'s plain Chrome reads the
-  same settings but runs no guard and no Playwright flags.
+  it disables), which an update of either may change. The session does not check
+  these settings at startup: Chrome reports none of them, and what they stop carries
+  no cookie and can't reach Yahoo. With Safe Browsing off, Chrome shows no malware or
+  phishing warning in these profiles, whose pages are only Yahoo's, through the guard.
+  ``lineups login``'s plain Chrome reads the same settings but runs no guard and no
+  Playwright flags.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
 - The browser-wide session has no hop memory: a CORS restart is judged there as a
