@@ -12,7 +12,7 @@ import pytest
 
 from lineups_agent.bbm import reader as bbm_reader
 from lineups_agent.bbm import urls
-from lineups_agent.bbm.parsers import parse_page
+from lineups_agent.bbm.parsers import ParseError, parse_page
 from lineups_agent.bbm.reader import (
     LOGIN_ALERT,
     NEEDS_LOGIN,
@@ -22,7 +22,7 @@ from lineups_agent.bbm.reader import (
     projections_from,
 )
 from lineups_agent.bbm.source import BbmStateError
-from lineups_agent.browser.session import BrowserBusy, NeedsLogin
+from lineups_agent.browser.session import BrowserBusy, NeedsLogin, PageBudgetExceeded
 from lineups_agent.models import BbmProjections
 from lineups_agent.state import StateStore
 
@@ -171,8 +171,54 @@ def test_a_page_read_before_a_failure_is_kept(store, monkeypatch):
     assert "filter 'MyPlayers'" in read.status
     bbm.reads.clear()
     bbm.fail = {}
-    reader(store, bbm, now=NOW + timedelta(minutes=5))()
-    assert bbm.reads == [("ros", LEAGUE, None)]  # today's page is still fresh
+    later = reader(store, bbm, now=NOW + timedelta(minutes=5))
+    # Today's page is still fresh, and the season page's failure is remembered.
+    assert later() == BbmProjections(DAILY.rows, NOW, (), None)
+    assert bbm.reads == [] and later.status == read.status
+    reader(store, bbm, now=NOW + timedelta(hours=1))()
+    assert bbm.reads == [("day", LEAGUE, FDATE), ("ros", LEAGUE, None)]
+
+
+@pytest.mark.parametrize(
+    ("enter", "fail", "status"),
+    [
+        (NeedsLogin("bbm", "login page"), {}, NEEDS_LOGIN),
+        (None, {"day": NeedsLogin("bbm", "logged out")}, NEEDS_LOGIN),
+        (None, {"day": ParseError("daily", "no player table")}, "no player table"),
+        (None, {"day": BbmStateError("BBM page shows league '703'")}, "league '703'"),
+        (BrowserBusy(), {}, "browser busy"),
+        (PageBudgetExceeded("bbm"), {}, "daily page budget spent"),
+    ],
+)
+def test_a_failed_read_counts_as_one_for_the_hour(store, monkeypatch, enter, fail, status):
+    alerts: list[tuple] = []
+    bbm = Bbm(monkeypatch, enter=enter, **fail)
+    first = reader(store, bbm, alerts=alerts)
+    assert first() is None and status in first.status
+    opened, logins = bbm.opened, len(alerts)
+    assert opened == 1
+    bbm.enter, bbm.fail = None, {}
+    second = reader(store, bbm, now=NOW + timedelta(minutes=59), alerts=alerts)
+    assert second() is None
+    assert second.status == first.status  # the remembered status, Chrome not opened
+    assert bbm.opened == opened and len(alerts) == logins  # login:bbm: no second alert
+    for change in ({"now": NOW + timedelta(hours=1)}, {"league": "703"}):
+        again = reader(store, bbm, **change)
+        assert again() is not None and again.status == OK
+
+
+def test_a_failure_remembered_for_one_page_is_reported_beside_the_other_read(store, monkeypatch):
+    bbm = Bbm(monkeypatch, day=BbmStateError("date 2026-11-24"))
+    reader(store, bbm)()
+    # The season page failed too (never reached): both remembered.
+    assert json.loads(store.value("bbm:ros"))["failed"] == "could not read BBM: date 2026-11-24"
+    store.set_value("bbm:ros", "")  # the season page forgotten: read it now
+    bbm.reads.clear()
+    bbm.fail = {}
+    read = reader(store, bbm, now=NOW + timedelta(minutes=10))
+    assert read() == BbmProjections((), None, ROS.rows, NOW + timedelta(minutes=10))
+    assert bbm.reads == [("ros", LEAGUE, None)]
+    assert read.status == "could not read BBM: date 2026-11-24"
 
 
 def test_a_season_page_still_fresh_is_kept_when_todays_read_fails(store, monkeypatch):
@@ -195,3 +241,12 @@ def test_projections_round_trip_as_json():
     raw = json.loads(json.dumps(asdict(got), default=str))
     assert projections_from(raw) == got
     assert projections_from(None) is None
+
+
+def test_a_read_that_fails_now_reports_its_own_status_over_a_remembered_one(store, monkeypatch):
+    bbm = Bbm(monkeypatch, day=BbmStateError("date 2026-11-24"))
+    reader(store, bbm)()
+    store.set_value("bbm:ros", "")  # the season page forgotten: read it now, and it fails
+    bbm.enter, bbm.fail = BrowserBusy(), {}
+    read = reader(store, bbm, now=NOW + timedelta(minutes=10))
+    assert read() is None and read.status == "could not read BBM: browser busy in another session"

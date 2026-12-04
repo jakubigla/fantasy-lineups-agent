@@ -72,7 +72,7 @@ from zoneinfo import ZoneInfo
 from lineups_agent import fixture_sanitize, paths
 from lineups_agent.adds_once import adds_counter
 from lineups_agent.adds_writer import UNCONFIRMED, Written
-from lineups_agent.adviser.adds import AddDecision, decide_add
+from lineups_agent.adviser.adds import AddDecision, Yielded, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from
 from lineups_agent.browser.session import (
@@ -341,7 +341,8 @@ def decide_pass(
     scores) for the events; the events too. Pure but for Claude. A league whose pages can't
     be read gets no add and says why. Before each league, ``must_yield()`` true stops the
     pass there (a lineup check is due): only the leagues before it are decided, as they are
-    when ``inputs.decide_first`` says the night stopped there. ``projections`` gives BBM's
+    when ``inputs.decide_first`` says the night stopped there. It is asked again after an
+    add call's BBM read, before Claude: true stops the pass there too. ``projections`` gives BBM's
     projections to an add call (the night's reader); a replay gives the recorded ones."""
     tz = inputs.at.tzinfo
     assert tz is not None
@@ -398,28 +399,32 @@ def decide_pass(
             decided.append(LeagueDecision(read.league, _none(lid, TREND_CALLS_SPENT)))
             continue
         asking = _Asking(adviser)
-        decision = decide_add(
-            asking,  # type: ignore[arg-type]  # any object with AddAdviser.decide
-            read.league,
-            page,
-            free,
-            here,
-            [
-                e
-                for e in inputs.droppable
-                if e.league == lid and normalize_name(e.player) not in dropped
-            ],
-            sources=[_Posts(inputs.posts)],
-            since=inputs.at - POSTS_WINDOW,
-            adds_today=read.adds_today,
-            adds_tonight=tonight,
-            caps=caps,
-            timeout_s=timeout_s,
-            now=inputs.at,
-            games=inputs.games,
-            added_tonight=added_tonight,
-            projections=projections or (lambda: inputs.projections),
-        )
+        try:
+            decision = decide_add(
+                asking,  # type: ignore[arg-type]  # any object with AddAdviser.decide
+                read.league,
+                page,
+                free,
+                here,
+                [
+                    e
+                    for e in inputs.droppable
+                    if e.league == lid and normalize_name(e.player) not in dropped
+                ],
+                sources=[_Posts(inputs.posts)],
+                since=inputs.at - POSTS_WINDOW,
+                adds_today=read.adds_today,
+                adds_tonight=tonight,
+                caps=caps,
+                timeout_s=timeout_s,
+                now=inputs.at,
+                games=inputs.games,
+                added_tonight=added_tonight,
+                projections=projections or (lambda: inputs.projections),
+                must_yield=must_yield,
+            )
+        except Yielded:  # a check came due during the BBM read: no call
+            break
         evidence = _evidence(decision.add, here) if decision.add else ()
         if decision.add is not None:
             tonight += 1

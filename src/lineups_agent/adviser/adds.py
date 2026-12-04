@@ -34,7 +34,11 @@ from lineups_agent.models import (
 )
 from lineups_agent.signals.posts import PostSource, collect
 
-__all__ = ["AddDecision", "decide_add"]
+__all__ = ["AddDecision", "Yielded", "decide_add"]
+
+
+class Yielded(Exception):
+    """A lineup check came due before the add call: no call, no decision (``decide_add``)."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,7 @@ def decide_add(
     standings: Mapping[str, object] | None = None,
     added_tonight: Mapping[str, Sequence[str]] | None = None,
     projections: Callable[[], BbmProjections | None] | None = None,
+    must_yield: Callable[[], bool] | None = None,
 ) -> AddDecision:
     """At most one add for ``league``, checked against ``page`` and ``free_agents``, the
     team page and free-agent list just read.
@@ -91,6 +96,8 @@ def decide_add(
     for that event, so Claude weighs a second add for one absence knowingly. Claude is asked
     only when an add could pass. ``projections`` gives Basketball Monster's projections, and
     is called only then, just before the packet is built (a pass reads BBM only for a call).
+    ``must_yield()`` true after that read (a lineup check is due) raises ``Yielded``: the
+    call is not made.
     """
     lid = league.league_id
 
@@ -124,6 +131,8 @@ def decide_add(
     if projections is not None:
         with contextlib.suppress(Exception):  # a reader that breaks its promise not to raise
             bbm = projections()
+    if must_yield is not None and must_yield():  # the read took long enough for a check
+        raise Yielded
     packet = build_add_packet(
         found, drops, open_spot, posts, now, standings, added_tonight=added_tonight, projections=bbm
     )

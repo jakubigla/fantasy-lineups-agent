@@ -2963,6 +2963,32 @@ def test_a_pass_about_to_ask_claude_reads_bbm_once_and_the_packet_carries_it(hom
     assert adds_runner._decision_json(d)["inputs"]["candidates"][0]["bbm_ros"]["rank"] == 95
 
 
+def test_a_check_due_after_the_bbm_read_stops_the_pass_before_claude(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch)
+    w = World(home)
+    result = w.run(cfg=BBM_CFG, bbm=bbm, must_yield=lambda: bbm.opened == 1)  # due once read
+    assert bbm.opened == 1 and w.adviser.packets == []
+    assert result.result == "yielded" and result.decisions == ()
+    assert result.unread == ((LID, adds_runner.YIELDED),)
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == "ok"
+    ((recorded, decided),) = replay(home / "nights", FDATE, (), Adviser())
+    assert recorded.inputs.decide_first == 0 and decided == ()
+    assert recorded.inputs.projections == BbmProjections(BBM_DAY.rows, NOW, BBM_ROS.rows, NOW)
+
+
+def test_a_failed_bbm_read_is_not_tried_again_by_the_next_pass_within_the_hour(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch, fail=NeedsLogin("bbm", "logged out of Basketball Monster"))
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    w.run(cfg=BBM_CFG, bbm=bbm)
+    assert bbm.opened == 1 and len(w.alerts) == 1
+    bbm.fail = None
+    w.run(cfg=BBM_CFG, now=NOW + MIN17, bbm=bbm)
+    assert len(w.adviser.packets) == 2  # an add call again ...
+    assert bbm.opened == 1 and len(w.alerts) == 1  # ... with no Chrome for BBM, no alert
+    assert "bbm_today" not in json.dumps(w.adviser.packets[-1])
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == bbm_reader.NEEDS_LOGIN
+
+
 def test_a_pass_that_asks_claude_nothing_never_reads_bbm(home, monkeypatch):
     bbm = BbmOpener(monkeypatch)
     w = World(home)

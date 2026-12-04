@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from helpers import at, make_free_agent, make_league, make_page, make_row
 
-from lineups_agent.adviser.adds import AddDecision, decide_add
+from lineups_agent.adviser.adds import AddDecision, Yielded, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.adviser.packet import (
     MAX_POST_CHARS,
@@ -572,6 +572,23 @@ def test_a_player_bbm_does_not_list_gets_no_projection():
     assert packet["projections"] == []  # read, matched nobody: nothing to cite
 
 
+def test_a_candidate_never_takes_the_row_a_droppable_player_matches_exactly():
+    # BBM lists a droppable "Kel'elo Ware" (MIL) but not the candidate "Kel'el Ware" (MIL):
+    # alone, the candidate's shortened-name match would hand him the drop's numbers (C2).
+    found = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    drop = replace(roster().rows[1], name="Kel'elo Ware", nba_team="MIL")
+    page = BbmProjections((bbm_row("Kel'elo Ware", "MIL"),), TODAY_AT, (), ROS_AT)
+    packet = build_add_packet(found, [drop], True, (), NOW, projections=page)
+    (ware,) = packet["candidates"]
+    assert "bbm_today" not in ware
+    assert packet["droppable"][0]["bbm_today"]["ref"] == "d1:today"
+    assert packet["projections"] == [
+        {"ref": "d1:today", "player": "Kel'elo Ware", "scope": "today"}
+    ]
+    alone = build_add_packet(found, [], True, (), NOW, projections=page)
+    assert alone["candidates"][0]["bbm_today"]["ref"] == "w1:today"
+
+
 def test_a_page_not_read_gives_no_projection_from_it():
     found = candidates(EVENTS, FREE_AGENTS, [NOV28])
     unread = replace(BBM, today_at=None)
@@ -620,3 +637,25 @@ def test_a_projection_reader_that_raises_costs_only_the_projections():
     fake = FakeAdviser(answer())
     decision = decide(fake, projections=Projections(fail=True))
     assert decision.add == WARE and "projections" not in fake.packets[0]
+
+
+def test_a_check_due_after_the_bbm_read_stops_before_the_call():
+    asks: list[int] = []
+    fake, bbm = FakeAdviser(answer()), Projections()
+
+    def must_yield() -> bool:
+        asks.append(bbm.calls)
+        return True
+
+    with pytest.raises(Yielded):
+        decide(fake, projections=bbm, must_yield=must_yield)
+    assert asks == [1] and fake.packets == []  # asked once BBM was read; Claude never
+    decision = decide(fake, projections=bbm, must_yield=lambda: False)
+    assert decision.add == WARE and len(fake.packets) == 1
+
+
+def test_no_call_to_make_never_asks_whether_to_yield():
+    def must_yield() -> bool:
+        raise AssertionError("asked with no call to make")
+
+    decide(FakeAdviser(answer()), adds_today=2, must_yield=must_yield)

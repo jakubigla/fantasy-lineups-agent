@@ -448,12 +448,12 @@ every change is an approved postback (`BrowserSession.postback`).
 | `pageTitleRowLeague` | `select` | `LEAGUE_CONTROL` | league |
 
 The guard allows a POST only to those two pages, only as a top-frame navigation, with
-`__EVENTTARGET` `PlayerFilterControl` or `pageTitleRowLeague` (or the `DateNextButton` /
-`DateBackButton` submit button as the event), and only with the form's own fields
-(`[bbm.post_fields]`, `[bbm.post_field_patterns]`). The session may set only `GAMEDATE`,
-`PlayerFilterControl` and `pageTitleRowLeague` (`post_settable_fields`). Everything else is
-posted as BBM rendered it. Custom values, display columns, messages, favourites, dark mode and
-CSV export are denied by name (`deny_field_patterns`).
+`__EVENTTARGET` `PlayerFilterControl` or `pageTitleRowLeague` (never a submit button: the
+`DateNextButton` / `DateBackButton` date buttons are denied by name), and only with the
+form's own fields (`[bbm.post_fields]`, `[bbm.post_field_patterns]`). The session may set
+only `GAMEDATE`, `PlayerFilterControl` and `pageTitleRowLeague` (`post_settable_fields`).
+Everything else is posted as BBM rendered it. Custom values, display columns, messages,
+favourites, dark mode and CSV export are denied by name (`deny_field_patterns`).
 
 BBM keeps the selected league on the account: after a league postback, a plain `GET` comes
 back on that league. `bbm.source.read` therefore checks the league, filter and date on every

@@ -8,14 +8,19 @@ Alexander-Walker", "Nic Claxton") where BBM spells them out: a player with no ex
 takes the one BBM row of his team whose other name tokens are his and whose first token
 is a prefix of his, or his of it. Then, for a player traded since BBM's page, the one row
 of his name on any team. Anything ambiguous or missing is no match, never a guess.
+
+The players a packet shows are matched together (``match_all``, h2h-advisor's
+``reconcile_keys``): a near or same-name match never takes a row another of them matches
+exactly, and a row two of them would take goes to neither.
 """
 
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 
 from lineups_agent.models import BbmRow
 
-__all__ = ["match", "normalize_name", "player_key", "team_code"]
+__all__ = ["match", "match_all", "normalize_name", "player_key", "team_code"]
 
 # Characters NFKD does not decompose into base letter + combining mark.
 _UNDECOMPOSED = str.maketrans({"ø": "o", "đ": "d", "ł": "l", "æ": "ae", "ß": "ss"})
@@ -63,23 +68,50 @@ def _first_names_align(a: str, b: str) -> bool:
 
 
 def match(name: str, team: str, rows: Sequence[BbmRow]) -> BbmRow | None:
-    """The one row of ``rows`` that is Yahoo's ``name`` of ``team``, or None.
+    """The one row of ``rows`` that is Yahoo's ``name`` of ``team``, or None (``match_all``
+    for one player)."""
+    return match_all([(name, team)], rows)[0]
 
-    Exact name and team first; then the sole row of the same team whose name differs
-    only in a first name one is a prefix of the other's; then the sole row of the same
-    name on any team (traded since)."""
-    key = player_key(name, team)
-    exact = [r for r in rows if player_key(r.name, r.nba_team) == key]
-    if exact:
-        return exact[0] if len(exact) == 1 else None
-    tokens = normalize_name(name).split()
+
+def match_all(players: Sequence[tuple[str, str]], rows: Sequence[BbmRow]) -> list[BbmRow | None]:
+    """The row of ``rows`` for each of Yahoo's ``(name, team)`` ``players``, or None.
+
+    Exact name and team first. A player with none takes the sole row of his team whose
+    name differs only in a first name one is a prefix of the other's, else the sole row of
+    his name on any team (traded since); never a row whose name and team are another
+    player's here, and never a row two players here would take."""
+    row_keys = [player_key(r.name, r.nba_team) for r in rows]
+    keys = list(dict.fromkeys(player_key(name, team) for name, team in players))
+    found: dict[str, int | None] = {}
+    for key in keys:
+        exact = [i for i, k in enumerate(row_keys) if k == key]
+        if exact:
+            found[key] = exact[0] if len(exact) == 1 else None
+    taken = {i for i, k in enumerate(row_keys) if k in found}
+    proposed = {key: _near(key, rows, taken) for key in keys if key not in found}
+    claims = Counter(i for i in proposed.values() if i is not None)
+    for key, i in proposed.items():
+        found[key] = i if i is not None and claims[i] == 1 else None
+    out: list[BbmRow | None] = []
+    for name, team in players:
+        i = found[player_key(name, team)]
+        out.append(None if i is None else rows[i])
+    return out
+
+
+def _near(key: str, rows: Sequence[BbmRow], taken: set[int]) -> int | None:
+    """The index of the one free row (not in ``taken``) a player of ``key`` with no exact
+    match may take: his team's row with his name but a prefix-aligned first name, else
+    the row of his name on any team. None when there is none, or more than one."""
+    canonical, _, code = key.rpartition("|")
+    tokens = canonical.split()
+    free = [i for i in range(len(rows)) if i not in taken]
     if len(tokens) > 1:
-        code = team_code(team)
         near = [
-            r
-            for r in rows
-            if r.nba_team == code
-            and len(other := normalize_name(r.name).split()) > 1
+            i
+            for i in free
+            if team_code(rows[i].nba_team) == code
+            and len(other := normalize_name(rows[i].name).split()) > 1
             and other[1:] == tokens[1:]
             and _first_names_align(tokens[0], other[0])
         ]
@@ -87,6 +119,5 @@ def match(name: str, team: str, rows: Sequence[BbmRow]) -> BbmRow | None:
             return near[0]
         if near:
             return None
-    canonical = normalize_name(name)
-    same_name = [r for r in rows if normalize_name(r.name) == canonical]
+    same_name = [i for i in free if normalize_name(rows[i].name) == canonical]
     return same_name[0] if len(same_name) == 1 else None

@@ -3,7 +3,13 @@ tests/test_identity.py)."""
 
 import pytest
 
-from lineups_agent.bbm.identity import match, normalize_name, player_key, team_code
+from lineups_agent.bbm.identity import (
+    match,
+    match_all,
+    normalize_name,
+    player_key,
+    team_code,
+)
 from lineups_agent.models import BbmLine, BbmRow
 
 LINE = BbmLine(10, 1, 5, 3, 1, 0.5, 1, 0.5, 8, 0.8, 2)
@@ -107,3 +113,60 @@ def test_two_exact_rows_match_neither():
 def test_nobody_on_the_page_is_no_match():
     assert match("Nobody Here", "LAL", [row("Someone Else", "LAL")]) is None
     assert match("Nobody Here", "LAL", []) is None
+
+
+def test_the_name_tokens_after_the_first_must_all_be_the_same():
+    rows = [row("Jaren Jackson Smith", "MEM")]
+    assert match("J. Jones Smith", "MEM", rows) is None  # only the last name agrees
+    assert match("J. Jackson Smith", "MEM", rows) is rows[0]
+
+
+def test_a_near_match_on_a_row_spelled_with_bbms_team_code():
+    rows = [row("Nicolas Claxton", "PHO")]
+    assert match("Nic Claxton", "PHX", rows) is rows[0]
+
+
+# --- the packet's players matched together (h2h-advisor's reconcile_keys) -----------------
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_near_match_never_takes_a_row_another_player_matches_exactly(order):
+    # The verifier's repro (PR #81 pass 1, C2): "Bo Smith" is a different player BBM does not
+    # list; "Bob Smith" is on the page. Bo must not get Bob's numbers.
+    rows = [row("Bob Smith", "BOS")]
+    players = [("Bo Smith", "BOS"), ("Bob Smith", "BOS")][::order]
+    found = dict(zip(players, match_all(players, rows), strict=True))
+    assert found[("Bo Smith", "BOS")] is None
+    assert found[("Bob Smith", "BOS")] is rows[0]
+    assert match("Bo Smith", "BOS", rows) is rows[0]  # alone, the row is his
+
+
+def test_a_row_two_players_would_take_goes_to_neither():
+    rows = [row("Johnathan Smith", "BOS"), row("Other Player", "BOS")]
+    players = [("J. Smith", "BOS"), ("John Smith", "BOS"), ("Other Player", "BOS")]
+    assert match_all(players, rows) == [None, None, rows[1]]
+    assert match("John Smith", "BOS", rows) is rows[0]
+
+
+def test_a_traded_players_row_is_never_one_another_player_matches_exactly():
+    rows = [row("John Smith", "BOS")]
+    players = [("John Smith", "LAL"), ("John Smith", "BOS")]
+    assert match_all(players, rows) == [None, rows[0]]
+    assert match("John Smith", "LAL", rows) is rows[0]  # alone: traded since
+
+
+def test_two_traded_players_claiming_one_row_get_neither():
+    rows = [row("John Smith", "BOS")]
+    assert match_all([("John Smith", "LAL"), ("John Smith", "MIA")], rows) == [None, None]
+
+
+def test_rows_two_exact_matches_tie_on_are_still_no_one_elses():
+    rows = [row("Same Name", "LAL"), row("Same Name", "LAL")]
+    assert match_all([("S. Name", "LAL"), ("Same Name", "LAL")], rows) == [None, None]
+    assert match("S. Name", "LAL", rows) is None
+
+
+def test_one_player_listed_twice_gets_his_row_both_times():
+    rows = [row("Nicolas Claxton", "BKN")]
+    assert match_all([("Nic Claxton", "BKN")] * 2, rows) == [rows[0], rows[0]]
+    assert match_all([], rows) == []

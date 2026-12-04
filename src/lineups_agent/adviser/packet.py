@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from lineups_agent.bbm.identity import match
+from lineups_agent.bbm.identity import match_all
 from lineups_agent.engine.adds import Candidate
 from lineups_agent.engine.notes import Note
 from lineups_agent.models import (
@@ -239,16 +239,21 @@ def _projection(row: BbmRow, ref: str, at: datetime) -> dict:
     return out
 
 
-def _projections(player_id: str, name: str, team: str, bbm: BbmProjections) -> dict[str, dict]:
-    """``bbm_today`` and ``bbm_ros`` for one player, each where BBM's page matched him by
-    name and team (``bbm.identity.match``); none for a page not read or a player unmatched."""
+def _projections(
+    players: Sequence[tuple[str, str, str]], bbm: BbmProjections
+) -> list[dict[str, dict]]:
+    """``bbm_today`` and ``bbm_ros`` for each ``(Yahoo id, name, team)`` of ``players``,
+    each where BBM's page matched him by name and team, all the packet's players together
+    (``bbm.identity.match_all``: no player takes another's row); none for a page not read
+    or a player unmatched."""
     pages = {"today": (bbm.today, bbm.today_at), "ros": (bbm.ros, bbm.ros_at)}
-    out: dict[str, dict] = {}
+    out: list[dict[str, dict]] = [{} for _ in players]
     for scope, key in SCOPES:
         rows, at = pages[scope]
-        row = match(name, team, rows)
-        if row is not None and at is not None:
-            out[key] = _projection(row, f"{player_id}:{scope}", at)
+        matched = match_all([(name, team) for _, name, team in players], rows)
+        for entry, (player_id, _, _), row in zip(out, players, matched, strict=True):
+            if row is not None and at is not None:
+                entry[key] = _projection(row, f"{player_id}:{scope}", at)
     return out
 
 
@@ -280,16 +285,16 @@ def build_add_packet(
     events = {e.key: e for c in candidates for e in c.events}
     added = added_tonight or {}
     bbm = projections or BbmProjections()  # none read: no player gets one
+    projected = _projections(
+        [(c.agent.yahoo_id, c.agent.name, c.agent.nba_team) for c in candidates]
+        + [(r.yahoo_id, r.name, r.nba_team) for r in droppable],
+        bbm,
+    )
+    split = len(candidates)
     offered = [
-        {
-            **_add_candidate(c),
-            **_projections(c.agent.yahoo_id, c.agent.name, c.agent.nba_team, bbm),
-        }
-        for c in candidates
+        {**_add_candidate(c), **p} for c, p in zip(candidates, projected[:split], strict=True)
     ]
-    drops = [
-        {**_droppable(r), **_projections(r.yahoo_id, r.name, r.nba_team, bbm)} for r in droppable
-    ]
+    drops = [{**_droppable(r), **p} for r, p in zip(droppable, projected[split:], strict=True)]
     packet: dict = {
         "generated_at": now.isoformat(),
         "events": [_event(e, added.get(e.key, ())) for e in events.values()],

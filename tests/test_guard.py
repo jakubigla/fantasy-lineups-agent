@@ -923,10 +923,30 @@ def test_the_approved_league_postback_is_allowed_on_either_page():
         assert verdict.allowed, (url, verdict.reason)
 
 
-@pytest.mark.parametrize("button", ["DateNextButton", "DateBackButton"])
-def test_a_date_button_alone_is_an_approved_postback(button):
-    verdict = postback(DAILY, ("__EVENTTARGET", ""), *PLUMBING, (button, "Next"))
-    assert verdict.allowed, verdict.reason
+@pytest.mark.parametrize("button", ["DateNextButton", "DateBackButton", "datenextbutton"])
+@pytest.mark.parametrize("target", [None, "", "PlayerFilterControl"])
+def test_a_date_button_postback_is_denied(button, target):
+    # The session sets GAMEDATE and posts back through the filter: it never sends a date
+    # button, so the guard allows none, alone or beside an approved event target.
+    event = () if target is None else (("__EVENTTARGET", target),)
+    verdict = postback(DAILY, *event, *PLUMBING, (button, "Next"))
+    assert not verdict.allowed
+    assert f"field '{button.casefold()}' matches a deny pattern" in verdict.reason
+
+
+def test_without_the_deny_pattern_a_date_button_is_still_no_event(tmp_path):
+    # Even if a rules edit dropped the deny pattern and listed a date button as a page
+    # field, a button is no event: only an allowlisted __EVENTTARGET is.
+    text = bbm_rules_text()
+    deny, field = "    '^date(next|back)button$',\n", '    "pageTitleRowSearch-selected",\n'
+    assert deny in text and field in text
+    text = text.replace(deny, "", 1).replace(field, field + '    "DateNextButton",\n', 1)
+    rules = load_bbm(tmp_path, text)
+    assert "datenextbutton" in rules.post_fields["/dailyprojections.aspx"]
+    body = urlencode([*PLUMBING, ("DateNextButton", "Next")])
+    verdict = bbm_decide(RequestInfo("POST", DAILY, "document", True, body), rules, top_frame=True)
+    assert not verdict.allowed
+    assert verdict.reason == "bbm POST has no allowlisted __EVENTTARGET"
 
 
 @pytest.mark.parametrize(
@@ -946,8 +966,9 @@ def test_a_date_button_alone_is_an_approved_postback(button):
             [("__EVENTTARGET", "PlayerFilterControl"), ("__eventtarget", "pageTitleRowLeague")],
             "multiple",
         ),
-        ([("__EVENTTARGET", "PlayerFilterControl"), ("DateNextButton", "Next")], "both"),
-        ([("DateNextButton", "Next"), ("DateBackButton", "Back")], "no allowlisted"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("DateNextButton", "Next")], "deny pattern"),
+        ([("DateNextButton", "Next"), ("DateBackButton", "Back")], "deny pattern"),
+        ([("__EVENTARGUMENT", "")], "no allowlisted"),
         ([("__EVENTTARGET", ""), ("GAMEDATE", "2026-11-25")], "no allowlisted"),
         ([("__EVENTTARGET", "PlayerFilterControl"), ("GAMEDATE", "x")] * 1, None),
     ],

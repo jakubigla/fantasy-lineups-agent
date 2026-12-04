@@ -30,15 +30,14 @@ get_static_suffixes = [
     ".js", ".css", "/webresource.axd", "/scriptresource.axd", ".ico", ".png",
     ".gif", ".jpg", ".jpeg", ".svg", ".webp", ".woff", ".woff2", ".ttf",
 ]
-# A GET whose query names a WebForms event/viewstate field, a deny pattern, an approved
-# event target or a submit button is denied (WebForms treats it as a postback).
+# A GET whose query names a WebForms event/viewstate field, a deny pattern or an approved
+# event target is denied (WebForms treats it as a postback).
 # POST is allowed only to these exact paths (case-insensitive) ...
 post_pages = ["/dailyprojections.aspx", "/projections.aspx"]
 # ... with __EVENTTARGET in this list (exact match). Approved postbacks only: the player
-# filter and league dropdowns ...
+# filter and league dropdowns. No submit button is ever the event: the session sets
+# GAMEDATE and posts back through PlayerFilterControl, so the date buttons are denied.
 post_event_targets = ["PlayerFilterControl", "pageTitleRowLeague"]
-# ... and the date buttons, allowed as the event when __EVENTTARGET is empty.
-post_submit_buttons = ["DateNextButton", "DateBackButton"]
 # Fields the session may set to a chosen value before a postback (names only; it refuses
 # any other). All other fields are posted as the page rendered them.
 post_settable_fields = ["GAMEDATE", "PlayerFilterControl", "pageTitleRowLeague"]
@@ -56,6 +55,7 @@ deny_field_patterns = [
     '^csvbutton$',
     '^remaining$',
     '^joshcommentsbutton$',
+    '^date(next|back)button$',
 ]
 
 # page path (lowercase) -> exact form fields a POST to it may carry. A page with no entry
@@ -92,8 +92,6 @@ deny_field_patterns = [
     "pageTitleRowLeague",
     "pageTitleRowSearch-search",
     "pageTitleRowSearch-selected",
-    "DateNextButton",
-    "DateBackButton",
 ]
 "/projections.aspx" = [
     "AssumeGoodHealth",

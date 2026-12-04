@@ -7,7 +7,7 @@ https: never a Yahoo host (the Yahoo profiles' guard, ``guard.py``, never allows
 Basketball Monster either). A GET or HEAD may fetch the two projection pages, the home
 page and page assets. The one state-changing request is the ASP.NET postback of a
 projection page, as the top frame's own navigation, with an approved ``__EVENTTARGET``
-(the row filter, the league) or one date button, and only fields the rules list for that
+(the row filter, the league; never a submit button), and only fields the rules list for that
 page. The guard sees field names only: which may be set to a chosen value
 (``post_settable_fields``) is the session's check, before any postback. Every rule denies
 when in doubt.
@@ -17,8 +17,7 @@ Denied whatever the rules file says: path-info after an ASP.NET page or handler
 ``.ashx`` and ``.asmx`` handlers (they can act on a GET), a GET whose query names a
 WebForms field (``__EVENTTARGET``, ``__VIEWSTATE``, ``__CALLBACKID``: WebForms runs a
 postback from the query string too), a POST with a query string, a non-empty
-``__EVENTARGUMENT``, several ``__EVENTTARGET`` values, and both an event target and a
-submit button.
+``__EVENTARGUMENT``, and several ``__EVENTTARGET`` values.
 """
 
 import re
@@ -74,7 +73,6 @@ class BbmRules:
     get_static_suffixes: tuple[str, ...]  # lowercased; page assets a GET may fetch
     post_pages: frozenset[str]
     post_event_targets: frozenset[str]
-    post_submit_buttons: frozenset[str]  # casefolded field names
     post_fields: Mapping[str, frozenset[str]]  # lowercased path -> casefolded names
     # lowercased path -> patterns for numbered field families (fullmatch, casefolded names)
     post_field_patterns: Mapping[str, tuple[re.Pattern[str], ...]]
@@ -110,7 +108,6 @@ class BbmRules:
             get_static_suffixes=tuple(x.lower() for x in bbm["get_static_suffixes"]),
             post_pages=_lower_set(bbm["post_pages"]),
             post_event_targets=frozenset(bbm["post_event_targets"]),
-            post_submit_buttons=_fold_set(bbm["post_submit_buttons"]),
             post_fields=MappingProxyType(
                 {path.lower(): _fold_set(names) for path, names in bbm["post_fields"].items()}
             ),
@@ -170,13 +167,12 @@ def _check_consistency(rules: BbmRules) -> None:
     exact = frozenset().union(*rules.post_fields.values())
     targets = frozenset(t.casefold() for t in rules.post_event_targets)
     for table, names in (
-        ("post_submit_buttons", rules.post_submit_buttons),
         ("post_event_targets", targets),
         ("post_settable_fields", rules.post_settable_fields),
     ):
         for name in sorted(names - exact):
             raise ValueError(f"bbm {table} entry {name!r} is not an exact post_fields name")
-    allowlisted = exact | rules.post_submit_buttons | rules.post_settable_fields | targets
+    allowlisted = exact | rules.post_settable_fields | targets
     for name in sorted(allowlisted):
         if _matches_any(rules.deny_field_patterns, name):
             raise ValueError(f"bbm allowlisted name {name!r} matches a deny pattern")
@@ -305,7 +301,6 @@ def _is_denied_query_key(key: str, rules: BbmRules) -> bool:
     return (
         key.startswith(QUERY_DENIED_PREFIX)
         or _matches_any(rules.deny_field_patterns, key)
-        or key in rules.post_submit_buttons
         or key in {t.casefold() for t in rules.post_event_targets}
         or key in rules.post_settable_fields
     )
@@ -347,17 +342,11 @@ def _decide_post_body(post_data: str | None, path: str, rules: BbmRules) -> Verd
         ):
             return _deny(f"bbm POST field '{name}' not in post_fields for {path}")
 
-    # One entry per posted value, so the same button twice counts as two.
-    buttons = [n for n, values in fields.items() if n in rules.post_submit_buttons for _ in values]
     targets = fields.get("__eventtarget", [])
     if len(targets) > 1:
         return _deny("bbm POST has multiple __EVENTTARGET values")
     if targets and targets[0]:
         if targets[0] not in rules.post_event_targets:
             return _deny(f"bbm POST __EVENTTARGET '{targets[0]}' not in post_event_targets")
-        if buttons:
-            return _deny("bbm POST has both __EVENTTARGET and a submit button field")
         return _allow(f"bbm POST allowlisted __EVENTTARGET {targets[0]}")
-    if len(buttons) == 1:
-        return _allow(f"bbm POST allowlisted submit button {buttons[0]}")
-    return _deny("bbm POST has no allowlisted __EVENTTARGET or single submit button")
+    return _deny("bbm POST has no allowlisted __EVENTTARGET")

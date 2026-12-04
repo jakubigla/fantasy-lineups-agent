@@ -10,7 +10,10 @@ is never read.
 Nothing here raises. Logged out of BBM is a ``login:bbm`` alert (throttled as every alert
 is) and the pass goes on without projections; any other failure (a busy profile, the page
 cap, a page that does not load, a layout change, a league BBM would not show) is a
-``could not read BBM: ...`` status and no projections from that page.
+``could not read BBM: ...`` status and no projections from that page. A failed read is
+remembered as each page it did not read, for the same league and date, and counts as a
+read for ``PAGE_EVERY``: a pass in that hour opens no Chrome for it and reports the same
+status, with no new alert.
 """
 
 import json
@@ -41,7 +44,8 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 PAGE_EVERY = timedelta(hours=1)
-CACHE_KEY = "bbm:{scope}"  # state DB value: a page's last read (league, day, at, rows)
+# state DB value: a page's last read (league, day, at, and its rows or the failed status)
+CACHE_KEY = "bbm:{scope}"
 LOGIN_ALERT = "login:bbm"
 OK = "ok"
 NOT_CONFIGURED = "not configured: set [adds] bbm_league_id"
@@ -52,6 +56,7 @@ Sent = list[tuple[str, str, str]]  # (method, URL, "sent" or "blocked: <reason>"
 # Opens the bbm profile's session: the session and its own log of what it sent or blocked.
 BbmOpener = Callable[[], AbstractContextManager[tuple[Any, Sent]]]
 Alert = Callable[[str, str, str, datetime], Any]
+Page = tuple[tuple[BbmRow, ...], datetime]  # a page's rows, and when they were read
 
 
 def _rows_from(raw: list[dict]) -> tuple[BbmRow, ...]:
@@ -119,9 +124,14 @@ class BbmReader:
         if self._league is None or self._opener is None:
             self.status = NOT_CONFIGURED
             return None
-        pages = {s: self._cached(s) for s in SCOPES}
-        stale = [s for s in SCOPES if pages[s] is None]
-        self.status = self._read(stale, pages) if stale else OK
+        cached = {s: self._cached(s) for s in SCOPES}
+        pages: dict[BbmScope, Page | None] = {
+            s: c if isinstance(c, tuple) else None for s, c in cached.items()
+        }
+        failed = [c for c in cached.values() if isinstance(c, str)]
+        stale = [s for s in SCOPES if cached[s] is None]
+        status = self._read(stale, pages) if stale else OK
+        self.status = failed[0] if failed and status == OK else status
         day, ros = pages["day"], pages["ros"]
         if day is not None or ros is not None:
             self.value = BbmProjections(
@@ -135,8 +145,9 @@ class BbmReader:
     def _day(self, scope: BbmScope) -> date | None:
         return self._fdate if scope == "day" else None
 
-    def _cached(self, scope: BbmScope) -> tuple[tuple[BbmRow, ...], datetime] | None:
-        """``scope``'s page as read in the last ``PAGE_EVERY`` for this league and date."""
+    def _cached(self, scope: BbmScope) -> Page | str | None:
+        """``scope``'s page as read in the last ``PAGE_EVERY`` for this league and date, or
+        the status of a read of it that failed then; None: read it."""
         try:
             raw = json.loads(self._store.value(CACHE_KEY.format(scope=scope)) or "null")
             if raw is None:
@@ -149,6 +160,8 @@ class BbmReader:
                 or not self._now - PAGE_EVERY < at <= self._now
             ):
                 return None
+            if "failed" in raw:
+                return str(raw["failed"])
             return _rows_from(raw["rows"]), at
         except (ValueError, KeyError, TypeError) as e:
             log.warning("bbm: the cached %s page does not read: %s", scope, e)
@@ -157,10 +170,18 @@ class BbmReader:
     def _read(
         self,
         stale: list[BbmScope],
-        pages: dict[BbmScope, tuple[tuple[BbmRow, ...], datetime] | None],
+        pages: dict[BbmScope, Page | None],
     ) -> str:
         """Read each ``stale`` page in one bbm session into ``pages`` and the cache; the
-        read's status."""
+        read's status. A failure is kept as each stale page it left unread."""
+        status = self._read_pages(stale, pages)
+        if status != OK:
+            for scope in stale:
+                if pages[scope] is None:
+                    self._keep(scope, {"failed": status})
+        return status
+
+    def _read_pages(self, stale: list[BbmScope], pages: dict[BbmScope, Page | None]) -> str:
         assert self._opener is not None and self._league is not None
         sent: Sent = []
         try:
@@ -168,7 +189,7 @@ class BbmReader:
                 for scope in stale:
                     page = source.read(session, scope, self._league, self._day(scope))
                     pages[scope] = (page.rows, self._now)
-                    self._keep(scope, page.rows)
+                    self._keep(scope, {"rows": [asdict(r) for r in page.rows]})
         except NeedsLogin as e:
             if self._alert is not None:
                 self._alert(
@@ -185,12 +206,13 @@ class BbmReader:
             self._requests.extend(sent)
         return OK
 
-    def _keep(self, scope: BbmScope, rows: tuple[BbmRow, ...]) -> None:
+    def _keep(self, scope: BbmScope, outcome: dict[str, Any]) -> None:
+        """``scope``'s read now: its rows, or the status it failed with."""
         day = self._day(scope)
         entry = {
             "league": self._league,
             "day": day.isoformat() if day else None,
             "at": self._now.isoformat(),
-            "rows": [asdict(r) for r in rows],
+            **outcome,
         }
         self._store.set_value(CACHE_KEY.format(scope=scope), json.dumps(entry))
