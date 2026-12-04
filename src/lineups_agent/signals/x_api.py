@@ -25,8 +25,8 @@ The token is read from ``x_bearer_token_file`` and goes only into the Authorizat
 is never logged and never in an error. Any failure logs one line and gives no posts.
 
 ``health`` says what the last ``latest`` gave: ``not configured`` without accounts or a token
-file, ``off`` with no token in the file or the budget reached, else the posts, or the poll's
-first failure.
+file, ``off`` with no token in the file or the budget reached, else the posts, or the first
+failure: a configured account that is not a handle, one X has no user id for, or a call.
 """
 
 import logging
@@ -142,8 +142,15 @@ class XApi:
         """Posts at or after ``since`` from the configured accounts, newest first."""
         timeline = _valid(self._settings.timeline_accounts)
         filtered = _valid(self._settings.filtered_accounts)
+        configured = self._settings.timeline_accounts + self._settings.filtered_accounts
+        problems: list[tuple[HealthStatus, str]] = []
+        if bad := [h for h in configured if not _HANDLE.fullmatch(h)]:
+            problems.append((FAILED, first_line(f"not an X handle: {', '.join(map(repr, bad))}")))
         if not (timeline or filtered):
-            self.health = SourceHealth(self.name, NOT_CONFIGURED)
+            # Accounts configured, none of them a handle: that is a failure, not "not configured".
+            self.health = (
+                report(self.name, 0, problems) if bad else SourceHealth(self.name, NOT_CONFIGURED)
+            )
             return ()
         now = self._now().astimezone(UTC)
         if self._store.value(BUDGET_REACHED) == now.date().replace(day=1).isoformat():
@@ -164,6 +171,7 @@ class XApi:
             )
             return ()
         poll = _Poll(self, token, now)
+        poll.problems += problems
         posts: list[SocialPost] = []
         try:
             ids = poll.user_ids(timeline + filtered)
@@ -224,6 +232,7 @@ class _Poll:
                 ids[handle] = uid
         if unknown := [h for h in missing if h not in ids]:
             log.warning("x: no user id for %s", ", ".join(unknown))
+            self.problems.append((FAILED, first_line(f"no user id for {', '.join(unknown)}")))
         return ids
 
     def search(

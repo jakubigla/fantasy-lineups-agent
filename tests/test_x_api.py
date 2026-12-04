@@ -669,3 +669,33 @@ def test_x_reports_its_first_failure_with_the_posts_it_still_read(store, token_f
         "X", "failed", 5, "could not read @redrock_bball: HTTP 503"
     )
     assert source.health.line == "X: 5 posts, failed: could not read @redrock_bball: HTTP 503"
+
+
+def test_x_with_no_account_it_knows_is_not_ok(store, token_file):
+    """V1-3: every configured account unknown to X (renamed, suspended, a typo)."""
+    body = json.dumps({"errors": [{"value": "nobody_here", "title": "Not Found Error"}]})
+    source = x_api(store, token_file, Transport(body.encode()), timeline_accounts=("nobody_here",))
+    assert source.latest(SINCE) == ()
+    assert source.health == SourceHealth("X", "failed", 0, "no user id for nobody_here")
+
+
+def test_x_names_an_unknown_account_beside_the_posts_of_the_others(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    body = json.dumps({"errors": [{"value": "nobody_here", "title": "Not Found Error"}]})
+    t = Transport(body.encode(), TIMELINE)
+    source = x_api(store, token_file, t, timeline_accounts=("UnderdogNBA", "nobody_here"))
+    assert len(source.latest(SINCE)) == 5
+    assert source.health.line == "X: 5 posts, failed: no user id for nobody_here"
+
+
+def test_x_accounts_that_are_not_handles_say_so_rather_than_not_configured(store, token_file):
+    t = Transport()
+    bad = x_api(store, token_file, t, timeline_accounts=("not a handle",))
+    assert bad.latest(SINCE) == ()
+    assert bad.health == SourceHealth("X", "failed", 0, "not an X handle: 'not a handle'")
+    assert t.requests == []
+    known(store, UnderdogNBA=UNDERDOG)
+    some = x_api(store, token_file, Transport(TIMELINE),
+                 timeline_accounts=("UnderdogNBA", "@bad"))  # fmt: skip
+    assert len(some.latest(SINCE)) == 5
+    assert some.health.line == "X: 5 posts, failed: not an X handle: '@bad'"
