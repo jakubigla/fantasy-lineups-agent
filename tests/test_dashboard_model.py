@@ -745,6 +745,7 @@ def test_inputs_read_leniently_when_a_part_is_missing(store):
         ("javascript:alert(1)", False),
         ("//example.com/a", False),
         ("https:///nohost", False),
+        ("https://[x", False),  # urlsplit refuses it
         (None, False),
         (7, False),
     ],
@@ -766,6 +767,7 @@ def sources() -> list:
         {"kind": "web", "ref": "javascript:alert(1)", "says": "no link", "verified": False},
         {"kind": "projection", "ref": "201:ros", "says": "30 mpg", "verified": True},
         {"kind": "post", "ref": "https://x.example/9", "says": "not in inputs"},
+        {"kind": "web", "ref": "https://[x", "says": "urlsplit refuses it"},
         "junk",
     ]
 
@@ -778,7 +780,7 @@ def test_an_add_card_lists_its_sources_as_checked_with_who_when_and_a_safe_link(
     )  # fmt: skip
     card = build(store).cards[0]
     assert card.drop_reason == "weakest on the list"
-    post, page, invented, bad, projection, unknown = card.sources
+    post, page, invented, bad, projection, unknown, refused = card.sources
     assert (post.kind, post.by, post.verified, post.url) == (
         "post",
         "Analyst",
@@ -791,6 +793,7 @@ def test_an_add_card_lists_its_sources_as_checked_with_who_when_and_a_safe_link(
     assert (bad.url, bad.by) == (None, "javascript:alert(1)")  # no link, never clickable
     assert (projection.by, projection.url, projection.verified) == ("201:ros", None, True)
     assert (unknown.by, unknown.verified) == ("x.example", False)
+    assert (refused.url, refused.by) == (None, "https://[x")  # no link, and no crash
 
 
 def test_an_add_logged_before_sources_were_kept_has_none_to_show(store):

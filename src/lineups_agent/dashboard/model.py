@@ -797,10 +797,14 @@ def _ref(raw: Any) -> PlayerRef | None:
 
 
 def _safe_url(raw: Any) -> str | None:
-    """A post's link, only when it is an http or https URL with a host."""
+    """A link, only when it is an http or https URL with a host; None for anything
+    ``urlsplit`` refuses (a cited ref is Claude's, untrusted)."""
     if not isinstance(raw, str):
         return None
-    url = urlsplit(raw)
+    try:
+        url = urlsplit(raw)
+    except ValueError:
+        return None
     return raw if url.scheme in ("http", "https") and url.netloc else None
 
 
