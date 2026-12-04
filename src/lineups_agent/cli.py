@@ -420,9 +420,12 @@ def _status() -> int:
     a = r["adds"]
     last = a["last_watch_pass"]
     if last:
+        leagues = last.get("leagues", 0)
+        read = last.get("leagues_read", leagues)  # a pass from before #57 read them all
         print(
             f"adds watch: last pass {last['at']} ({last['result']}): "
-            f"{last.get('events', 0)} events, {last.get('leagues', 0)} leagues read, "
+            f"{last.get('events', 0)} events, {read} leagues read, "
+            f"{leagues - read} on their last read, "
             f"{last.get('adds', 0)} adds decided; Claude {a['claude_used_today']}/"
             f"{a['claude_cap']} add calls today"
         )

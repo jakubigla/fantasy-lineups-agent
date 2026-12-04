@@ -345,7 +345,14 @@ def test_adds_mode_switches_off_shadow_and_live(capsys):
     assert cli.main(["adds-mode", "off"]) == 0 and load_config().adds.mode == "off"
 
 
-def test_status_prints_the_last_watch_pass(capsys):
+@pytest.mark.parametrize(
+    ("counts", "leagues"),
+    [
+        ('"leagues": 1', "1 leagues read, 0 on their last read"),  # from before #57
+        ('"leagues": 8, "leagues_read": 2', "2 leagues read, 6 on their last read"),
+    ],
+)
+def test_status_prints_the_last_watch_pass(capsys, counts, leagues):
     from lineups_agent.state import StateStore
 
     assert cli.main(["status"]) == 0
@@ -353,12 +360,14 @@ def test_status_prints_the_last_watch_pass(capsys):
     st = StateStore(paths.state_db())
     st.set_value(
         "adds:last_pass",
-        '{"at": "2026-12-03T02:14:00+01:00", "result": "ok", "events": 2, "leagues": 1, "adds": 1}',
+        '{"at": "2026-12-03T02:14:00+01:00", "result": "ok", "events": 2, '
+        + counts
+        + ', "adds": 1}',
     )
     st.close()
     assert cli.main(["status"]) == 0
     assert (
-        "adds watch: last pass 2026-12-03T02:14:00+01:00 (ok): 2 events, 1 leagues read, "
+        f"adds watch: last pass 2026-12-03T02:14:00+01:00 (ok): 2 events, {leagues}, "
         "1 adds decided; Claude 0/10 add calls today"
     ) in capsys.readouterr().out
 
