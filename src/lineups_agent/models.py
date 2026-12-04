@@ -90,6 +90,10 @@ class TeamPage:
     slot_counts: dict[str, int]
     form: FormSnapshot | None
     roster_illegal: bool
+    # IL rows kept in IL on this date though a swap could free them: the runner's
+    # choice (the returning player would sit on BN), never the parser's. It only
+    # removes swaps, and validate, the form and the baseline read it with the plan.
+    held_il: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

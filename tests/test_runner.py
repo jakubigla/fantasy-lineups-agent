@@ -1396,7 +1396,7 @@ def test_swap_held_when_the_returning_player_has_no_game(scoring, store, notes, 
         "league": "L1",
         "fdate": FDATE.isoformat(),
         "player": "allen",
-        "until": NEXT.isoformat(),
+        "why": f"has no game until {NEXT}",
     }
     assert not any(k.startswith(("illegal:", "invalid:", "unfilled:")) for k in alerts.keys)
 
@@ -1416,22 +1416,35 @@ def test_swap_made_when_the_returning_player_has_a_game(scoring, store, notes, a
     }
 
 
-def test_held_line_takes_the_next_game_an_earlier_pass_found(store, notes, alerts, synthetic):
-    league = syn_league()
-    today = synthetic.add(cade_allen_page(cade="BN", allen_tip=None))
-    nxt = synthetic.add(cade_allen_page(cade="BN", allen_tip=None, day=NEXT))
-    session = FakeSession({url(league): today, url(league, NEXT): nxt})
-    o = only(run(session, [league], store, notes, alerts, SHADOW, fdates=[FDATE]), "L1")
-    assert held_lines(o) == [f"IL swap held: allen has no game through {FDATE}"]
-    o = only(run(session, [league], store, notes, alerts, SHADOW, fdates=[FDATE, NEXT]), "L1")
-    assert held_lines(o) == [f"IL swap held: allen has no game through {NEXT}"]
+def test_one_held_line_per_league_date_and_player(store, notes, alerts, synthetic):
+    # The day pass reads three dates and a pre-game check one: both write the
+    # first pass's line, so the night's summary keeps one.
     later = NEXT + timedelta(days=1)
-    session.pages[url(league, later)] = synthetic.add(cade_allen_page(cade="BN", day=later))
-    o = only(run(session, [league], store, notes, alerts, SHADOW, fdates=[FDATE, later]), "L1")
-    assert held_lines(o) == [f"IL swap held: allen has no game until {later}"]
-    # A pre-game pass reads only FDATE: the line stays the same.
-    o = only(run(session, [league], store, notes, alerts, SHADOW, fdates=[FDATE]), "L1")
-    assert held_lines(o) == [f"IL swap held: allen has no game until {later}"]
+    league = syn_league()
+    session = FakeSession(
+        {
+            url(league, d): synthetic.add(cade_allen_page(cade="BN", allen_tip=None, day=d))
+            for d in (FDATE, NEXT, later)
+        }
+    )
+    day = only(
+        run(session, [league], store, notes, alerts, SHADOW, fdates=[FDATE, NEXT, later]), "L1"
+    )
+    pre = only(run(session, [league], store, notes, alerts, SHADOW, pregame=True), "L1")
+    assert (
+        held_lines(day) == held_lines(pre) == [f"IL swap held: allen has no game through {later}"]
+    )
+    # A next game found once is kept the same way.
+    other = syn_league("L2")
+    session.pages[url(other)] = synthetic.add(
+        cade_allen_page(cade="BN", allen_tip=None, league_id="L2")
+    )
+    session.pages[url(other, NEXT)] = synthetic.add(
+        cade_allen_page(cade="BN", league_id="L2", day=NEXT)
+    )
+    day = only(run(session, [other], store, notes, alerts, SHADOW, fdates=[FDATE, NEXT]), "L2")
+    pre = only(run(session, [other], store, notes, alerts, SHADOW, pregame=True), "L2")
+    assert held_lines(day) == held_lines(pre) == [f"IL swap held: allen has no game until {NEXT}"]
     assert session.submitted == []
 
 
@@ -1473,13 +1486,93 @@ def test_held_swap_on_a_legal_page_never_stops_another_move(
     assert o.wrote and held_lines(o) == [f"IL swap held: allen has no game through {FDATE}"]
 
 
+def starter(pid: str = "y", slot: str = "Util", tip: str | None = "20:00") -> object:
+    """A player of the user's lineup in ``slot``; plays when ``tip`` is set."""
+    return make_row(pid, ("PG", "Util", "BN"), slot=slot, tip=tip, rank=40)
+
+
+@BOTH
+def test_swap_held_when_the_returning_player_would_sit(scoring, store, notes, alerts, synthetic):
+    # allen plays, but x and y, who play too, hold every slot he can play.
+    league = il_league(scoring)
+    page = synthetic.add(cade_allen_page(cade="BN", extra=[starter()]))
+    session = FakeSession({url(league): page})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == [] and o.moves == [] and not o.wrote
+    assert held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert not any(k.startswith(("illegal:", "invalid:", "unfilled:")) for k in alerts.keys)
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_three_days_swap_only_once_he_starts(starts, store, notes, alerts, synthetic):
+    # One day pass. Day 1: allen has no game. Day 2: he plays but would sit.
+    # Day 3: he plays, and y in Util has no game (starts) or plays (sits).
+    d3 = NEXT + timedelta(days=1)
+    league = syn_league()
+    pages = {
+        url(league): synthetic.add(cade_allen_page(cade="BN", allen_tip=None, extra=[starter()])),
+        url(league, NEXT): synthetic.add(cade_allen_page(cade="BN", extra=[starter()], day=NEXT)),
+        url(league, d3): synthetic.add(
+            cade_allen_page(cade="BN", extra=[starter(tip="20:00" if not starts else None)], day=d3)
+        ),
+    }
+    session = FakeSession(pages)
+    outcomes = run(session, [league], store, notes, alerts, fdates=[FDATE, NEXT, d3])
+    assert held_lines(only(outcomes, "L1")) == [f"IL swap held: allen has no game until {NEXT}"]
+    assert held_lines(only(outcomes, "L1", NEXT)) == ["IL swap held: allen would sit on the bench"]
+    assert all(u == url(league, d3) for u, _ in session.submitted)
+    if starts:
+        ((_, fields),) = session.submitted
+        assert {k: v for k, v in fields if k in ("cade", "allen", "y")} == {
+            "cade": "IL",
+            "allen": "Util",
+            "y": "BN",
+        }
+        assert held_lines(only(outcomes, "L1", d3)) == []
+    else:
+        assert session.submitted == []
+        assert held_lines(only(outcomes, "L1", d3)) == [
+            "IL swap held: allen would sit on the bench"
+        ]
+
+
+def test_out_player_goes_to_il_for_the_player_who_starts(store, notes, alerts, synthetic):
+    # cade can take either IL slot. ann (first on the page) would sit; bo starts at C.
+    league = syn_league()
+    rows = [
+        make_row("cade", ("PG", "BN", "IL"), slot="BN", status="O", rank=10),
+        make_row("x", ("PG", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("ann", ("PG", "BN", "IL"), slot="IL", tip="20:00", rank=5),
+        make_row("bo", ("C", "BN", "IL"), slot="IL", tip="20:00", rank=6),
+    ]
+    page = form_page(rows, {"PG": 1, "C": 1, "BN": 2, "IL": 2})
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "bo": "C"}
+    assert o.wrote and held_lines(o) == ["IL swap held: ann would sit on the bench"]
+
+
+def test_illegal_roster_holds_a_swap_whose_player_would_sit(store, notes, alerts, synthetic):
+    league = syn_league()
+    page = cade_allen_page(cade="BN", extra=[starter()], roster_illegal=True)
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == [] and o.moves == []
+    assert o.problems == [
+        "roster flagged illegal by Yahoo; IL swap held: allen would sit on the bench"
+    ]
+    assert alerts.keys == []
+
+
 def test_illegal_roster_holds_a_swap_that_is_the_only_change(store, notes, alerts, synthetic):
     league = syn_league()
     page = cade_allen_page(cade="BN", allen_tip=None, roster_illegal=True)
     session = FakeSession({url(league): synthetic.add(page)})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert session.submitted == [] and o.moves == [] and not o.wrote
-    assert o.problems == [f"IL swap held: allen has no game through {FDATE}"]
+    assert o.problems == [
+        f"roster flagged illegal by Yahoo; IL swap held: allen has no game through {FDATE}"
+    ]
     assert alerts.keys == []
     assert store.saved_lineup("L1", FDATE) is None
 

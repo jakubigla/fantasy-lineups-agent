@@ -153,3 +153,10 @@ def test_illegal_page_keeps_the_swap_for_the_runner_to_hold():
     assert illegal_resolved(p)
     plays = page(cade(slot="BN"), allen(), other(), roster_illegal=True)
     assert held_swaps(plays) == ()
+
+
+def test_held_il_rows_never_leave():
+    p = replace(page(cade(slot="BN"), allen(), other()), held_il=frozenset({"allen"}))
+    assert find_swaps(p) == ()
+    assert swapped_view(p) is p
+    assert editable_ids(p) == ["cade", "x"]

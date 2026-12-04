@@ -3,11 +3,13 @@
 The only IL change the agent makes. It is always one for one, in the same save,
 so the number of players in each IL slot type never changes.
 
-A player leaves IL only on a date he has a game. Yahoo carries a save forward,
-so a swap on a date he doesn't play can strand the out player in IL on the next
-one, when he may be cleared. Such a swap is held (``held_swaps``), unless Yahoo
-calls the roster illegal: the runner saves nothing on an illegal page without
-the swaps that fix it, so there it holds them only when nothing else changes.
+A player leaves IL only on a date he has a game, and only to start: Yahoo
+carries a save forward, so a swap that gains nothing that date can strand the
+out player in IL on the next one, when he may be cleared. A swap of a player
+with no game is held here (``held_swaps``); one whose player the plan would sit
+on BN is held by the runner, through ``TeamPage.held_il``. Unless Yahoo calls
+the roster illegal: the runner saves nothing on an illegal page without the
+swaps that fix it, so there it holds them only when nothing else changes.
 """
 
 from dataclasses import replace
@@ -62,11 +64,18 @@ def _pair(
 
 def find_swaps(page: TeamPage) -> tuple[ILSwap, ...]:
     """Pair each IL row that may leave (page order) with the first unused out row
-    whose Yahoo select offers that exact IL slot. A row with no game on the
-    page's date may leave only when Yahoo calls the roster illegal."""
+    whose Yahoo select offers that exact IL slot. A row in ``page.held_il``
+    never leaves; one with no game on the page's date leaves only when Yahoo
+    calls the roster illegal."""
     return _pair(
         page,
-        [r for r in page.rows if _leaves_il(r) and (r.game is not None or page.roster_illegal)],
+        [
+            r
+            for r in page.rows
+            if _leaves_il(r)
+            and r.yahoo_id not in page.held_il
+            and (r.game is not None or page.roster_illegal)
+        ],
     )
 
 
