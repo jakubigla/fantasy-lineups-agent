@@ -5,13 +5,18 @@ import contextlib
 import itertools
 import os
 import signal
+import threading
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from lineups_agent import chat_server as cs
+from lineups_agent import daemon as daemon_module
 from lineups_agent import notify as notify_module
+from lineups_agent import paths
 from lineups_agent.adds_runner import WatchResult
 from lineups_agent.adds_writer import LiveWriter
 from lineups_agent.browser.session import (
@@ -817,6 +822,179 @@ def test_heartbeat_at_most_once_per_minute(make):
     beats = [e["at"] for e in h.events("heartbeat")]
     assert len(beats) >= 20
     assert all(b - a >= timedelta(seconds=60) for a, b in itertools.pairwise(beats))
+    # The first comes at the start; the loop's own, between ticks, say it is busy with nothing.
+    assert beats[0] == dt(2026, 11, 25, 13, 0)
+    assert {e["payload"]["busy"] for e in h.events("heartbeat")} == {None}
+    assert all(e["payload"]["busy_s"] <= 30 for e in h.events("heartbeat"))
+
+
+# --- the heartbeat thread and status (#59) ----------------------------------------
+
+
+@pytest.fixture
+def status_of(tmp_path, monkeypatch):
+    """``status()``'s daemon as the plugin and ``lineups status`` read it, from a harness's
+    state DB at its fake time; the heartbeat thread wakes every millisecond."""
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(daemon_module, "BEAT_WAKE_S", 0.001)
+
+    def read(h: H):
+        monkeypatch.setattr(paths, "state_db", lambda: h.tmp / "state.sqlite3")
+        monkeypatch.setattr(cs, "_now", h.clock.now)
+        return cs.status()["daemon"]
+
+    return read
+
+
+def wait_for_beat(h: H, at: datetime) -> bool:
+    """Whether the heartbeat thread logs a beat at ``at`` (fake time) within five real
+    seconds: the long step itself never beats."""
+    deadline = time.monotonic() + 5
+    while not any(e["at"] >= at for e in h.store.events(at, ["heartbeat"])):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.001)
+    return True
+
+
+class LongStep:
+    """The start's watch pass fetching the season's box scores for ``minutes`` fake
+    minutes, in ``step``-minute reads; after each, once the thread has beaten, status as
+    the owner would read it ("no beat" if none came). Then the daemon stops, whatever
+    happened: the daemon's guard would swallow a failed assert here."""
+
+    def __init__(self, status_of, minutes: int, step: int = 1) -> None:
+        self.status_of, self.minutes, self.step = status_of, minutes, step
+        self.h: H | None = None
+        self.seen: list[tuple[int, object]] = []
+
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        h = self.h
+        assert h is not None
+        try:
+            for done in range(self.step, self.minutes + 1, self.step):
+                h.clock.advance(self.step * 60)
+                beat = wait_for_beat(h, h.clock.now())
+                self.seen.append((done, self.status_of(h) if beat else "no beat"))
+        finally:
+            h.daemon.request_stop()
+        return WatchResult("ok", None)
+
+    def terminate_running(self):
+        pass
+
+
+def test_a_history_fetch_longer_than_the_heartbeat_window_reads_as_busy(make, status_of):
+    w = LongStep(status_of, minutes=17)  # the restart of 2026-12-04: 17 min of box scores
+    h = make(dt(2026, 11, 25, 13, 0), tips={}, cfg=SHADOW_CFG, watcher=w)
+    w.h = h
+    h.daemon.run_forever()
+    # Running for the first minute, then busy with the watch pass for the rest.
+    assert w.seen[0] == (1, {"state": "running", "heartbeat_age_s": 0})
+    assert w.seen[1:] == [
+        (m, {"state": "busy", "busy": "watch", "busy_s": m * 60, "heartbeat_age_s": 0})
+        for m in range(2, 18)
+    ]
+    assert cs.HEARTBEAT_MAX_AGE_S < 17 * 60  # past the window the old status allowed
+    # Done and stopped: the thread stops with the loop, so the daemon then reads as gone.
+    assert not any(t.name == "heartbeat" for t in threading.enumerate())
+    h.clock.advance(cs.HEARTBEAT_MAX_AGE_S + 1)
+    assert status_of(h) == "not running"
+
+
+def test_a_step_hung_past_the_limit_reads_as_not_running(make, status_of):
+    w = LongStep(status_of, minutes=125, step=5)  # beats on, but never gets anywhere
+    h = make(dt(2026, 11, 25, 13, 0), tips={}, cfg=SHADOW_CFG, watcher=w)
+    w.h = h
+    h.daemon.run_forever()
+    seen = dict(w.seen)
+    assert seen[120] == {"state": "busy", "busy": "watch", "busy_s": 7200, "heartbeat_age_s": 0}
+    assert seen[125] == {
+        "state": "not running",
+        "hung": "watch",
+        "hung_s": 7500,
+        "heartbeat_age_s": 0,
+    }
+
+
+def test_a_step_ends_back_in_the_step_around_it_with_its_clock_restarted(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    d = h.daemon
+
+    def beat() -> tuple:
+        h.clock.advance(60)
+        d._heartbeat()
+        p = h.events("heartbeat")[-1]["payload"]
+        return p["busy"], p["busy_s"]
+
+    seen = []
+
+    def inner():
+        seen.append(beat())
+        raise RuntimeError("broke")  # a crash ends the step as well
+
+    def outer():
+        seen.append(beat())
+        d._guard("inner", inner)
+        seen.append(beat())
+
+    d._guard("outer", outer)
+    seen.append(beat())
+    assert seen == [("outer", 60), ("inner", 60), ("outer", 60), (None, 60)]
+
+
+def test_a_heartbeat_never_raises(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.daemon._monotonic = lambda: 1 / 0  # the thread must outlive any one bad beat
+    h.daemon._heartbeat()
+    assert h.events("heartbeat") == []
+
+
+def test_a_mac_sleep_mid_step_adds_nothing_to_busy_s(make):
+    """Busy time is the monotonic clock's, which stops while the Mac sleeps: a noon pass
+    slept through with the lid shut never wakes up reading as hung."""
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    d = h.daemon
+
+    def step():
+        h.clock.advance(60)
+        h.clock.jump(8 * 3600)  # the Mac sleeps eight hours mid-step
+        d._heartbeat()
+
+    d._guard("day_pass h2h", step)
+    p = h.events("heartbeat")[-1]["payload"]
+    assert (p["busy"], p["busy_s"]) == ("day_pass h2h", 60)
+
+
+def test_a_failing_heartbeat_is_logged_once_per_run_of_failures(make, caplog):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    d = h.daemon
+    real = h.store.log
+    failing = True
+
+    def store_log(kind, payload, at):
+        if failing and kind == "heartbeat":
+            raise OSError("disk full")
+        real(kind, payload, at)
+
+    h.store.log = store_log
+
+    def warnings() -> int:
+        return sum("heartbeat not written" in r.getMessage() for r in caplog.records)
+
+    with caplog.at_level("WARNING", logger="lineups_agent.daemon"):
+        for _ in range(3):
+            h.clock.advance(60)
+            d._heartbeat()
+        assert warnings() == 1 and h.events("heartbeat") == []
+        failing = False
+        h.clock.advance(60)
+        d._heartbeat()
+        assert len(h.events("heartbeat")) == 1
+        failing = True
+        h.clock.advance(60)
+        d._heartbeat()
+        assert warnings() == 2  # a new run of failures after a good beat is logged again
 
 
 def test_stop_flag_ends_the_loop(make):

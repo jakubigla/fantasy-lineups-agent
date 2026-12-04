@@ -2,7 +2,7 @@ import plistlib
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -364,8 +364,6 @@ def test_status_prints_the_last_watch_pass(capsys):
 
 
 def test_status_prints_the_watch_passes_pages_today_and_the_lineups_reserve(capsys, monkeypatch):
-    from datetime import UTC, datetime, timedelta
-
     from lineups_agent import chat_server as cs
     from lineups_agent.state import StateStore, watch_pages
 
@@ -381,6 +379,37 @@ def test_status_prints_the_watch_passes_pages_today_and_the_lineups_reserve(caps
         "adds pages: 96 Yahoo pages read by watch passes today; roto 120 of 400, "
         "the last 340 kept for lineups"
     ) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("payload", "line"),
+    [
+        (None, "daemon:  not running"),
+        ({"busy": None, "busy_s": 4}, "daemon:  running (heartbeat 30s ago)"),
+        ({}, "daemon:  running (heartbeat 30s ago)"),
+        ({"busy": "tick", "busy_s": 30}, "daemon:  running (heartbeat 30s ago)"),
+        ({"busy": "watch", "busy_s": 1079}, "daemon:  busy: watch for 17 min (heartbeat 30s ago)"),
+        (
+            {"busy": "day_pass h2h", "busy_s": 7800},
+            "daemon:  not running: day_pass h2h hung for 130 min (heartbeat 30s ago)",
+        ),
+    ],
+)
+def test_status_prints_what_the_daemon_is_doing(capsys, monkeypatch, payload, line):
+    """The CLI line says what the plugin's status says: one reading of the last beat."""
+    from lineups_agent import chat_server as cs
+    from lineups_agent.state import StateStore
+
+    now = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr(cs, "_now", lambda: now)
+    if payload is not None:
+        st = StateStore(paths.state_db())
+        st.log("heartbeat", payload, now - timedelta(seconds=30))
+        st.close()
+    assert cli.main(["status"]) == 0
+    assert [s for s in capsys.readouterr().out.splitlines() if s.startswith("daemon:")] == [line]
+    d = cs.status()["daemon"]
+    assert line.removeprefix("daemon:  ").startswith(d if isinstance(d, str) else d["state"])
 
 
 def test_status_says_when_the_sessions_chrome_is_not_the_tested_one(capsys, monkeypatch):

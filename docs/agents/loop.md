@@ -34,8 +34,8 @@ only through commands started from its worktree:
 - **After a change:** run `uv sync` once `pyproject.toml` or `uv.lock` changes. Once main has
   pulled the merge, the daemon runs the new code only after a restart
   (`launchctl kickstart -k gui/$(id -u)/com.fantasy-lineups-agent`), which the owner does
-  or asks for. Its first heartbeat comes after the first day pass, so `status` shows "not
-  running" for a few minutes.
+  or asks for. It beats from its start, so `status` shows it running, or busy with its
+  first day pass, at once.
 
 Keep this line: a demo goes on the PR through the `demo` skill's script; when it refuses, stop and report.
 
