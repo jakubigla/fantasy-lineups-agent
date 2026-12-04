@@ -37,7 +37,7 @@ final, and a bench breakout.
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from lineups_agent.engine.impact import ImpactSettings, beneficiaries, unavailable
@@ -460,7 +460,8 @@ def _phrases(text: str) -> list[list[_Word]]:
 
 
 # The 30 teams by the tricode Yahoo and NBA.com both use: city, nickname and its short forms,
-# as ``normalize_name`` spells them. Los Angeles names both of its teams.
+# as ``normalize_name`` spells them, each word that starts with a letter capitalised as
+# written ("Nets", never "nets 30"). Los Angeles names both of its teams.
 _TEAMS: dict[str, tuple[str, ...]] = {
     "ATL": ("atlanta", "hawks"),
     "BOS": ("boston", "celtics"),
@@ -505,7 +506,11 @@ _TEAM_SPELLINGS = {
     "UTAH": "UTA",
     "WSH": "WAS",
 }
-# Before a surname, a team's word is no other person's first name ("Utah's Sensabaugh").
+_TEAM_NAMES = {
+    code: tuple(tuple(_Word(key, key[0].isalpha()) for key in n.split()) for n in names)
+    for code, names in _TEAMS.items()
+}
+# Next to a surname, a team's word is no other person's name ("Utah's Sensabaugh").
 _TEAM_WORDS = frozenset(word for names in _TEAMS.values() for n in names for word in n.split())
 # A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
@@ -524,18 +529,20 @@ class _Holder:
     team: str
     first: tuple[str, ...]  # his first name's words
     surname: tuple[_Word, ...]
+    suffixes: tuple[str, ...]  # "jr", "iii": his own, after his surname
 
 
 def _holder(name: str, team: str) -> _Holder | None:
     """His surname is every word after the first, less a suffix: "Shai Gilgeous-Alexander"
     is "Gilgeous Alexander", "Tristan da Silva" "da Silva"; None for a one-word name."""
     first, *rest = name.split()
+    suffixes: list[str] = []
     while rest and normalize_name(rest[-1]) in _SUFFIXES:
-        rest.pop()
+        suffixes.append(normalize_name(rest.pop()))
     surname = tuple(_words(" ".join(rest)))
     if not surname:
         return None
-    return _Holder(name, team, tuple(w.key for w in _words(first)), surname)
+    return _Holder(name, team, tuple(w.key for w in _words(first)), surname, tuple(suffixes))
 
 
 def _another_name(word: _Word, holder: _Holder) -> bool:
@@ -550,21 +557,44 @@ def _another_name(word: _Word, holder: _Holder) -> bool:
     )
 
 
+def _not_his(word: _Word, holder: _Holder) -> bool:
+    """Whether ``word``, right after his surname, makes it another person's name: a suffix
+    that isn't his ("Williams III"), or a capitalised word that is neither his suffix nor a
+    team's word ("Paul George" is not Chris Paul)."""
+    if word.key in holder.suffixes:
+        return False
+    return word.key in _SUFFIXES or (word.capital and word.key not in _TEAM_WORDS)
+
+
+def _at(target: Sequence[_Word], words: Sequence[_Word]) -> Iterator[int]:
+    """Where ``target`` stands in ``words``: its words in a row, each capitalised wherever
+    the target's is."""
+    for i in range(len(words) - len(target) + 1):
+        here = words[i : i + len(target)]
+        if all(
+            w.key == t.key and (w.capital or not t.capital)
+            for t, w in zip(target, here, strict=True)
+        ):
+            yield i
+
+
 def _says_surname(holder: _Holder, phrases: Sequence[Sequence[_Word]]) -> bool:
-    """Whether a phrase names ``holder`` by his surname: its words in a row, capitalised
-    wherever his name's are, and not right after another person's name."""
+    """Whether a phrase names ``holder`` by his surname: capitalised wherever his name is,
+    and neither right after nor right before another person's name."""
     mine = holder.surname
     for words in phrases:
-        for i in range(len(words) - len(mine) + 1):
-            here = words[i : i + len(mine)]
-            if [w.key for w in here] != [w.key for w in mine]:
-                continue
-            if any(m.capital and not w.capital for m, w in zip(mine, here, strict=True)):
-                continue
+        for i in _at(mine, words):
+            end = i + len(mine)
             if i and _another_name(words[i - 1], holder):
+                continue
+            if end < len(words) and _not_his(words[end], holder):
                 continue
             return True
     return False
+
+
+def _says_team(names: Sequence[Sequence[_Word]], phrases: Sequence[Sequence[_Word]]) -> bool:
+    return any(next(_at(name, words), None) is not None for name in names for words in phrases)
 
 
 def _named(key: str, parts: Sequence[str]) -> bool:
@@ -577,19 +607,26 @@ def link_posts(
     """Posts that name at least one of ``players``, each with the full names it holds.
 
     ``players`` maps each name to his NBA team's tricode, or is the names alone. A post
-    names a player by his full name, in any case, or by his surname when it also names his
-    team (city or nickname, anywhere in the post) or no other player has that surname; a
-    surname two of them share, with neither's team named (or both), names neither. A name
-    or surname matches within one phrase: never across a comma, full stop or other
-    separator.
+    names a player by his full name, in any case, or by his surname. When the post names
+    a team (city or nickname, capitalised, anywhere in the post), a surname names only a
+    player of a team it names, and only if exactly one has it; when it names no team, only
+    a surname no other player has names him. A name or surname matches within one phrase:
+    never across a comma, full stop or other separator.
 
     A surname names him only as a name, never as a plain word or someone else's name: its
-    first letter upper-case where his own is ("Green scored 30", never "green light"), and
+    first letter upper-case where his own is ("Green scored 30", never "green light");
     not right after a capitalised word that is neither his first name, its initial, nor a
-    team's word. "Jaylin Williams" never names Jalen Williams, while "Thunder: Williams
-    out", "start Williams", "Utah's Sensabaugh" and "Jaren Jackson" (for Jaren Jackson Jr.)
-    do. A capitalised word that only starts the sentence still blocks it ("Starting
-    Williams"): a missed post costs less than one cited for the wrong player.
+    team's word; and not right before a suffix that isn't his or a capitalised word that is
+    neither his suffix nor a team's word. "Jaylin Williams", "Williams III" and "Paul
+    George" never name Jalen Williams or Chris Paul, while "Thunder: Williams out", "start
+    Williams", "Utah's Sensabaugh", "Jackson Jr." and "Jaren Jackson" (for Jaren Jackson
+    Jr.) do. A capitalised word that only starts the sentence still blocks it ("Starting
+    Williams", "Williams Scores 30"): a missed post costs less than one cited for the wrong
+    player.
+
+    Known limit (#82): a capitalised common word that starts a phrase ("Holiday slate",
+    "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
+    lone player with that surname when the post names no team.
     """
     teams = players if isinstance(players, Mapping) else dict.fromkeys(players, "")
     names: dict[str, tuple[str, str]] = {}
@@ -604,11 +641,14 @@ def link_posts(
     for post in posts:
         phrases = _phrases(post.text)
         parts = [f" {' '.join(w.key for w in words)} " for words in phrases]
-        named = {code for code, words in _TEAMS.items() if any(_named(w, parts) for w in words)}
+        named = {code for code, team in _TEAM_NAMES.items() if _says_team(team, phrases)}
         found = {name for key, (name, _) in names.items() if _named(key, parts)}
         for holders in by_surname.values():
             said = [h for h in holders if _says_surname(h, phrases)]
-            pick = [h for h in said if h.team in named] or (said if len(holders) == 1 else [])
+            if named:
+                pick = [h for h in said if h.team in named]
+            else:
+                pick = said if len(holders) == 1 else []
             if len(pick) == 1:
                 found.add(pick[0].name)
         if found:
