@@ -538,8 +538,6 @@ def test_each_player_bbm_lists_carries_his_today_and_ros_projections_with_a_ref(
     assert ware["bbm_today"] == {
         "ref": "w1:today",
         "read_at": TODAY_AT.isoformat(),
-        "value": 0.9,
-        "rank": 80,
         "games": 1,
         "minutes": 31.5,
         "line": "18.5 pts, 1.2 3pm, 9.4 reb, 2.1 ast, 0.8 stl, 1.6 blk, 1.4 to, "
@@ -549,10 +547,14 @@ def test_each_player_bbm_lists_carries_his_today_and_ros_projections_with_a_ref(
     }
     assert len(ware["bbm_today"]["tags"][0]) == MAX_TAG_CHARS
     # On the ROS page he is listed on another team, the one row of his name: still him.
-    assert (ware["bbm_ros"]["ref"], ware["bbm_ros"]["rank"]) == ("w1:ros", 140)
+    assert (ware["bbm_ros"]["ref"], ware["bbm_ros"]["games"]) == ("w1:ros", 1)
     assert "status" not in ware["bbm_ros"] and "tags" not in ware["bbm_ros"]
     stream, old = packet["droppable"]
-    assert stream["bbm_today"]["value"] == -0.4 and "bbm_ros" not in stream
+    assert stream["bbm_today"]["ref"] == "d1:today" and "bbm_ros" not in stream
+    # BBM's value and rank are one BBM league's: no player in the packet carries them.
+    for p in (*packet["candidates"], *packet["droppable"]):
+        for key in ("bbm_today", "bbm_ros"):
+            assert not {"value", "rank"} & set(p.get(key, {}))
     assert old["bbm_ros"]["read_at"] == ROS_AT.isoformat() and "bbm_today" not in old
     assert packet["projections_note"] == PROJECTIONS_NOTE
     assert packet["projections"] == [
@@ -620,10 +622,10 @@ class Projections:
 
 
 def test_bbm_is_asked_only_for_a_call_and_its_projection_backs_the_add():
-    cited = Cited("projection", "w1:ros", "BBM ranks him 140th rest of season")
+    cited = Cited("projection", "w1:ros", "BBM projects him for 31.5 minutes a game")
     fake, bbm = FakeAdviser(answer(sources=(cited,), web=())), Projections()
     decision = decide(fake, projections=bbm)
-    assert bbm.calls == 1 and fake.packets[0]["candidates"][0]["bbm_ros"]["rank"] == 140
+    assert bbm.calls == 1 and fake.packets[0]["candidates"][0]["bbm_ros"]["ref"] == "w1:ros"
     assert decision.add == WARE and decision.sources == (replace(cited, verified=True),)
 
 

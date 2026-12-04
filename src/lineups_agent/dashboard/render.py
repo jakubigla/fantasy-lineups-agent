@@ -373,17 +373,13 @@ BBM_WORDS = {"today": "BBM today", "ros": "BBM rest of season"}
 
 
 def _bbm(b: BbmView, now: datetime) -> str:
-    """One BBM projection line: value, rank, minutes, the stat line and the read time."""
-    head = [
-        f"value {b.value:+.2f}" if b.value is not None else "",
-        f"rank {b.rank}" if b.rank else "",
-    ]
-    head.append(f"{b.minutes:g} min" if b.minutes is not None else "")
+    """One BBM projection line: minutes, the stat line and the read time."""
+    minutes = f' <span class="num">{b.minutes:g} min</span>' if b.minutes is not None else ""
     read = f' <span class="dim">read {_e(_when(b.read_at, now))}</span>' if b.read_at else ""
     tags = f' <span class="dim">{_e("; ".join(b.tags))}</span>' if b.tags else ""
     return (
-        f'<p class="line bbm"><span class="dim">{_e(BBM_WORDS.get(b.scope, b.scope))}</span> '
-        f'<span class="num">{_e(", ".join(x for x in head if x))}</span>: {_e(b.line)}{read}{tags}</p>'
+        f'<p class="line bbm"><span class="dim">{_e(BBM_WORDS.get(b.scope, b.scope))}</span>'
+        f"{minutes}: {_e(b.line)}{read}{tags}</p>"
     )
 
 

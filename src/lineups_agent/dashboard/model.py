@@ -168,8 +168,6 @@ class BbmView:
     """One Basketball Monster projection of a side, as the packet gave it to Claude."""
 
     scope: str  # today (the fantasy date's game) or ros (rest of season, per game)
-    value: float | None
-    rank: int | None
     minutes: float | None
     line: str
     read_at: datetime | None  # when the pass read BBM's page
@@ -857,11 +855,9 @@ def _number(raw: Any) -> float | None:
 
 
 def _bbm(scope: str, raw: dict, tz: ZoneInfo) -> BbmView:
-    rank, tags = raw.get("rank"), raw.get("tags")
+    tags = raw.get("tags")
     return BbmView(
         scope=scope,
-        value=_number(raw.get("value")),
-        rank=rank if isinstance(rank, int) and not isinstance(rank, bool) else None,
         minutes=_number(raw.get("minutes")),
         line=str(raw.get("line") or ""),
         read_at=_posted(raw.get("read_at"), tz),

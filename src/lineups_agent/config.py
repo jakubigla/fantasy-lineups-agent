@@ -125,9 +125,11 @@ class AddsConfig:
     # A league's free-agent list is read again only after a new or changed event, a new
     # trending player, or once this old; its team page at twice this age. 0: every pass.
     reread_minutes: int = 90
-    # Basketball Monster's projections (#75), read on the bbm profile (`lineups login bbm`):
-    # the BBM league whose view (values, ranks) the add decision sees, as BBM's league switch
-    # numbers it (h2h-advisor's name). Unset: Basketball Monster is not read.
+    # Basketball Monster's projections (#75), read on the bbm profile (`lineups login bbm`).
+    # Set, it turns the read on and is the BBM league the pages are read under, as BBM's
+    # league switch numbers it (BBM shows the account's last league, which h2h-advisor also
+    # switches). The add decision uses only BBM's projected stats, minutes, status and tags,
+    # the same in every league, never this league's values or ranks. Unset: BBM is not read.
     bbm_league_id: str | None = None
     # Basketball Monster pages a day, the bbm profile's own cap (Yahoo's is [limits]).
     bbm_daily_pages: int = 40

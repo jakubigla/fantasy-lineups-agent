@@ -474,7 +474,8 @@ ROS stats (`p/g`, `3/g`, ...) are per game, and `g` is games left. `fg%`/`ft%` c
 - `Inj`: `span.status-square` (`Q`, `D`, `OUT`, ...). `Rank`: a whole number. `m/g`: minutes.
 - `Analysts`: zero or more `span.badge`, `<analyst>&nbsp;<tag>`, the tooltip being the note.
 - Not read here: the daily page's games table, the `Own` column and the category values
-  (`pV` ...). The adds read only each player's value, rank, line, minutes, status and tags.
+  (`pV` ...). The adds use only each player's line, minutes, games, status and tags: the
+  value and rank are parsed but left out of the packet, being one league's.
 
 A Yahoo player is matched to a BBM row by normalised name and team (`bbm.identity.match`).
 Yahoo's short first names (`N. Alexander-Walker`, `Nic Claxton`) match by prefix on the same

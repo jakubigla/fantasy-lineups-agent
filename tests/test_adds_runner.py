@@ -2948,7 +2948,8 @@ def test_a_pass_about_to_ask_claude_reads_bbm_once_and_the_packet_carries_it(hom
     assert (kuzma["bbm_today"]["ref"], kuzma["bbm_today"]["minutes"]) == (f"{KUZMA}:today", 33.0)
     assert kuzma["bbm_ros"]["read_at"] == NOW.isoformat()
     nesmith = next(d for d in packet["droppable"] if d["id"] == NESMITH)
-    assert nesmith["bbm_today"]["rank"] == 260
+    assert nesmith["bbm_today"]["ref"] == f"{NESMITH}:today"
+    assert "rank" not in nesmith["bbm_today"] and "value" not in kuzma["bbm_ros"]
     assert BBM_SENT in result.requests  # the bbm session's requests join the pass's log
     assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == "ok"
     (d,) = result.decisions
@@ -2960,7 +2961,7 @@ def test_a_pass_about_to_ask_claude_reads_bbm_once_and_the_packet_carries_it(hom
     replay(home / "nights", FDATE, (), again)
     assert again.packets[0]["candidates"][0]["bbm_today"] == kuzma["bbm_today"]
     assert bbm.opened == 1
-    assert adds_runner._decision_json(d)["inputs"]["candidates"][0]["bbm_ros"]["rank"] == 95
+    assert adds_runner._decision_json(d)["inputs"]["candidates"][0]["bbm_ros"]["minutes"] == 33.0
 
 
 def test_a_check_due_after_the_bbm_read_stops_the_pass_before_claude(home, monkeypatch):

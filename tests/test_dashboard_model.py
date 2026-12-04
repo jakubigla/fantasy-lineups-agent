@@ -733,11 +733,11 @@ def test_an_add_card_carries_each_sides_bbm_lines_with_their_read_time(store):
     i = build(store).cards[0].inputs
     assert i.add.bbm == (
         model.BbmView(
-            "today", 0.42, 95, 33.0, "14.2 pts", datetime(2026, 12, 4, 2, 30, tzinfo=TZ),
-            ("Josh: Buy",),
+            "today", 33.0, "14.2 pts", datetime(2026, 12, 4, 2, 30, tzinfo=TZ), ("Josh: Buy",)
         ),
     )  # fmt: skip
-    assert i.drop.bbm == (model.BbmView("ros", None, None, None, "", None),)
+    assert i.drop.bbm == (model.BbmView("ros", None, "", None),)
+    assert not {"value", "rank"} & set(vars(i.add.bbm[0]))  # one league's: never on the card
 
 
 def test_inputs_read_leniently_when_a_part_is_missing(store):

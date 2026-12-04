@@ -199,10 +199,10 @@ def _post(lp: LinkedPost) -> dict:
 
 
 PROJECTIONS_NOTE = (
-    "bbm_today and bbm_ros: Basketball Monster's projections in the owner's BBM league, "
-    "read at read_at. value and rank are BBM's for that league; games: in the scope (today "
-    "0: no game; ros: games left); minutes: BBM's projected minutes; line: per game. Cite "
-    "one as kind projection with its ref."
+    "bbm_today and bbm_ros: Basketball Monster's projected stats and minutes, the same in "
+    "every league, read at read_at. games: in the scope (today 0: no game; ros: games left); "
+    "minutes: BBM's projected minutes; line: per game. Cite one as kind projection with its "
+    "ref."
 )
 MAX_TAG_CHARS = 200  # an analyst's note, as BBM's tooltip gives it
 # A projection's scope as its ref and the packet name it: today's game, rest of season.
@@ -226,8 +226,6 @@ def _projection(row: BbmRow, ref: str, at: datetime) -> dict:
     out: dict = {
         "ref": ref,
         "read_at": at.isoformat(),
-        "value": row.value,
-        "rank": row.rank,
         "games": row.games,
         "minutes": row.minutes,
         "line": _line(row.line),
