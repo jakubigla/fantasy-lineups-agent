@@ -356,3 +356,19 @@ def test_a_message_page_escapes_its_text():
 def test_the_card_anchor_is_stable_and_safe():
     assert render.card_id("k") == render.card_id("k") and render.card_id("k").startswith("c-")
     assert render.card_id("k") != render.card_id("j")
+
+
+def test_the_page_reloads_itself_marked_auto_and_drops_the_mark_once_loaded():
+    """The server's idle clock skips ``auto=1`` reloads (story 16); the page removes the
+    mark from its address so the owner's own reloads keep counting."""
+    body = page(cockpit())
+    assert "location.replace(" in body and "location.reload(" not in body
+    assert "searchParams.set('auto', '1')" in body
+    assert "searchParams.delete('auto')" in body and "history.replaceState(" in body
+
+
+def test_the_agreement_figure_never_shrinks_into_its_caption():
+    assert (
+        ".rate .big { color: var(--agree); min-width: 1.6em; flex: none; white-space: nowrap; }"
+        in (render.CSS)
+    )

@@ -491,6 +491,11 @@ JS = """
     return Array.prototype.some.call(document.querySelectorAll('input[name=note]'),
       function (i) { return i.value !== i.defaultValue; });
   }
+  var here = new URL(location.href);
+  if (here.searchParams.has('auto')) {  // the owner's own reloads count as activity again
+    here.searchParams.delete('auto');
+    history.replaceState(null, '', here.toString());
+  }
   setInterval(function () {
     if (busy()) return;
     var u = new URL(location.href);
