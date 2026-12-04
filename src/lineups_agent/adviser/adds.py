@@ -57,9 +57,10 @@ class AddDecision:
 
 
 def _posts(
-    sources: Sequence[PostSource], since: datetime, names: Sequence[str]
+    sources: Sequence[PostSource], since: datetime, names: Mapping[str, str]
 ) -> tuple[LinkedPost, ...]:
-    """Posts naming ``names``; none when a source breaks its promise not to raise."""
+    """Posts naming ``names`` (name -> NBA team); none when a source breaks its promise not
+    to raise."""
     with contextlib.suppress(Exception):
         return link_posts(collect(sources, since), names)
     return ()
@@ -125,7 +126,8 @@ def decide_add(
     if not drops and not open_spot:
         return none("no add: nobody on the droppable list can be dropped, and no open spot")
 
-    names = [c.agent.name for c in found] + [e.player for c in found for e in c.events]
+    names = {c.agent.name: c.agent.nba_team for c in found}
+    names |= {e.player: e.team for c in found for e in c.events}
     posts = _posts(sources, since, names)
     bbm = None
     if projections is not None:
