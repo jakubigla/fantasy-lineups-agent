@@ -1446,7 +1446,10 @@ def test_watch_passes_run_with_the_day_pass_and_every_15_minutes_in_the_window(m
     summary = (h.summaries / "2026-11-25.md").read_text()
     assert "## Overnight adds (shadow)" in summary
     assert "would add A B for C D in League 83009 — starts tonight" in summary
-    assert "League 9: not read again tonight, its team page failed twice: team 9/1: " in summary
+    assert (
+        "League 9: not read again tonight, its team page could not be read in 2 passes in a row: team 9/1: "
+        in summary
+    )
 
 
 def test_adds_off_runs_no_watch_pass(make):

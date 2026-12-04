@@ -127,6 +127,7 @@ class Yahoo:
         self.sent: list[tuple[str, str, str]] = []
         self.blocks = list(blocks)
         self.fail = fail
+        self.missing = 404  # what a page not recorded answers
         self.pages = {
             urls.team(LID, "5", FDATE): (ROTO / "live" / "team_2902.html").read_text(),
             urls.free_agents(LID): (ROTO / "adds" / "players_2902.html").read_text(),
@@ -140,7 +141,7 @@ class Yahoo:
         if self.fail is not None:
             raise self.fail
         if url not in self.pages:
-            raise FetchFailed("roto", 404)
+            raise FetchFailed("roto", self.missing)
         return PageResult(url, url, self.pages[url], NOW)
 
     def fetch_add_page(self, league: str, yahoo_id: str) -> PageResult:
@@ -2490,7 +2491,7 @@ def test_a_league_whose_team_page_fails_the_same_way_twice_is_skipped_for_the_ni
     assert not any("/2/" in u for _, u in yahoo.log)
     lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
     assert (
-        "League 2: not read again tonight, its team page failed twice: "
+        "League 2: not read again tonight, its team page could not be read in 2 passes in a row: "
         "team 2/5: missing table#statTable0 (04:47)"
     ) in lines
     assert sum("not read again tonight" in line for line in lines) == 1
@@ -2498,27 +2499,88 @@ def test_a_league_whose_team_page_fails_the_same_way_twice_is_skipped_for_the_ni
     assert w.watcher._skipped(NOW + timedelta(days=1), FDATE + timedelta(days=1)) == set()
 
 
+EMPTY = '<html><body><table id="statTable0"><tbody></tbody></table></body></html>'
+
+
 @pytest.mark.parametrize(
     "second",
-    ["404", None],  # failed another way (not found), or read fine in between
+    [EMPTY, None],  # could not be read another way (no roster rows), or read fine in between
 )
 def test_a_team_page_that_fails_another_way_or_reads_in_between_is_not_skipped(home, second):
     w = World(home, adviser=Adviser(WAIT))
     every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
     for n, page in enumerate([BROKEN, second, BROKEN]):
         yahoo, leagues = four_leagues(counted(w), {"2": page} if page else None)
-        if page == "404":
-            del yahoo.pages[urls.team("2", "5", FDATE)]
         w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
     assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
 
 
-def test_a_failure_every_team_page_shares_is_the_sessions_and_skips_none(home):
+@pytest.mark.parametrize("status", [404, 503])
+def test_a_team_page_that_did_not_load_neither_counts_nor_breaks_the_run(home, status):
+    """Only the league's own page counts: one that did not load says nothing about it."""
+    w = World(home, adviser=Adviser(WAIT))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    for n, page in enumerate([None, None, BROKEN, None, BROKEN]):
+        yahoo, leagues = four_leagues(counted(w), {"2": page} if page else None)
+        if page is None:
+            del yahoo.pages[urls.team("2", "5", FDATE)]
+            yahoo.missing = status
+        w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        skips = w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP])
+        assert [e["payload"]["league"] for e in skips] == (["2"] if n == 4 else []), n
+
+
+def test_a_failure_of_the_session_on_every_team_page_skips_none(home):
     w = World(home, adviser=Adviser(WAIT))
     for n in range(2):
         yahoo, leagues = four_leagues(Yahoo(fail=FetchFailed("roto", "navigation blocked")))
         w.run(yahoo, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
     assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+
+
+class Resetting(Yahoo):
+    """Yahoo refusing connections, as the session reports it: Playwright's goto error names
+    the URL, so each page's reason differs (verifier repro r6, PR #60 pass 1)."""
+
+    def fetch(self, url: str) -> PageResult:
+        self.log.append(("GET", url))
+        raise FetchFailed("roto", f"navigation error: net::ERR_CONNECTION_RESET at {url}")
+
+
+def test_connections_reset_on_every_team_page_for_two_passes_skip_no_league(home):
+    w = World(home, adviser=Adviser(WAIT))
+    for n in range(2):
+        yahoo, leagues = four_leagues(Resetting())
+        out = w.run(yahoo, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert len(out.unread) == 4 and all("ERR_CONNECTION_RESET" in why for _, why in out.unread)
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    yahoo, leagues = four_leagues(counted(w))
+    out = w.run(yahoo, now=NOW + 2 * MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert [d.league.league_id for d in out.decisions] == [LID, "1", "2", "3"]
+
+
+def test_a_503_after_a_save_when_its_league_alone_is_due_skips_no_league(home):
+    """After a live save in LID its read is dropped, so its team page is the only one due;
+    Yahoo answers 503 to everything for two passes (verifier repro r4, PR #60 pass 1)."""
+    other = replace(LEAGUE, league_id="777", name="League 777")
+    w = live_world(home)
+    w.adviser = ByLeague(L2902=[ANSWER] + [WAIT] * 6, L777=[WAIT] * 7)
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    leagues = [LEAGUE, other]
+    yahoo = two_leagues(LiveYahoo())
+    assert w.run(yahoo, cfg=LIVE, opener=Opener(yahoo, leagues=leagues)).added == (LID,)
+    for n in (1, 2):
+        down = two_leagues(LiveYahoo(fail=FetchFailed("roto", 503)))
+        out = w.run(down, cfg=LIVE, now=NOW + n * MIN17, opener=Opener(down, leagues=leagues))
+        assert down.log == [("GET", TEAM_PAGE)]  # the one page due
+        assert out.unread == ((LID, "could not read Yahoo: roto fetch failed: 503"),)
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    yahoo = two_leagues(LiveYahoo())
+    out = w.run(yahoo, cfg=LIVE, now=NOW + 3 * MIN17, opener=Opener(yahoo, leagues=leagues))
+    assert ("GET", TEAM_PAGE) in yahoo.log and [d.league.league_id for d in out.decisions] == [
+        LID,
+        "777",
+    ]
 
 
 def test_a_free_agent_list_that_fails_twice_skips_nothing(home):

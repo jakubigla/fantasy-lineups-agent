@@ -258,18 +258,21 @@ add the league already got tonight next to the event it was made for, so a secon
 the same absence is a choice it makes knowingly; the caps stay as they are.
 
 A league's pages are not read again every pass. Its free-agent list is read again when an event
-is new or changes who gains (a game clock in its reason is no change), when a player starts
-trending since the list was read, or once the list is `reread_minutes` old; its team page, which
-only a save changes overnight, at twice that age and after each save that left. Otherwise the pass
-decides on the last read, which gives the same decision a fresh read of the same pages would. An
-add is always decided on pages read in its own pass: one decided on an earlier read has those
-pages read again and is decided again on them. A league whose team page fails to read the same way
-in two passes in a row is not read again that night, with one line in the summary (a failure every
-league's team page shares is the session's, and skips none). A pass reads no Yahoo page once the
-day's count is within the lineups' reserve of `yahoo_daily_pages`: the most pages the lineups read
-in one of the last 7 days (the account's pages less the watch passes'), plus
-`page_reserve_margin`, and never under `page_reserve`. `lineups status` shows the watch passes'
-pages today against the budget and that reserve, and the summary the night's. In shadow, nothing is added or dropped: the night summary lists each
+is new or changes who gains (a game clock in its reason is no
+change), when a player starts trending since the list was read, or once the list is
+`reread_minutes` old; its team page, which only a save changes overnight, at twice that age and
+after each save that left. Otherwise the pass decides on the last read, which gives the same
+decision a fresh read of the same pages would. An add is always decided on pages read in its own
+pass: one decided on an earlier read has those pages read again and is decided again on them. A
+league whose team page loads but can't be read the same way in two passes in a row (a layout
+this version can't parse) is not read again that night, with one line in the summary; Yahoo or
+the browser failing (a refused connection, a 5xx, a timeout) never skips a league. A pass reads
+no Yahoo page once the day's count is within the lineups' reserve of `yahoo_daily_pages`: the
+most pages the lineups read in one of the last 7 days (the account's pages less the watch
+passes'), plus `page_reserve_margin`, and never under `page_reserve`. `lineups status` shows the
+watch passes' pages today against the budget and that reserve, and the summary the night's.
+
+In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added
 elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
 

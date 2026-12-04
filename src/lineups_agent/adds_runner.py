@@ -22,13 +22,14 @@ last one only once a pass decided on it (result ``ok``). A watcher built with ``
 reads no trends.
 
 A league's pages are read again only when due (``_Kept.due``): its free-agent list after a new
-or changed event (``_marks``: its key and who gains, never its reason), a newly trending player,
-or once ``[adds] reread_minutes`` old; its team page at ``TEAM_EVERY`` times that age and after a
-save that left. Otherwise the pass decides on the last read (kept in memory for the fantasy
+or changed event (``_marks``: its key and who gains, never its reason), a newly
+trending player, or once ``[adds] reread_minutes`` old; its team page at ``TEAM_EVERY`` times
+that age and after a save that left. Otherwise the pass decides on the last read (kept in memory for the fantasy
 date), and records it as read. An add decided on a page not read in its pass has that page read
 again and is decided again (``_decide``), so every add stands on pages just read. A league
-whose team page fails the same way in ``SKIP_AFTER`` passes in a row is not read again that
-night (a ``SKIP`` event, one summary line).
+whose team page loads but can't be parsed, the same way in ``SKIP_AFTER`` passes in a row, is
+not read again that night (a ``SKIP`` event, one summary line); a page that did not load never
+counts.
 
 A pass reads no Yahoo page once today's roto page count is within the lineups' reserve of
 ``[limits] yahoo_daily_pages``: their most pages in a day over the last days, plus ``[adds]
@@ -149,7 +150,7 @@ PASS = "adds_pass"  # event kind: one watch pass
 CRASH = "adds_crash"  # event kind: a watch pass that raised
 CRASH_ALERT = "adds:crash"  # its alert key: quiet (status), never the lineups' ``crash``
 SKIP = "adds_skip"  # event kind: a league not read again tonight, its team page failing
-SKIP_AFTER = 2  # the same team page failure this many passes in a row skips the league
+SKIP_AFTER = 2  # the same parse failure of a team page this many passes in a row: skipped
 TEAM_EVERY = 2  # a kept team page is read again after this many ``[adds] reread_minutes``
 _IN = "inputs.json.gz"
 _OUT = "result.json"
@@ -731,7 +732,8 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
         if e["kind"] == SKIP:
             where = p.get("league_name") or p["league"]
             lines.append(
-                f"{where}: not read again tonight, its team page failed twice: {p['reason']} ({at})"
+                f"{where}: not read again tonight, its team page could not be read in "
+                f"{SKIP_AFTER} passes in a row: {p['reason']} ({at})"
             )
             continue
         if e["kind"] == PASS:
@@ -1137,14 +1139,13 @@ class AddsWatcher:
     ) -> tuple[list[LeagueRead], dict[str, tuple[bool, bool]]]:
         """Each league's pages, read again only when they are due (``_Kept.due``), else as
         last read; and per league with a page not read now, which (team page, free-agent
-        list). A league whose team page fails the same way twice is not read again tonight
-        (``_count_failures``)."""
+        list). A league whose team page can't be parsed the same way twice is not read again
+        tonight (``_count_failures``)."""
         self._night_reads(base.fdate)
         every = timedelta(minutes=cfg.adds.reread_minutes)
         reads: list[LeagueRead] = []
         reused: dict[str, tuple[bool, bool]] = {}
-        failed: dict[str, str] = {}  # league id: why its team page could not be read
-        tried = 0  # team pages tried
+        failed: dict[str, str] = {}  # league id: why its team page could not be parsed
         for i, lg in enumerate(ours):
             if must_yield():
                 out.unread += [(x.league_id, YIELDED) for x in ours[i:]]
@@ -1152,7 +1153,6 @@ class AddsWatcher:
             lid = lg.league_id
             kept = self._reads.get(lid)
             team, players = (True, True) if kept is None else kept.due(base.at, every, marks)
-            tried += team
             try:
                 read = self._read(
                     reader, lg, base, taken.get(lid), marks, team=team, players=players
@@ -1169,7 +1169,7 @@ class AddsWatcher:
             reads.append(read)
             if not (team and players):
                 reused[lid] = (not team, not players)
-        self._count_failures(ours, failed, tried, base.at, base.fdate)
+        self._count_failures(ours, failed, base.at, base.fdate)
         return reads, reused
 
     def _night_reads(self, fdate: date) -> None:
@@ -1190,16 +1190,15 @@ class AddsWatcher:
         self,
         ours: Sequence[LeagueInfo],
         failed: Mapping[str, str],
-        tried: int,
         now: datetime,
         fdate: date,
     ) -> None:
-        """Count each team page that failed in a row, the same way: at ``SKIP_AFTER`` its
-        league is skipped for the rest of the night (a ``SKIP`` event, one quiet summary
-        line). A failure every team page the pass tried shares is the session's, not a
-        league's, and counts for none."""
-        if tried > 1 and len(failed) == tried and len(set(failed.values())) == 1:
-            return
+        """Count each team page that loaded and could not be parsed, the same way, pass after
+        pass (a pass that could not load it neither counts nor breaks the run): at
+        ``SKIP_AFTER`` its league is skipped for the rest of the night (a ``SKIP`` event, one
+        quiet summary line). Only a page that loaded counts: Yahoo's or the session's
+        failures (a refused connection, a 5xx, a timeout, the page budget, a login, a busy
+        browser) never skip a league."""
         names = {lg.league_id: lg.name for lg in ours}
         for lid, why in failed.items():
             was, n = self._failures.get(lid, ("", 0))
@@ -1314,17 +1313,17 @@ class AddsWatcher:
     ) -> LeagueRead:
         """One league's team page and free-agent list: each read now when asked (always
         both with none kept), else as last read; the last read is kept with the ``marks``
-        its free-agent list was read under. A team page that can't be read raises
-        ``_TeamUnread``."""
+        its free-agent list was read under. A team page that loaded but can't be parsed
+        raises ``_TeamUnread``: the league's own failure, never Yahoo's or the session's."""
         lid = lg.league_id
         kept = self._reads.get(lid)
         if team or kept is None:
             tz = base.at.tzinfo
             assert tz is not None
+            team_html = _as_fixture(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
             try:
-                team_html = _as_fixture(reader.fetch(urls.team(lid, lg.team_id, base.fdate)).html)
                 page = parse_team_page(team_html, lid, lg.team_id, base.fdate, tz)
-            except (FetchFailed, ParseError) as e:
+            except ParseError as e:  # it loaded, and this parser can't read it
                 raise _TeamUnread(str(e)) from e
             self.upkeep(lg, page, base.at)
             if kept is None:
