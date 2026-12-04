@@ -573,14 +573,12 @@ def _night(events: Sequence[dict]) -> Night:
 
 
 def _sources(events: Sequence[dict], night: date | None) -> tuple[SourceView, ...]:
-    """Each source's latest line on ``night`` (else on the latest night a pass read them),
-    the most recently read first, with its failing lines before that."""
+    """Each source's latest line on the later of ``night`` and the newest night a pass read
+    them (tonight's passes read the sources before tonight's first decision), the most
+    recently read first, with its failing lines before that."""
     passes = [e for e in events if e["kind"] == health.EVENT]
-    fdate = (
-        night.isoformat()
-        if night
-        else max((e["payload"].get("fdate") or "" for e in passes), default="")
-    )
+    newest = max((e["payload"].get("fdate") or "" for e in passes), default="")
+    fdate = max(night.isoformat() if night else "", newest)
     lines: dict[str, list[tuple[datetime, SourceHealth]]] = defaultdict(list)
     for e in passes:
         if e["payload"].get("fdate") != fdate:

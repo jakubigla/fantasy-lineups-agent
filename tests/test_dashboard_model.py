@@ -846,3 +846,27 @@ def test_without_a_decided_night_the_sources_are_the_latest_nights(store):
 
 def test_no_source_line_means_no_sources(store):
     assert build(store).sources == ()
+
+
+def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
+    """V1-1: tonight's passes read the sources before any of them decides."""
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    log(
+        store,
+        "adds_decision",
+        {"league": "2001", "fdate": yesterday, "reason": "no add"},
+        0,
+        "roto",
+    )
+    reddit = {"source": "Reddit", "status": "ok", "count": 4, "reason": ""}
+    sources(store, yesterday, [reddit], minutes=0)
+    sources(store, tonight, [REDDIT_OFF], minutes=30)
+    cp = build(store)
+    assert cp.night.fdate == date.fromisoformat(yesterday)
+    assert [v.health.line for v in cp.sources] == ["Reddit: off: no API key"]
+
+
+def test_a_decided_night_newer_than_every_source_read_shows_no_older_sources(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
+    sources(store, "2026-12-05", [X_OK], minutes=0)
+    assert build(store).sources == ()
