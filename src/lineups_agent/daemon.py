@@ -48,7 +48,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from lineups_agent import adds_runner, paths, runner
+from lineups_agent import adds_runner, paths, runner, tested_chrome
 from lineups_agent.adds_writer import LiveWriter
 from lineups_agent.adviser.claude import Adviser
 from lineups_agent.browser.session import (
@@ -224,9 +224,18 @@ def make_session_factory(
     """The one way a BrowserSession is built: persistent page counter, guard recorder and
     request log. ``limits`` is called per session so a reloaded config applies. Adds mode
     is ``off`` for every session but the roto account's asked for ``live`` (a live watch
-    pass's): the guard lets the add/drop POST out of no other."""
+    pass's): the guard lets the add/drop POST out of no other. Each session's Chrome
+    version is kept for ``lineups status``; one the browser tests never passed on is a
+    quiet alert, throttled as every alert is."""
     tz = ZoneInfo(load_config().local_tz)
     page_counter = store.page_counter(lambda: datetime.now(tz).date())
+    alerts = Alerts(store)
+
+    def on_chrome(version: str) -> None:
+        store.set_value(tested_chrome.VERSION_KEY, version)
+        problem = tested_chrome.untested(version)
+        if problem is not None:
+            alerts.alert(tested_chrome.ALERT_KEY, "Chrome untested", problem, datetime.now(tz))
 
     def sessions(account: Account, adds_mode: AddsMode = "off") -> BrowserSession:
         guard = blocks().recorder(account)
@@ -244,6 +253,7 @@ def make_session_factory(
             page_counter=page_counter,
             on_request=requests().sent(account),
             adds_mode="live" if account == "roto" and adds_mode == "live" else "off",
+            on_chrome=on_chrome,
         )
 
     return sessions

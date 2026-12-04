@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver import MCPServer
 
-from lineups_agent import paths
+from lineups_agent import paths, tested_chrome
 from lineups_agent.config import SETTABLE_ADDS_MODES, load_config
 from lineups_agent.config import set_adds_mode as _set_adds_mode
 from lineups_agent.config import set_mode as _set_mode
@@ -162,8 +162,8 @@ def remove_droppable(id: int) -> dict:
 
 @mcp.tool()
 def status() -> dict:
-    """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, alerts
-    (24h)."""
+    """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
+    Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
     try:
         cfg = load_config()
         now = _now()
@@ -187,6 +187,7 @@ def status() -> dict:
             used = store.count("claude", today)
             adds_used = store.count("claude_adds", today)
             last_watch = store.value("adds:last_pass")
+            chrome = store.value(tested_chrome.VERSION_KEY)
             alerts = [
                 {
                     "key": e["payload"].get("key"),
@@ -213,6 +214,11 @@ def status() -> dict:
             "claude_used_today": adds_used,
             "claude_cap": cfg.adds.claude_daily_cap,
             "last_watch_pass": json.loads(last_watch) if last_watch else None,
+        },
+        "chrome": {
+            "version": chrome,
+            "tested_major": tested_chrome.TESTED_CHROME_MAJOR,
+            "untested": tested_chrome.untested(chrome) if chrome else None,
         },
         "alerts": alerts,
     }

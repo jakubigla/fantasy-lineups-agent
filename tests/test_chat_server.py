@@ -234,3 +234,24 @@ def test_status_shows_the_last_watch_pass_and_the_add_calls():
     st.set_value("adds:last_pass", '{"at": "2026-12-03T02:14:00+01:00", "result": "ok"}')
     st.close()
     assert cs.status()["adds"]["last_watch_pass"]["result"] == "ok"
+
+
+def test_status_shows_the_sessions_chrome_against_the_tested_one(monkeypatch):
+    from lineups_agent import tested_chrome
+
+    monkeypatch.setattr(tested_chrome, "TESTED_CHROME_MAJOR", 158)
+    assert cs.status()["chrome"] == {"version": None, "tested_major": 158, "untested": None}
+    st = StateStore(paths.state_db())
+    st.set_value("chrome:version", "158.0.8127.108")
+    st.close()
+    assert cs.status()["chrome"] == {
+        "version": "158.0.8127.108",
+        "tested_major": 158,
+        "untested": None,
+    }
+    st = StateStore(paths.state_db())
+    st.set_value("chrome:version", "159.0.1.2")
+    st.close()
+    chrome = cs.status()["chrome"]
+    assert chrome["version"] == "159.0.1.2"
+    assert "last passed on Chrome 158" in chrome["untested"]

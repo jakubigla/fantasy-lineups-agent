@@ -21,7 +21,17 @@ at startup (they would load before the route hook exists) and not to preload pag
 (speculation-rules prefetch and prerender, ``<link rel=preconnect>`` and
 dns-prefetch go from the browser process or a target of their own, unseen by any
 guard). The session does not start unless Chrome reports preloading off by that
-setting.
+setting, asked before the session navigates anywhere (with it on, Chrome would look
+up and preconnect to the first page's host, unseen), and unless every API the init script removes, and Shared Storage's and
+Protected Audience's entry points, is gone from its first page
+(``_require_unguarded_apis_gone``): a Chrome update that brings one back is no
+session. That page is answered by a route of its own, before the hop guard starts,
+on an https origin that never resolves (an ``about:blank`` page is no secure context,
+so most of those APIs are hidden from it whether removed or not); every other request
+the route refuses, and with preloading off Chrome neither looks up nor connects to
+its host. Each session also reports the Chrome version it started
+(``on_chrome``), which ``tested_chrome`` compares with the one the browser tests last
+passed on.
 
 The Playwright page and context stay private. Nothing may use their
 APIRequestContext (``page.request`` / ``context.request``: it sends requests with
@@ -70,10 +80,11 @@ Its limits:
   guard releases it, and a worklet's target can't be held at all. That no frame can
   start either, or open a WebSocketStream, WebTransport or WebRTC connection, rests
   on the init script running in every frame before its scripts, as Playwright runs
-  every init script. The tests show Worker gone from the page, an s.yimg.com
-  frame, a fresh blank frame and a popup; the two stream APIs from the page and an
-  s.yimg.com frame; and the worklet entry points and WebRTC from the page, an
-  s.yimg.com frame and a fresh blank frame.
+  every init script. The session checks its top frame at startup only; the tests
+  show Worker gone from the page, an s.yimg.com frame, a fresh blank frame and a
+  popup; the two stream APIs from the page and an s.yimg.com frame; and the worklet
+  entry points and WebRTC from the page, an s.yimg.com frame and a fresh blank frame,
+  on the Chrome ``tested_chrome`` names.
 - Preconnect and dns-prefetch from the page (markup, script or its ``Link``
   header) rest on the same profile setting as preloading, which the session checks
   at startup. The tests show none of them reaching anything; Chrome could tie them
@@ -200,7 +211,7 @@ UNGUARDED_APIS = (
 # the hop guard hold a worklet's target, which then runs anyway and would be reported
 # as an alarming block. ``addModule`` is how every worklet this Chrome offers loads
 # code; Shared Storage's and Protected Audience's worklets, which load theirs another
-# way, are absent from it (the tests pin that).
+# way, are absent from it (ABSENT_APIS, ABSENT_PROPERTIES).
 UNGUARDED_PROPERTIES = (
     ("Worklet.prototype", "addModule"),
     ("BaseAudioContext.prototype", "audioWorklet"),
@@ -220,6 +231,36 @@ NO_UNGUARDED_APIS_JS = (
     + f", ...{list(UNGUARDED_APIS)!r}.map((name) => [globalThis, name])];"
     " for (const [holder, name] of holders) {"
     " try { Object.defineProperty(holder, name, gone); } catch (e) {} } })();"
+)
+# Never removed, only checked: Shared Storage's and Protected Audience's entry points,
+# whose worklets load code without ``addModule``. This Chrome has none of them, and the
+# session does not start where one appears.
+ABSENT_APIS = ("sharedStorage",)
+ABSENT_PROPERTIES = (("navigator", "runAdAuction"), ("navigator", "joinAdInterestGroup"))
+# The startup check's page: https, so a secure context, whose every API a Yahoo page
+# gets; on a reserved name that never resolves, answered locally (``_answer_check``).
+STARTUP_CHECK_URL = "https://lineups-agent.invalid/"
+STARTUP_CHECK_HTML = "<!doctype html><title>startup check</title>"
+# The startup check: the name of each API above that a page script still reaches, [] when
+# none. A getter left on its prototype throws as it is read there: it is still reachable.
+# A page that is no secure context hides most of them whether removed or not: it fails.
+NO_SECURE_CONTEXT = "(the check page is no secure context)"
+NO_ANSWER = "(the check page gave no list)"
+PRESENT_APIS_JS = (
+    "(() => { if (globalThis.isSecureContext !== true) return ["
+    + json.dumps(NO_SECURE_CONTEXT)
+    + "]; const present = [];"
+    " for (const [label, path, name] of "
+    + json.dumps(
+        [[name, [], name] for name in (*UNGUARDED_APIS, *ABSENT_APIS)]
+        + [
+            [f"{holder}.{name}", holder.split("."), name]
+            for holder, name in (*UNGUARDED_PROPERTIES, *ABSENT_PROPERTIES)
+        ]
+    )
+    + ") { try { const holder = path.reduce((o, key) => o?.[key], globalThis);"
+    " if (typeof holder?.[name] !== 'undefined') present.push(label); }"
+    " catch (e) { present.push(label); } } return present; })()"
 )
 # Sets one <select> of the lineup form by name without dispatching any events, so
 # no change handler can start a page load or rewrite the form of its own. The
@@ -589,6 +630,43 @@ def _require_no_preloading(cdp: Any, account: Account) -> None:
         raise PreloadingOn(account)
 
 
+class UnguardedApisPresent(RuntimeError):
+    def __init__(self, account: Account, present: list[str]) -> None:
+        super().__init__(
+            f"Page scripts in the {account} profile's Chrome can reach {', '.join(present)},"
+            " which send what no guard sees, so no browser session starts and lineups are"
+            " not being set. Report this, or update the agent: a Chrome update may have"
+            " brought them back."
+        )
+        self.account = account
+        self.present = present
+
+
+def _answer_check(route: Any) -> None:
+    """The startup check's only route: its page answered here, every other request
+    refused. With preloading off (checked first), nothing the check page causes leaves
+    the machine; Chrome's own background traffic is outside every guard, as ever."""
+    if route.request.url == STARTUP_CHECK_URL:
+        route.fulfill(status=200, content_type="text/html", body=STARTUP_CHECK_HTML)
+    else:
+        route.abort("blockedbyclient")
+
+
+def _require_unguarded_apis_gone(context: Any, page: Any, account: Account) -> None:
+    """Raise UnguardedApisPresent unless every API the init script removes, and every
+    one that must stay absent, is gone from the first page after the init script: one
+    evaluate, on a page ``_answer_check`` answers, run before the hop guard starts and
+    after ``_require_no_preloading``."""
+    context.route("**/*", _answer_check)
+    page.goto(STARTUP_CHECK_URL)
+    present = page.evaluate(PRESENT_APIS_JS)
+    if not isinstance(present, list):
+        raise UnguardedApisPresent(account, [NO_ANSWER])
+    if present:
+        raise UnguardedApisPresent(account, present)
+    context.unroute("**/*", _answer_check)
+
+
 def _same_get(before: Any, hop: Any, url: str | None) -> bool:
     """``hop`` sends ``before`` again: both a GET of ``url``."""
     return (
@@ -705,14 +783,18 @@ class BrowserSession:
         adds_mode: AddsMode = "off",
         on_request: Callable[[str, str], None] | None = None,
         ignore_https_errors: bool = False,
+        on_chrome: Callable[[str], None] | None = None,
     ) -> None:
         """``adds_mode`` is handed to the guard with every request: the add/drop
-        POST leaves only while it is ``live`` (``[add_drop_post]``)."""
+        POST leaves only while it is ``live`` (``[add_drop_post]``). ``on_chrome`` is
+        told the version of each Chrome the session starts: an observer, whose
+        failure never stops the session."""
         self._account: Account = account
         self._own_teams = own_teams
         self._limits = limits
         self._on_block = on_block
         self._on_request = on_request
+        self._on_chrome = on_chrome
         self._rules = rules or GuardRules.load()
         self._page_counter: PageCounter = page_counter or InMemoryPageCounter()
         self._sleep = sleep
@@ -789,6 +871,7 @@ class BrowserSession:
                 options["args"] = [IGNORE_CERTIFICATE_ERRORS_ARG]
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             stack.callback(context.close)
+            self._report_chrome(context)
             # Before any navigation, so it applies to every document from here on.
             context.add_init_script(NO_UNGUARDED_APIS_JS)
             if self._before_guard is not None:
@@ -799,8 +882,14 @@ class BrowserSession:
             page = pages[0] if pages else context.new_page()
             for extra in pages[1:]:
                 extra.close()
-            # Before the first navigation; if it can't be enabled, there is no session.
-            self._guard_hops(context, page)
+            # Asked before the session navigates anywhere: with preloading on, even the
+            # check page below would make Chrome look up and preconnect to its host.
+            cdp = context.new_cdp_session(page)
+            _require_no_preloading(cdp, self._account)
+            # Only a page answered locally comes next; nothing it causes leaves.
+            _require_unguarded_apis_gone(context, page, self._account)
+            # Before the first request that can leave; if it can't be enabled, no session.
+            self._guard_hops(context, cdp)
             # Anything the first page loaded before the hook existed is dropped.
             page.goto("about:blank")
             self._page = page
@@ -888,14 +977,11 @@ class BrowserSession:
         self._note_refused(method, url, hop=False)
         self._report_block(method, url, reason, alarming)
 
-    def _guard_hops(self, context: Any, page: Any) -> None:
-        """Pause every request of ``page`` in a CDP ``Fetch`` session of its own, so
+    def _guard_hops(self, context: Any, cdp: Any) -> None:
+        """Pause every request of the page ``cdp`` is a session on, in that session, so
         ``_on_paused`` sees each redirect hop before Chrome sends it; the same in every
         target attached under it (``_on_attached``); and, browser-wide, each request
-        that outlives its target (``_on_browser_paused``). Raises, so there is no
-        session, unless Chrome says preloading is off."""
-        cdp = context.new_cdp_session(page)
-        _require_no_preloading(cdp, self._account)
+        that outlives its target (``_on_browser_paused``)."""
         main_frame = cdp.send("Page.getFrameTree")["frameTree"]["frame"]["id"]
         cdp.on("Fetch.requestPaused", lambda event: self._on_paused(cdp, main_frame, event))
         cdp.on("Target.attachedToTarget", lambda event: self._on_attached(cdp, main_frame, event))
@@ -1179,6 +1265,15 @@ class BrowserSession:
             log.debug("popup close failed", exc_info=True)
         finally:
             self._report_block("GET", url, "popup closed")
+
+    def _report_chrome(self, context: Any) -> None:
+        """Tell ``on_chrome`` the version of the Chrome just started. Never raises."""
+        if self._on_chrome is None:
+            return
+        try:
+            self._on_chrome(context.browser.version)
+        except Exception:
+            log.exception("on_chrome callback failed")
 
     def _report_sent(self, method: str, url: str) -> None:
         """Runs inside the route callback, after the request was handed on."""

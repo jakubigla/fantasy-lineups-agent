@@ -432,6 +432,12 @@ def _status() -> int:
         )
     else:
         print("adds watch: no pass yet")
+    c = r["chrome"]
+    tested = f"the browser tests last passed on Chrome {c['tested_major']}"
+    if not c["version"]:
+        print(f"chrome:  no session yet ({tested})")
+    else:
+        print(f"chrome:  {c['untested'] or c['version'] + ' (' + tested + ')'}")
     print(f"alerts (24h): {len(r['alerts'])}")
     for a in r["alerts"]:
         tag = "" if a["notified"] else (" (quiet)" if a["sent"] else " (repeat)")

@@ -363,6 +363,33 @@ def test_status_prints_the_last_watch_pass(capsys):
     ) in capsys.readouterr().out
 
 
+def test_status_says_when_the_sessions_chrome_is_not_the_tested_one(capsys, monkeypatch):
+    from lineups_agent import tested_chrome
+    from lineups_agent.state import StateStore
+
+    monkeypatch.setattr(tested_chrome, "TESTED_CHROME_MAJOR", 158)
+
+    def chrome_line() -> str:
+        assert cli.main(["status"]) == 0
+        (line,) = [s for s in capsys.readouterr().out.splitlines() if s.startswith("chrome:")]
+        return line
+
+    assert chrome_line() == (
+        "chrome:  no session yet (the browser tests last passed on Chrome 158)"
+    )
+    st = StateStore(paths.state_db())
+    st.set_value("chrome:version", "158.0.8127.108")
+    st.close()
+    assert chrome_line() == (
+        "chrome:  158.0.8127.108 (the browser tests last passed on Chrome 158)"
+    )
+    st = StateStore(paths.state_db())
+    st.set_value("chrome:version", "159.0.1.2")
+    st.close()
+    assert chrome_line() == "chrome:  " + tested_chrome.untested("159.0.1.2")
+    assert "Chrome 159.0.1.2 runs the sessions" in chrome_line()
+
+
 def test_adds_replay_with_no_recorded_night_says_so(capsys):
     assert cli.main(["adds-replay", "2026-11-28"]) == 1
     assert capsys.readouterr().out == "no recorded watch passes for 2026-11-28\n"
