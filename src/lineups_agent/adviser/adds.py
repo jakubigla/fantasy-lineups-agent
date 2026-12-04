@@ -1,8 +1,9 @@
 """One roto league's add decision (ADR 0002): events in, at most one validated add/drop out.
 
 Nothing here writes. Rules gate the call (``engine.validate.add_blocked``, candidates, a
-drop or an open spot), Claude chooses (``AddAdviser``), rules validate the choice
-(``engine.validate.validate_add``). No answer from Claude, or any failed check, means no add,
+drop or an open spot), Claude chooses and cites its sources (``AddAdviser``), rules check
+each source (``engine.validate.check_sources``) and validate the choice
+(``engine.validate.validate_add``: no verified source, no add). No answer from Claude, or any failed check, means no add,
 and ``AddDecision.reason`` says why, for the summary.
 """
 

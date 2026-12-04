@@ -512,6 +512,7 @@ def test_a_nights_passes_without_an_add_are_grouped_by_reason_latest_first(store
         (NO_GAIN, "no free agent gained"),
         ("no add: 2 adds in this league today, cap 2", "cap reached"),
         ("no add: one good night, no role change", "one good night, no role change"),
+        ("no add, Claude's choice rejected: no source backs it", "no verified source"),
     ],
 )
 def test_a_no_add_reason_reads_in_plain_words(reason, plain):
@@ -750,6 +751,74 @@ def test_inputs_read_leniently_when_a_part_is_missing(store):
 )
 def test_a_post_link_is_kept_only_when_it_is_http_or_https_with_a_host(url, kept):
     assert model._safe_url(url) == (url if kept else None)
+
+
+# -- the sources an add cited -------------------------------------------------------------------
+
+NEWS = "https://www.news.example.com/j-out"
+
+
+def sources() -> list:
+    return [
+        {"kind": "post", "ref": "https://example.com/p/1", "says": "J <out>", "verified": True},
+        {"kind": "web", "ref": NEWS, "says": "out two weeks", "verified": True},
+        {"kind": "web", "ref": "https://made.example/up", "says": "invented", "verified": False},
+        {"kind": "web", "ref": "javascript:alert(1)", "says": "no link", "verified": False},
+        {"kind": "projection", "ref": "201:ros", "says": "30 mpg", "verified": True},
+        {"kind": "post", "ref": "https://x.example/9", "says": "not in inputs"},
+        "junk",
+    ]
+
+
+def test_an_add_card_lists_its_sources_as_checked_with_who_when_and_a_safe_link(store):
+    web = [{"kind": "search", "url": NEWS, "title": "J out"}, "junk", {"url": "u", "title": ""}]
+    decision(
+        store, "2001", "starts", ADD, DROP, inputs=inputs(), sources=sources(),
+        drop_reason="weakest on the list", web=web,
+    )  # fmt: skip
+    card = build(store).cards[0]
+    assert card.drop_reason == "weakest on the list"
+    post, page, invented, bad, projection, unknown = card.sources
+    assert (post.kind, post.by, post.verified, post.url) == (
+        "post",
+        "Analyst",
+        True,
+        "https://example.com/p/1",
+    )
+    assert post.at == datetime(2026, 12, 4, 3, 0, tzinfo=TZ) and post.says == "J <out>"
+    assert (page.by, page.title, page.url, page.at) == ("news.example.com", "J out", NEWS, None)
+    assert (invented.by, invented.verified, invented.title) == ("made.example", False, "")
+    assert (bad.url, bad.by) == (None, "javascript:alert(1)")  # no link, never clickable
+    assert (projection.by, projection.url, projection.verified) == ("201:ros", None, True)
+    assert (unknown.by, unknown.verified) == ("x.example", False)
+
+
+def test_an_add_logged_before_sources_were_kept_has_none_to_show(store):
+    decision(store, "2001", "starts", ADD, DROP, inputs=inputs())
+    card = build(store).cards[0]
+    assert card.sources is None and card.drop_reason is None
+    decision(store, "2002", "starts", ADD, DROP, sources=[])
+    assert build(store).league("roto", "2002").adds[0].sources == ()
+
+
+def test_the_minutes_history_line_of_the_add_comes_with_its_basis(store):
+    line = "+7.9 min, +3.0 pts per game over 6 games without Player J (vs 20 with), medium"
+    gains = {"basis": "learned", "note": "n", "lines": ["Player Q: +1 min", f"Player H: {line}"]}
+    events = inputs()["events"]
+    raw = inputs(
+        events=[
+            {**events[0], "gains": gains},
+            {**events[1], "gains": {"basis": "odd", "lines": [f"PLAYER H: {line}", 3]}},
+        ]
+    )
+    decision(store, "2001", "starts", ADD, DROP, inputs=raw)
+    first, second = build(store).cards[0].inputs.events
+    assert (first.history, first.basis) == (line, "from the games they missed")
+    assert (second.history, second.basis) == (line, None)  # by name, case aside
+    other = {**events[0], "gains": {"basis": "learned", "lines": ["Player Q: +1 min"]}}
+    decision(store, "2002", "x", ADD, DROP, inputs=inputs(events=[other, events[1]]))
+    no_line = build(store).league("roto", "2002").adds[0].inputs.events
+    assert [(e.history, e.basis) for e in no_line] == [(None, None), (None, None)]
 
 
 # -- lineup saves no plan card covers --------------------------------------------------------

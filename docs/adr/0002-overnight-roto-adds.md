@@ -43,6 +43,10 @@ with at most one drop, and the drop only from the owner's droppable list.
   failing check means no write, and the summary says why. When Claude fails, times out or is
   capped, nothing is added. Doing nothing is the fallback, and no lineup is left unset because
   of this feature.
+- **An add needs a verified outside source** (#73): a post in the packet, a page the call
+  itself fetched or a search in it returned, or a projection in the packet, each checked
+  against the packet and the call's own tool log. The minutes history and Yahoo's box scores
+  and ranks are context and never count. With none, no add: "no source backs it".
 - **A guard shape tied to the validated pair.** The guard gets a new `[add_drop_post]` shape:
   roto account, own team, and the add and drop ids exactly the pair validate registered with
   the session for that one request. The add/drop confirmation page GET is allowed in its exact
