@@ -271,7 +271,23 @@ def test_claude_is_not_asked_when_no_add_could_pass(changes, why):
     fake = FakeAdviser(answer())
     decision = decide(fake, **changes)
     assert decision.add is None and why in decision.reason
-    assert fake.packets == []
+    assert fake.packets == [] and decision.packet is None
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        answer(),
+        answer(add=None, drop=None, reason="one good night"),
+        answer(drop="s1"),  # rejected: not on the droppable list
+        NoAnswer("timeout", "no answer in 90s"),
+    ],
+)
+def test_a_decision_claude_was_asked_for_keeps_the_packet_it_was_sent(said):
+    fake = FakeAdviser(said)
+    decision = decide(fake)
+    (sent,) = fake.packets
+    assert decision.packet is sent
 
 
 def test_a_locked_droppable_player_is_not_offered():

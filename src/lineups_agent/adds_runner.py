@@ -147,6 +147,7 @@ TREND_CALLS = "adds:trend_calls"  # state DB counter: trend-only add calls, per 
 TREND_CALLS_SPENT = "no add: today's add calls for trends alone are spent"
 PAGE_RESERVE = "page_reserve"  # a pass's result when the day's last pages are the lineups'
 DECISION = "adds_decision"  # event kind: one league's decision in one pass
+INPUT_KEYS = ("events", "candidates", "droppable", "open_spot", "posts")  # its ``inputs``
 PASS = "adds_pass"  # event kind: one watch pass
 CRASH = "adds_crash"  # event kind: a watch pass that raised
 CRASH_ALERT = "adds:crash"  # its alert key: quiet (status), never the lineups' ``crash``
@@ -546,6 +547,14 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
     )
 
 
+def _inputs(packet: Mapping | None) -> dict | None:
+    """What Claude decided on (``build_add_packet``), for the owner to judge the add against:
+    the events, the candidates, the droppable rows, the open spot and the posts, as sent."""
+    if packet is None:
+        return None
+    return {k: packet[k] for k in INPUT_KEYS if k in packet}
+
+
 def _decision_json(d: LeagueDecision) -> dict:
     x = d.decision
     return {
@@ -559,6 +568,7 @@ def _decision_json(d: LeagueDecision) -> dict:
         "horizon_days": x.answer.horizon_days if x.answer else None,
         "evidence": list(d.evidence),
         "event_keys": list(x.events),
+        "inputs": _inputs(x.packet),
         "outcome": d.outcome,
         "sent": d.sent,
         "saved": d.saved,
