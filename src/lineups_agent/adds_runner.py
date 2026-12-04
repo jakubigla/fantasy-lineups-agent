@@ -22,7 +22,7 @@ last one only once a pass decided on it (result ``ok``). A watcher built with ``
 reads no trends.
 
 A league's pages are read again only when due (``_Kept.due``): its free-agent list after a new
-or changed event (``_marks``: its key and who gains, never its reason), a newly
+or changed event (``_marks``: its key and who gains as a set, never its reason), a newly
 trending player, or once ``[adds] reread_minutes`` old; its team page at ``TEAM_EVERY`` times
 that age and after a save that left. Otherwise the pass decides on the last read (kept in memory for the fantasy
 date), and records it as read. An add decided on a page not read in its pass has that page read
@@ -1645,9 +1645,10 @@ class _Kept:
 
 
 def _marks(events: Iterable[Event]) -> frozenset[tuple[str, ...]]:
-    """What a new or changed event is told by: its key and who gains. Its reason is not:
-    a live game's clock in it changes every pass."""
-    return frozenset((e.key, *e.beneficiaries) for e in events)
+    """What a new or changed event is told by: its key and who gains, as a set. Neither its
+    reason (a live game's clock in it changes every pass) nor the order of who gains (the
+    position rule ranks backups by tonight's minutes) is a change."""
+    return frozenset((e.key, *sorted(set(e.beneficiaries))) for e in events)
 
 
 def _trend_marks(inputs: PassInputs) -> frozenset[tuple[str, ...]]:

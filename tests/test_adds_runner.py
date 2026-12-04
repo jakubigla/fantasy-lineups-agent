@@ -2258,6 +2258,9 @@ def test_a_new_or_changed_event_reads_the_free_agent_list_again_and_its_clock_do
     nba["now"] = (turner_out("left early: 15 min, Q3 2:40", "Kyle Kuzma", "AJ Green"),)
     w.run(counted(w), now=NOW + 2 * MIN17)  # who gains changed
     assert w.yahoo.log == [("GET", FA_LIST)]
+    nba["now"] = (turner_out("left early: 15 min, Q3 1:10", "AJ Green", "Kyle Kuzma"),)
+    w.run(counted(w), now=NOW + 2 * MIN17 + timedelta(minutes=5))  # only their order did
+    assert w.yahoo.log == []
     nba["now"] = (*nba["now"], replace(turner_out(), person_id=1, player="Bobby Portis"))
     w.run(counted(w), now=NOW + 3 * MIN17)  # a new event
     assert w.yahoo.log == [("GET", FA_LIST)]

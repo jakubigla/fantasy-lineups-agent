@@ -258,7 +258,7 @@ add the league already got tonight next to the event it was made for, so a secon
 the same absence is a choice it makes knowingly; the caps stay as they are.
 
 A league's pages are not read again every pass. Its free-agent list is read again when an event
-is new or changes who gains (a game clock in its reason is no
+is new or changes who gains (a game clock in its reason, or the order of who gains, is no
 change), when a player starts trending since the list was read, or once the list is
 `reread_minutes` old; its team page, which only a save changes overnight, at twice that age and
 after each save that left. Otherwise the pass decides on the last read, which gives the same
