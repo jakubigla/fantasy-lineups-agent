@@ -4952,6 +4952,23 @@ def test_the_bbm_route_hook_judges_a_postback_by_the_bbm_rules():
     assert route_once(session, framed) == ["abort:blockedbyclient"]
 
 
+def test_a_bbm_session_never_lets_out_a_yahoo_write_whatever_is_armed():
+    """No Yahoo grant reaches the bbm guard: an armed add page, a registered and loading
+    add/drop, a lineup save, each still a foreign host; and it never registers one."""
+    blocked = []
+    session = bbm_session(on_block=lambda *b: blocked.append(b))
+    session._armed_add_page = ADD_PAGE_URL
+    session._armed_add_drop = session._loading_add_drop = PAIR
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == ["abort:blockedbyclient"]
+    add_drop = _FakeRequest(ADD_POST_URL, "POST", post_data=ADD_DROP_BODY, headers=FORM_HEADERS)
+    assert route_once(session, add_drop) == ["abort:blockedbyclient"]
+    save = _FakeRequest(TEAM_URL, "POST", post_data="ret=sv", headers=FORM_HEADERS)
+    assert route_once(session, save) == ["abort:blockedbyclient"]
+    assert all("foreign host" in b[2] for b in blocked) and len(blocked) == 3
+    with pytest.raises(ValueError, match="never adds or drops"):
+        session.expect_add_drop("2902", ADD, DROP)
+
+
 def test_a_yahoo_profile_never_lets_out_basketball_monster():
     blocked = []
     session = BrowserSession("roto", OWN, FAST, lambda *b: blocked.append(b))

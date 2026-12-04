@@ -940,6 +940,7 @@ def test_a_date_button_alone_is_an_approved_postback(button):
         ([("__EVENTTARGET", "PlayerFilterControl"), ("DarkToggle", "1")], "deny pattern"),
         ([("__EVENTTARGET", "dcsave_DisplayColumnsId")], "deny pattern"),
         ([("__EVENTTARGET", "TeamFilterControl")], "not in post_event_targets"),
+        ([("__EVENTTARGET", "playerfiltercontrol")], "not in post_event_targets"),  # exact
         ([("__EVENTTARGET", "PlayerFilterControl"), ("__EVENTARGUMENT", "x")], "__EVENTARGUMENT"),
         (
             [("__EVENTTARGET", "PlayerFilterControl"), ("__eventtarget", "pageTitleRowLeague")],
@@ -982,6 +983,22 @@ def test_an_approved_postback_body_is_denied_anywhere_else(url, kw, why):
     verdict = postback(url, ("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING, **kw)
     assert not verdict.allowed
     assert why in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        (f"{BBM_HOST}/%64ailyprojections.aspx", True),  # decodes to the page itself
+        (f"{BBM_HOST}/DAILYPROJECTIONS.ASPX", True),  # IIS paths are case-insensitive
+        (f"{BBM_HOST}//dailyprojections.aspx", False),
+        (f"{BBM_HOST}/./dailyprojections.aspx", False),
+        (f"{BBM_HOST}/%2e/dailyprojections.aspx", False),
+    ],
+)
+def test_a_postback_path_is_judged_decoded_and_never_normalised_further(url, allowed):
+    verdict = postback(url, ("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING)
+    assert verdict.allowed is allowed, verdict.reason
+    assert allowed or "not in post_pages" in verdict.reason
 
 
 @pytest.mark.parametrize(("body", "why"), [(None, "no form body"), ("a=1&&b", "url-encoded")])
