@@ -1118,7 +1118,10 @@ class AddsWatcher:
         finally:
             requests.extend(sent)  # what the session sent, whichever way the pass ended
             out.pages = self._store.count("pages:roto", day) - before
-            self._store.bump(watch_pages("roto"), day, out.pages)
+            try:
+                self._store.bump(watch_pages("roto"), day, out.pages)
+            except Exception as e:  # noqa: BLE001 - the count must not cost a kept save
+                log.warning("adds: could not count the watch pass's pages: %s", e)
         return out
 
     def _read_leagues(
