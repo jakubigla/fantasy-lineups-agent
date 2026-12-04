@@ -21,7 +21,15 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import Config
 from lineups_agent.engine.h2h import plan_h2h
 from lineups_agent.engine.notes import NotesStore
-from lineups_agent.models import IL_SLOTS, Fills, FormSnapshot, LeagueInfo, TeamPage
+from lineups_agent.models import (
+    IL_SLOTS,
+    Fills,
+    FormSnapshot,
+    KeptChoices,
+    LeagueInfo,
+    Plan,
+    TeamPage,
+)
 from lineups_agent.notify import Alerts
 from lineups_agent.runner import LeagueOutcome, load_leagues, run_pass
 from lineups_agent.state import StateStore
@@ -1433,6 +1441,36 @@ def test_held_line_survives_a_pass_that_stops(store, notes, alerts, synthetic):
     session = FakeSession({url(league): today, url(league, NEXT): BrowserBusy()})
     o = only(run(session, [league], store, notes, alerts, fdates=[FDATE, NEXT]), "L1")
     assert held_lines(o) == [f"IL swap held: allen has no game through {FDATE}"]
+
+
+def test_held_line_never_names_an_earlier_date(store, notes, alerts, synthetic):
+    league = syn_league()
+    session = FakeSession(
+        {
+            url(league): synthetic.add(cade_allen_page(cade="BN")),
+            url(league, NEXT): synthetic.add(cade_allen_page(cade="BN", allen_tip=None, day=NEXT)),
+        }
+    )
+    outcomes = run(session, [league], store, notes, alerts, SHADOW, fdates=[NEXT, FDATE])
+    assert held_lines(only(outcomes, "L1", NEXT)) == [
+        f"IL swap held: allen has no game through {NEXT}"
+    ]
+
+
+def test_held_swap_on_a_legal_page_never_stops_another_move(
+    store, notes, alerts, synthetic, monkeypatch
+):
+    # Even a plan whose only move is the held swap's out player saves.
+    league = syn_league()
+    page = cade_allen_page(allen_tip=None)
+    lineup = {"cade": "BN", "x": "PG", "allen": "IL"}
+    nothing = KeptChoices(frozenset(), frozenset())
+    monkeypatch.setattr(runner, "plan_h2h", lambda *a, **k: Plan("L1", lineup, None, nothing, ()))
+    after = cade_allen_page(cade="BN", allen_tip=None)
+    session = FakeSession({url(league): [synthetic.add(page), synthetic.add(after)]})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert digit_fields(session) == {"cade": "BN", "x": "PG"}
+    assert o.wrote and held_lines(o) == [f"IL swap held: allen has no game through {FDATE}"]
 
 
 def test_illegal_roster_holds_a_swap_that_is_the_only_change(store, notes, alerts, synthetic):
