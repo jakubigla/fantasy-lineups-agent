@@ -2,6 +2,7 @@
 
 import json
 import re
+import signal
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ from lineups_agent.engine.h2h import plan_h2h
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.models import (
     IL_SLOTS,
+    ChoicePoint,
     Fills,
     FormSnapshot,
     KeptChoices,
@@ -1550,6 +1552,85 @@ def test_out_player_goes_to_il_for_the_player_who_starts(store, notes, alerts, s
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert digit_fields(session) == {"cade": "IL", "x": "PG", "bo": "C"}
     assert o.wrote and held_lines(o) == ["IL swap held: ann would sit on the bench"]
+
+
+@pytest.fixture
+def deadline():
+    """Fail a test that runs past 10 s (a planning loop that never ends)."""
+
+    def stop(*_):
+        raise TimeoutError("still planning after 10 s")
+
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(10)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, old)
+
+
+def test_holds_add_up_until_a_player_starts(store, notes, alerts, synthetic, deadline):
+    # cade can take any IL slot. ann and bea would sit; cy starts at C.
+    league = syn_league()
+    rows = [
+        make_row("cade", ("PG", "BN", "IL"), slot="BN", status="O", rank=10),
+        make_row("x", ("PG", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("ann", ("PG", "BN", "IL"), slot="IL", tip="20:00", rank=5),
+        make_row("bea", ("PG", "BN", "IL"), slot="IL", tip="20:00", rank=6),
+        make_row("cy", ("C", "BN", "IL"), slot="IL", tip="20:00", rank=7),
+    ]
+    page = form_page(rows, {"PG": 1, "C": 1, "BN": 2, "IL": 3})
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "cy": "C"}
+    assert held_lines(o) == [
+        "IL swap held: ann would sit on the bench",
+        "IL swap held: bea would sit on the bench",
+    ]
+
+
+def test_claudes_answer_decides_the_hold_again(store, notes, alerts, synthetic, monkeypatch):
+    # The rules plan sits allen; the plan with Claude's answer starts him.
+    league = syn_league()
+    nothing = KeptChoices(frozenset(), frozenset())
+    choice = ChoicePoint("overflow", "L1", ("x",), 1)
+
+    def plan(page, *a, priority=None, **k):
+        lineup = {r.yahoo_id: r.slot for r in page.rows}
+        if lineup["allen"] == "BN" and priority is not None:
+            lineup["allen"] = "Util"
+        return Plan("L1", lineup, choice, nothing, ())
+
+    monkeypatch.setattr(runner, "plan_h2h", plan)
+    page = synthetic.add(cade_allen_page(cade="BN"))
+    after = synthetic.add(cade_allen_page(cade="IL", allen="Util"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert adviser.calls and o.used_claude
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "allen": "Util"}
+    assert o.wrote and held_lines(o) == []
+
+
+def test_illegal_roster_swap_that_sits_goes_out_with_another_change(
+    store, notes, alerts, synthetic
+):
+    # allen would sit, but z is out at C and b can take it: the swap goes with that.
+    league = syn_league()
+    z = make_row("z", ("C", "BN"), slot="C", status="O", rank=50)
+    b = make_row("b", ("C", "BN"), slot="BN", tip="20:00", rank=60)
+    counts = IL_COUNTS | {"C": 1, "BN": 3}
+    page = cade_allen_page(cade="BN", extra=[starter(), z, b], counts=counts, roster_illegal=True)
+    after = cade_allen_page(
+        cade="IL",
+        allen="BN",
+        extra=[starter(), replace(z, slot="BN"), replace(b, slot="C")],
+        counts=counts,
+    )
+    session = FakeSession({url(league): [synthetic.add(page), synthetic.add(after)]})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    sent = digit_fields(session)
+    assert (sent["cade"], sent["allen"], sent["z"], sent["b"]) == ("IL", "BN", "BN", "C")
+    assert o.wrote and held_lines(o) == [] and o.problems == []
 
 
 def test_illegal_roster_holds_a_swap_whose_player_would_sit(store, notes, alerts, synthetic):
