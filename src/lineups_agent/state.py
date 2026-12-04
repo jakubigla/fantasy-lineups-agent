@@ -147,7 +147,7 @@ class StateStore:
     def lineup_pages(self, account: Account, day: date) -> int:
         """The Yahoo pages ``account``'s lineups read on local ``day``: its pages
         (``pages:<account>``) less its watch passes' (``watch_pages``)."""
-        return max(0, self.count(f"pages:{account}", day) - self.count(watch_pages(account), day))
+        return self.count(f"pages:{account}", day) - self.count(watch_pages(account), day)
 
     def lineup_reserve(self, account: Account, today: date, floor: int, margin: int) -> int:
         """The pages of a day the watch passes leave to ``account``'s lineups: the most its

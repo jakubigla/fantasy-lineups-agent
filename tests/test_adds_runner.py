@@ -2368,15 +2368,17 @@ def test_an_adds_fresh_read_that_fails_leaves_the_league_unread(home, page, why)
     assert result.result == "ok"
 
 
-def test_a_check_due_after_an_add_on_the_last_read_stops_the_pass_at_that_league(home):
+@pytest.mark.parametrize("still_due", [True, False])
+def test_a_check_due_after_an_add_on_the_last_read_stops_the_pass_at_that_league(home, still_due):
     """A check fell due before the third league's add call: the second league's add, on
-    pages read earlier, is not read again; the pass stops there, and the next decides."""
+    pages read earlier, is not read again; the pass stops there, and the next decides. The
+    third league is never decided in this pass, even if the check is no longer due."""
     others = [replace(LEAGUE, league_id=lid, name=f"League {lid}") for lid in ("777", "888")]
     leagues = [others[0], LEAGUE, others[1]]
     adviser = ByLeague(
         L777=[NoAnswer("timeout", "x"), NoAnswer("timeout", "again")],
         L2902=[NoAnswer("timeout", "x"), ANSWER],
-        L888=[NoAnswer("timeout", "x")],
+        L888=[NoAnswer("timeout", "x"), NoAnswer("timeout", "x")],
     )
     w = World(home)
     w.adviser = adviser
@@ -2385,11 +2387,16 @@ def test_a_check_due_after_an_add_on_the_last_read_stops_the_pass_at_that_league
     yahoo = two_leagues(counted(w), "777", "888")
     w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
     yahoo = two_leagues(counted(w), "777", "888")
+    seen: list[int] = []
+
+    def must_yield() -> bool:  # due once the second league was asked: still, or that once
+        if len(adviser.asked) != 5:
+            return False
+        seen.append(1)
+        return still_due or len(seen) == 1
+
     result = w.run(
-        yahoo,
-        now=NOW + MIN17,
-        opener=Opener(yahoo, leagues=leagues),
-        must_yield=lambda: len(adviser.asked) == 5,
+        yahoo, now=NOW + MIN17, opener=Opener(yahoo, leagues=leagues), must_yield=must_yield
     )
     assert adviser.asked[3:] == ["777", LID]
     assert [d.league.league_id for d in result.decisions] == ["777"]

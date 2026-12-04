@@ -1117,9 +1117,8 @@ class AddsWatcher:
             out.result = f"yahoo: {e}"
         finally:
             requests.extend(sent)  # what the session sent, whichever way the pass ended
-            out.pages = max(0, self._store.count("pages:roto", day) - before)
-            if out.pages:
-                self._store.bump(watch_pages("roto"), day, out.pages)
+            out.pages = self._store.count("pages:roto", day) - before
+            self._store.bump(watch_pages("roto"), day, out.pages)
         return out
 
     def _read_leagues(
