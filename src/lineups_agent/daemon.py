@@ -29,12 +29,21 @@ after its last final. Pre-game checks due at the same time run first. In
 other session is ``off``), and a league where it kept an add gets its lineup
 pass next (``_after_adds``), once no lineup check is due soon, so the new player
 starts if he plays.
+
+Heartbeat: a ``heartbeat`` row at most once a minute, from the loop between ticks and from
+a thread while a step runs, so a long step (the season's box scores, a long pass) never
+reads as a dead daemon. Each row says what the loop is doing (``busy``: the innermost
+step's name, None between steps) and for how long it has made no progress (``busy_s``,
+on the monotonic clock, so a sleeping Mac adds nothing). The thread beats on through a
+hang, so ``busy_s`` keeps growing and ``lineups status`` calls a step that has run far too
+long hung.
 """
 
 import contextlib
 import logging
 import signal
 import sys
+import threading
 import time
 import traceback
 from collections import Counter
@@ -98,6 +107,7 @@ WAKE_JUMP_S = 120
 BUSY_RETRY_S = 60
 MAX_BUSY_RETRIES = 15
 HEARTBEAT_S = 60
+BEAT_WAKE_S = 30.0  # how often (real seconds) the heartbeat thread wakes to beat if due
 # A watch pass yields to a lineup check due within an add call's timeout plus this: the
 # Yahoo reads and the rest of the pass fit in it, so the check runs on time.
 WATCH_YIELD_SLACK = timedelta(minutes=2)
@@ -322,6 +332,9 @@ class Daemon:
         self._collecting: list[tuple[Account, LeagueOutcome, bool]] | None = None
         self._summarised: date | None = None
         self._last_beat: float | None = None
+        # What the loop is doing (the innermost step, None between steps) and since when
+        # (monotonic): read by the heartbeat thread, replaced whole, never mutated.
+        self._doing: tuple[str | None, float] = (None, monotonic())
         self._drift: float | None = None
 
     # -- control -----------------------------------------------------------------
@@ -347,7 +360,14 @@ class Daemon:
             signal.signal(sig, lambda *_: self.request_stop())
 
     def run_forever(self) -> None:
-        """Day pass now, then a tick every 30 s until the stop flag is set."""
+        """Day pass now, then a tick every 30 s until the stop flag is set. A heartbeat
+        thread runs alongside, for the steps that outlast a heartbeat."""
+        stop_beats = threading.Event()
+        beats = threading.Thread(
+            target=self._beat_while, args=(stop_beats,), name="heartbeat", daemon=True
+        )
+        self._heartbeat()
+        beats.start()
         try:
             self._guard("restore", self._restore)
             self._slept()  # baseline drift
@@ -357,10 +377,18 @@ class Daemon:
                 self._nap(TICK_S)
                 if self._stop:
                     break
+                self._heartbeat()
                 self._guard("tick", self._tick)
         finally:
+            stop_beats.set()
+            beats.join(timeout=5)
             self._caffeinate.release()
             log.info("daemon stopped")
+
+    def _beat_while(self, stop: threading.Event) -> None:
+        """The heartbeat thread: a beat when one is due, until ``stop`` is set."""
+        while not stop.wait(BEAT_WAKE_S):
+            self._heartbeat()
 
     def _restore(self) -> None:
         """The last summarised night, so a restart never reopens it."""
@@ -371,6 +399,7 @@ class Daemon:
                 self._summarised = date.fromisoformat(night)
 
     def _nap(self, seconds: float) -> None:
+        self._doing = (None, self._monotonic())
         slept = 0.0
         while slept < seconds and not self._stop:
             step = min(NAP_S, seconds - slept)
@@ -386,7 +415,6 @@ class Daemon:
     # -- the loop ----------------------------------------------------------------
 
     def _tick(self) -> None:
-        self._heartbeat()
         slept = self._slept()
         if slept > WAKE_JUMP_S:
             self._log("wake", {"slept_s": round(slept)})
@@ -400,20 +428,27 @@ class Daemon:
             self._watch(backfill=False)
 
     def _heartbeat(self) -> None:
-        ts = self._clock()
-        if self._last_beat is not None and ts - self._last_beat < HEARTBEAT_S:
-            return
-        self._last_beat = ts
-        upcoming = sorted(e.at for e in self._events)
-        self._log(
-            "heartbeat",
-            {
-                "events": len(self._events),
-                "retries": len(self._retries),
-                "next": upcoming[0].isoformat() if upcoming else None,
-                "night": self._night.isoformat() if self._night else None,
-            },
-        )
+        """A ``heartbeat`` row, unless one went out in the last minute. Called from the
+        loop and from the heartbeat thread, so it reads only snapshots and never raises."""
+        with contextlib.suppress(Exception):
+            ts = self._clock()
+            if self._last_beat is not None and ts - self._last_beat < HEARTBEAT_S:
+                return
+            self._last_beat = ts
+            what, since = self._doing
+            events = list(self._events)
+            upcoming = sorted(e.at for e in events)
+            self._log(
+                "heartbeat",
+                {
+                    "events": len(events),
+                    "retries": len(self._retries),
+                    "next": upcoming[0].isoformat() if upcoming else None,
+                    "night": self._night.isoformat() if self._night else None,
+                    "busy": what,
+                    "busy_s": max(0, round(self._monotonic() - since)),
+                },
+            )
 
     def _pop_due(self, kinds: Iterable[str] | None = None) -> tuple[Event, int] | None:
         """The earliest due event (or retry), removed. Due pre-game checks of the
@@ -969,8 +1004,12 @@ class Daemon:
         """Run ``step``; any Exception is logged as ``event``, alerted as ``alert`` and
         swallowed.
 
-        KeyboardInterrupt and SystemExit are BaseExceptions and pass through.
+        KeyboardInterrupt and SystemExit are BaseExceptions and pass through. While it
+        runs, ``where`` is what the heartbeat says the loop is busy with; once it ends, the
+        step around it is again, with its clock restarted, since the loop made progress.
         """
+        outer = self._doing[0]
+        self._doing = (where, self._monotonic())
         try:
             return step()
         except Exception as exc:  # the loop must survive
@@ -980,6 +1019,8 @@ class Daemon:
             self._log(event, row)
             self._alert(alert, "Lineups agent error", f"{where}: {exc!r}"[:300])
             return None
+        finally:
+            self._doing = (outer, self._monotonic())
 
 
 # --- entry point ---------------------------------------------------------------

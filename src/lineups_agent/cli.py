@@ -413,11 +413,7 @@ def _status() -> int:
         return 1
     print(f"mode:    {r['mode']}")
     print(f"adds:    {r['adds_mode']}")
-    d = r["daemon"]
-    print(
-        "daemon:  "
-        + (f"running (heartbeat {d['heartbeat_age_s']}s ago)" if isinstance(d, dict) else d)
-    )
+    print(f"daemon:  {_daemon_line(r['daemon'])}")
     for acct, v in r["logins"].items():
         print(f"login {acct}: " + (f"{v['result']} at {v['at']}" if v else "no pass yet"))
     print(f"claude:  {r['claude']['used_today']}/{r['claude']['cap']} calls today")
@@ -443,6 +439,18 @@ def _status() -> int:
         tag = "" if a["notified"] else (" (quiet)" if a["sent"] else " (repeat)")
         print(f"  {a['at']}  {a['title']}{tag}: {a.get('body') or ''}")
     return 0
+
+
+def _daemon_line(d: Any) -> str:
+    """``status()``'s daemon as one line: running, busy with a step, hung, or not running."""
+    if not isinstance(d, dict):
+        return str(d)
+    beat = f"heartbeat {d['heartbeat_age_s']}s ago"
+    if d["state"] == "busy":
+        return f"busy: {d['busy']} for {d['busy_s'] // 60} min ({beat})"
+    if d["state"] == "not running":
+        return f"not running: {d['hung']} hung for {d['hung_s'] // 60} min ({beat})"
+    return f"running ({beat})"
 
 
 def _mode(value: str) -> int:

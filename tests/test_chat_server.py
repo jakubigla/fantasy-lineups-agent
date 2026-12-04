@@ -103,6 +103,64 @@ def test_status_stale_heartbeat():
     assert cs.status()["daemon"] == "not running"
 
 
+NOW = datetime(2026, 12, 4, 8, 45, tzinfo=UTC)
+
+
+def beat(busy, busy_s, ago_s=30) -> dict:
+    return {"at": NOW - timedelta(seconds=ago_s), "payload": {"busy": busy, "busy_s": busy_s}}
+
+
+@pytest.mark.parametrize(
+    ("last", "state"),
+    [
+        (None, "not running"),  # no beat in five minutes: the process is gone
+        (beat(None, 12), {"state": "running", "heartbeat_age_s": 30}),
+        (
+            beat("watch", 1020),
+            {"state": "busy", "busy": "watch", "busy_s": 1020, "heartbeat_age_s": 30},
+        ),
+        (
+            beat("watch", cs.HUNG_AFTER_S),
+            {"state": "busy", "busy": "watch", "busy_s": 7200, "heartbeat_age_s": 30},
+        ),
+        (
+            beat("watch", cs.HUNG_AFTER_S + 1),
+            {"state": "not running", "hung": "watch", "hung_s": 7201, "heartbeat_age_s": 30},
+        ),
+        (
+            beat(None, cs.HUNG_AFTER_S + 1),
+            {
+                "state": "not running",
+                "hung": "the main loop",
+                "hung_s": 7201,
+                "heartbeat_age_s": 30,
+            },
+        ),
+        # A daemon from before the busy field: its beat alone says it runs.
+        (
+            {"at": NOW - timedelta(seconds=30), "payload": {}},
+            {"state": "running", "heartbeat_age_s": 30},
+        ),
+    ],
+)
+def test_daemon_state(last, state):
+    assert cs.daemon_state(last, NOW) == state
+
+
+def test_status_reads_the_last_beat(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: NOW)
+    st = StateStore(paths.state_db())
+    st.log("heartbeat", {"busy": None, "busy_s": 3}, NOW - timedelta(minutes=2))
+    st.log("heartbeat", {"busy": "watch", "busy_s": 600}, NOW - timedelta(minutes=1))
+    st.close()
+    assert cs.status()["daemon"] == {
+        "state": "busy",
+        "busy": "watch",
+        "busy_s": 600,
+        "heartbeat_age_s": 60,
+    }
+
+
 def test_last_night_empty_and_present():
     assert "no summaries" in cs.last_night()["message"]
     paths.summaries_dir().mkdir(parents=True)

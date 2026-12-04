@@ -25,6 +25,10 @@ from lineups_agent.scheduler import fantasy_date
 from lineups_agent.state import StateStore
 
 HEARTBEAT_MAX_AGE_S = 300
+# A step that has made no progress for this long is hung, though its heartbeat thread
+# still beats. The longest a step runs is about an hour (a whole day's 400 pages at the
+# slowest pacing), so two hours leaves room.
+HUNG_AFTER_S = 2 * 3600
 _PICKUP = "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart."
 ADDS_OWN_MODE = (
     "This mode governs lineup saves only: overnight roto adds keep their own mode, {adds}"
@@ -160,6 +164,28 @@ def remove_droppable(id: int) -> dict:
         return {"removed": False, "id": id, "error": str(exc)}
 
 
+def daemon_state(beat: dict | None, now: datetime) -> Any:
+    """The daemon from its last heartbeat (None: none in the last five minutes, so the
+    process is gone): ``running``, ``busy`` with a step that has run a while, or
+    ``not running`` when that step has made no progress for ``HUNG_AFTER_S``, since the
+    heartbeat thread beats on through a hang. A beat without ``busy_s`` (a daemon from
+    before it) is running."""
+    if beat is None:
+        return "not running"
+    age = max(0, round((now - beat["at"]).total_seconds()))
+    what, busy_s = beat["payload"].get("busy"), beat["payload"].get("busy_s")
+    if busy_s is not None and busy_s > HUNG_AFTER_S:
+        return {
+            "state": "not running",
+            "hung": what or "the main loop",
+            "hung_s": busy_s,
+            "heartbeat_age_s": age,
+        }
+    if what is not None:
+        return {"state": "busy", "busy": what, "busy_s": busy_s, "heartbeat_age_s": age}
+    return {"state": "running", "heartbeat_age_s": age}
+
+
 @mcp.tool()
 def status() -> dict:
     """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
@@ -171,11 +197,7 @@ def status() -> dict:
         store = StateStore(paths.state_db())
         try:
             beats = store.events(now - timedelta(seconds=HEARTBEAT_MAX_AGE_S), ["heartbeat"])
-            if beats:
-                age = max(0, round((now - beats[-1]["at"]).total_seconds()))
-                daemon: Any = {"state": "running", "heartbeat_age_s": age}
-            else:
-                daemon = "not running"
+            daemon = daemon_state(beats[-1] if beats else None, now)
             logins: dict[str, Any] = dict.fromkeys(ACCOUNTS)
             for e in store.events(now - timedelta(days=7), ["pass"]):
                 acct = e["payload"].get("account")
