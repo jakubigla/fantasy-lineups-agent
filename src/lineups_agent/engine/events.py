@@ -605,7 +605,7 @@ def _in(target: Sequence[_Word], phrases: Sequence[Sequence[_Word]]) -> bool:
 
 
 def _teams_named(phrases: Sequence[Sequence[_Word]], listed: Sequence[Sequence[_Word]]) -> set[str]:
-    """The teams the phrases name, leaving out a team's word that is part of a ``listed``
+    """The teams the phrases name, leaving out a team's name that starts inside a ``listed``
     name there: "Washington" in "P.J. Washington", or alone as his surname, and "Orlando"
     in "Orlando Robinson" name no team."""
     named = set()
@@ -613,7 +613,7 @@ def _teams_named(phrases: Sequence[Sequence[_Word]], listed: Sequence[Sequence[_
         listed_at = {i + k for name in listed for i in _at(name, words) for k in range(len(name))}
         for code, team in _TEAM_NAMES.items():
             for name in team:
-                if any(listed_at.isdisjoint(range(i, i + len(name))) for i in _at(name, words)):
+                if any(i not in listed_at for i in _at(name, words)):
                     named.add(code)
     return named
 

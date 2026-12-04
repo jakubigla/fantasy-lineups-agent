@@ -1345,3 +1345,13 @@ def test_his_full_name_without_its_suffix_names_him_whatever_team_or_namesake(
 def test_a_team_word_inside_a_listed_players_name_names_no_team(text, players, linked):
     [lp] = link_posts([post(text)], players)
     assert lp.players == linked
+
+
+def test_a_team_word_anywhere_in_a_listed_name_names_no_team():
+    players = {"Kyle Denver Brown": "MIA", "Jalen Williams": "OKC"}
+    [lp] = link_posts([post("Kyle Denver Brown and Williams start")], players)
+    assert lp.players == ("Kyle Denver Brown", "Jalen Williams")
+
+
+def test_a_name_that_is_only_a_suffix_names_nobody_in_another_post():
+    assert link_posts([post("Hill starts tonight")], ["Jr."]) == ()
