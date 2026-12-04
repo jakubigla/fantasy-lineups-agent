@@ -116,9 +116,9 @@ Its limits:
   (clients2.google.com), ListAccounts (accounts.google.com), folae (www.google.com)
   and Safe Browsing's key (www.gstatic.com), and after ten seconds the optimization
   guide's models (optimizationguide-pa.googleapis.com); then the login pages' own
-  Safe Browsing lookups. Playwright stops all but Safe Browsing in a session with the
-  features it turns off or on, which login does not pass. None of it is a variations
-  seed, and the next session turns Safe Browsing off and deletes any seed again before
+  Safe Browsing lookups. In a session, Playwright's other flags (the features it turns
+  off or on) stop all but Safe Browsing; login passes none of them. None of it is a
+  variations seed, and the next session turns Safe Browsing off and deletes any seed again before
   its Chrome starts.
 - A popup is a page of its own, not a target under this one: before it is closed,
   only the browser-wide session holds its hops.
