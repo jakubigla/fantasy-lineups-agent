@@ -846,19 +846,22 @@ def status_of(tmp_path, monkeypatch):
     return read
 
 
-def wait_for_beat(h: H, at: datetime) -> None:
-    """Until the heartbeat thread has logged a beat at ``at`` (fake time), in real
-    milliseconds: the long step itself never beats."""
+def wait_for_beat(h: H, at: datetime) -> bool:
+    """Whether the heartbeat thread logs a beat at ``at`` (fake time) within five real
+    seconds: the long step itself never beats."""
     deadline = time.monotonic() + 5
     while not any(e["at"] >= at for e in h.store.events(at, ["heartbeat"])):
-        assert time.monotonic() < deadline, f"no heartbeat at {at} during the step"
+        if time.monotonic() > deadline:
+            return False
         time.sleep(0.001)
+    return True
 
 
 class LongStep:
     """The start's watch pass fetching the season's box scores for ``minutes`` fake
     minutes, in ``step``-minute reads; after each, once the thread has beaten, status as
-    the owner would read it. Then the daemon stops."""
+    the owner would read it ("no beat" if none came). Then the daemon stops, whatever
+    happened: the daemon's guard would swallow a failed assert here."""
 
     def __init__(self, status_of, minutes: int, step: int = 1) -> None:
         self.status_of, self.minutes, self.step = status_of, minutes, step
@@ -867,12 +870,14 @@ class LongStep:
 
     def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
         h = self.h
-        assert h is not None and backfill
-        for done in range(self.step, self.minutes + 1, self.step):
-            h.clock.advance(self.step * 60)
-            wait_for_beat(h, h.clock.now())
-            self.seen.append((done, self.status_of(h)))
-        h.daemon.request_stop()
+        assert h is not None
+        try:
+            for done in range(self.step, self.minutes + 1, self.step):
+                h.clock.advance(self.step * 60)
+                beat = wait_for_beat(h, h.clock.now())
+                self.seen.append((done, self.status_of(h) if beat else "no beat"))
+        finally:
+            h.daemon.request_stop()
         return WatchResult("ok", None)
 
     def terminate_running(self):
