@@ -239,18 +239,14 @@ def _projection(row: BbmRow, ref: str, at: datetime) -> dict:
     return out
 
 
-def _projections(
-    player_id: str, name: str, team: str, bbm: BbmProjections | None
-) -> dict[str, dict]:
+def _projections(player_id: str, name: str, team: str, bbm: BbmProjections) -> dict[str, dict]:
     """``bbm_today`` and ``bbm_ros`` for one player, each where BBM's page matched him by
     name and team (``bbm.identity.match``); none for a page not read or a player unmatched."""
-    if bbm is None:
-        return {}
     pages = {"today": (bbm.today, bbm.today_at), "ros": (bbm.ros, bbm.ros_at)}
     out: dict[str, dict] = {}
     for scope, key in SCOPES:
         rows, at = pages[scope]
-        row = match(name, team, rows) if at is not None else None
+        row = match(name, team, rows)
         if row is not None and at is not None:
             out[key] = _projection(row, f"{player_id}:{scope}", at)
     return out
@@ -283,16 +279,16 @@ def build_add_packet(
     """
     events = {e.key: e for c in candidates for e in c.events}
     added = added_tonight or {}
+    bbm = projections or BbmProjections()  # none read: no player gets one
     offered = [
         {
             **_add_candidate(c),
-            **_projections(c.agent.yahoo_id, c.agent.name, c.agent.nba_team, projections),
+            **_projections(c.agent.yahoo_id, c.agent.name, c.agent.nba_team, bbm),
         }
         for c in candidates
     ]
     drops = [
-        {**_droppable(r), **_projections(r.yahoo_id, r.name, r.nba_team, projections)}
-        for r in droppable
+        {**_droppable(r), **_projections(r.yahoo_id, r.name, r.nba_team, bbm)} for r in droppable
     ]
     packet: dict = {
         "generated_at": now.isoformat(),

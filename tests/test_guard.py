@@ -1007,9 +1007,11 @@ def test_a_postback_without_a_form_body_is_denied(body, why):
     assert not verdict.allowed and why in verdict.reason
 
 
-@pytest.mark.parametrize("method", ["PUT", "DELETE", "OPTIONS", ""])
+@pytest.mark.parametrize("method", ["PUT", "DELETE", "OPTIONS", "PATCH", ""])
 def test_other_methods_to_basketball_monster_are_denied(method):
-    assert not bbm(DAILY, method).allowed
+    body = urlencode([("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING])  # approved as a POST
+    verdict = bbm(DAILY, method, body)
+    assert not verdict.allowed and "not allowed" in verdict.reason
 
 
 @pytest.mark.parametrize("kind", ["image", "media", "font"])
@@ -1018,18 +1020,20 @@ def test_blocked_resource_types_are_denied(kind):
 
 
 @pytest.mark.parametrize(
-    ("url", "allowed"),
+    ("url", "why"),
     [
-        ("about:blank", True),
-        ("about:srcdoc", False),
-        ("ftp://basketballmonster.com/", False),
-        ("https:///x", False),
-        ("https://[::1/", False),
-        (UNSETTLED, False),
+        ("about:blank", None),
+        ("about:srcdoc", "about: URL other"),
+        ("ftp://basketballmonster.com/", "not http(s)"),
+        ("https:///x", "no host"),
+        ("https://[::1/", "malformed"),
+        (UNSETTLED, "stable form"),
     ],
 )
-def test_bbm_odd_urls_are_denied(url, allowed):
-    assert bbm(url).allowed is allowed
+def test_bbm_odd_urls_are_denied(url, why):
+    verdict = bbm(url)
+    assert verdict.allowed is (why is None)
+    assert why is None or why in verdict.reason
 
 
 def test_a_bbm_guard_bug_denies():
@@ -1062,6 +1066,7 @@ def test_a_denied_bbm_request_is_alarming_only_when_the_agent_tried_it(req, top,
         (f"{WWW_BBM}/Login.aspx", True),
         (DAILY, False),
         ("https://login.yahoo.com/", False),
+        (f"{BASE}/login", False),  # a login page, but not Basketball Monster's
         ("https://[::1/", False),
         (UNSETTLED, False),
     ],
@@ -1078,6 +1083,20 @@ def load_bbm(tmp_path, text: str) -> BbmRules:
     path = tmp_path / "rules.toml"
     path.write_text(text)
     return BbmRules.load(path)
+
+
+def test_a_get_naming_an_event_target_is_denied_even_when_it_is_no_settable_field(tmp_path):
+    """Today both targets are settable fields too: rules that let one target be set no more
+    still deny it in a GET query, as an event target."""
+    text = bbm_rules_text().replace(
+        'post_settable_fields = ["GAMEDATE", "PlayerFilterControl", "pageTitleRowLeague"]',
+        'post_settable_fields = ["GAMEDATE", "PlayerFilterControl"]',
+    )
+    rules = load_bbm(tmp_path, text)
+    assert "pagetitlerowleague" not in rules.post_settable_fields
+    req = RequestInfo("GET", f"{DAILY}?pageTitleRowLeague=1", "document", True)
+    verdict = bbm_decide(req, rules, top_frame=True)
+    assert not verdict.allowed and "form or event field" in verdict.reason
 
 
 def test_the_packaged_bbm_rules_load_from_a_path_too(tmp_path):

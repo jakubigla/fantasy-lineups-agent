@@ -175,6 +175,15 @@ def test_a_page_read_before_a_failure_is_kept(store, monkeypatch):
     assert bbm.reads == [("ros", LEAGUE, None)]  # today's page is still fresh
 
 
+def test_a_season_page_still_fresh_is_kept_when_todays_read_fails(store, monkeypatch):
+    bbm = Bbm(monkeypatch)
+    reader(store, bbm)()
+    bbm.fail = {"day": BbmStateError("date 2026-11-25, wanted 2026-11-26")}
+    read = reader(store, bbm, fdate=FDATE + timedelta(days=1), now=NOW + timedelta(minutes=5))
+    assert read() == BbmProjections((), None, ROS.rows, NOW)
+    assert "wanted 2026-11-26" in read.status
+
+
 def test_only_a_season_page_read_gives_no_today():
     got = BbmProjections((), None, ROS.rows[:1], NOW)
     assert projections_from(json.loads(json.dumps(asdict(got), default=str))) == got

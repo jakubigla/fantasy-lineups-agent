@@ -935,7 +935,6 @@ class BrowserSession:
         on_request: Callable[[str, str], None] | None = None,
         ignore_https_errors: bool = False,
         on_chrome: Callable[[str], None] | None = None,
-        bbm_rules: BbmRules | None = None,
         daily_pages: int | None = None,
     ) -> None:
         """``adds_mode`` is handed to the guard with every request: the add/drop
@@ -951,7 +950,7 @@ class BrowserSession:
         self._limits = limits
         self._daily_pages = limits.yahoo_daily_pages if daily_pages is None else daily_pages
         # Basketball Monster's rules: the bbm profile's guard. None on a Yahoo profile.
-        self._bbm_rules = (bbm_rules or BbmRules.load()) if account == BBM else None
+        self._bbm_rules = BbmRules.load() if account == BBM else None
         self._on_block = on_block
         self._on_request = on_request
         self._on_chrome = on_chrome
