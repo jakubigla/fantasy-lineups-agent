@@ -427,6 +427,22 @@ def test_a_side_claude_did_not_see_and_unknown_figures_read_as_dashes():
     assert "<dt>Rostered</dt><dd>–</dd>" in league(view(adds=(add(inputs=inputs(add=unknown)),)))
 
 
+def test_each_side_shows_its_bbm_today_and_rest_of_season_with_the_read_time():
+    today = model.BbmView("today", 0.42, 95, 33.0, "14.2 pts <3pm>", NOW, ("Josh: <Buy>",))
+    ros = model.BbmView("ros", -0.3, None, None, "9.1 pts", None)
+    i = inputs(add=side(bbm=(today, ros)), drop=side(name="Player I", bbm=(ros,)))
+    body = league(view(adds=(add(inputs=i),)))
+    matchup = body.split('<div class="matchup">')[1].split('<div class="evidence">')[0]
+    assert (
+        '<span class="dim">BBM today</span> <span class="num">value +0.42, rank 95, 33 min</span>:'
+        ' 14.2 pts &lt;3pm&gt; <span class="dim">read 13:00</span>'
+        ' <span class="dim">Josh: &lt;Buy&gt;</span>'
+    ) in matchup
+    assert matchup.count('<span class="dim">BBM rest of season</span>') == 2
+    assert '<span class="num">value -0.30</span>: 9.1 pts</p>' in matchup
+    assert "BBM" not in league(view(adds=(add(inputs=inputs()),)))
+
+
 def source(**over) -> model.SourceView:
     s = model.SourceView(
         kind="post", verified=True, by="Analyst", at=NOW, says="J is <out>",

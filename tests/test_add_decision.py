@@ -17,7 +17,10 @@ from lineups_agent.adviser.packet import (
     MAX_POST_CHARS,
     MAX_POST_FIELD_CHARS,
     MAX_POSTS,
+    MAX_TAG_CHARS,
     POSTS_NOTE,
+    PROJECTIONS_NOTE,
+    _tag,
     build_add_packet,
 )
 from lineups_agent.config import AddsConfig, ClaudeConfig
@@ -25,7 +28,17 @@ from lineups_agent.engine import events as nba_events
 from lineups_agent.engine.adds import Candidate, candidates
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import NO_SOURCE
-from lineups_agent.models import AddAnswer, LinkedPost, SocialPost, TeamPage, WebRead
+from lineups_agent.models import (
+    AddAnswer,
+    AnalystTag,
+    BbmLine,
+    BbmProjections,
+    BbmRow,
+    LinkedPost,
+    SocialPost,
+    TeamPage,
+    WebRead,
+)
 from lineups_agent.models import Source as Cited
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore
@@ -490,3 +503,120 @@ _STRUCTURED = {
     "confidence": "medium",
     "reason": "starts",
 }
+
+
+# --- Basketball Monster's projections ------------------------------------------------------
+
+LINE = BbmLine(18.5, 1.2, 9.4, 2.1, 0.8, 1.6, 1.4, 0.561, 13.2, 0.7, 3.1)
+TODAY_AT = datetime(2026, 11, 29, 3, 10, tzinfo=UTC)
+ROS_AT = datetime(2026, 11, 29, 2, 40, tzinfo=UTC)
+
+
+def bbm_row(name: str, team: str, value: float = 0.9, rank: int = 80, **kw) -> BbmRow:
+    return BbmRow(name, team, "1", ("C",), value, rank, 1, LINE, **kw)
+
+
+TAGGED = bbm_row(
+    "Kel'el Ware",
+    "MIL",
+    minutes=31.5,
+    status="DTD",
+    tags=(AnalystTag("Josh", "Buy", "x" * 300), AnalystTag("Mo", "")),
+)
+BBM = BbmProjections(
+    today=(TAGGED, bbm_row("Stream", "LAL", value=-0.4, rank=300)),
+    today_at=TODAY_AT,
+    ros=(bbm_row("Kel'el Ware", "MIA", value=0.3, rank=140), bbm_row("Old Stream", "LAL")),
+    ros_at=ROS_AT,
+)
+
+
+def test_each_player_bbm_lists_carries_his_today_and_ros_projections_with_a_ref():
+    found = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    packet = build_add_packet(found, roster().rows[1:], True, (), NOW, projections=BBM)
+    (ware,) = packet["candidates"]
+    assert ware["bbm_today"] == {
+        "ref": "w1:today",
+        "read_at": TODAY_AT.isoformat(),
+        "value": 0.9,
+        "rank": 80,
+        "games": 1,
+        "minutes": 31.5,
+        "line": "18.5 pts, 1.2 3pm, 9.4 reb, 2.1 ast, 0.8 stl, 1.6 blk, 1.4 to, "
+        "56.1% fg on 13.2 fga, 70.0% ft on 3.1 fta",
+        "status": "DTD",
+        "tags": ["Josh: Buy (" + "x" * 189, "Mo"],
+    }
+    assert len(ware["bbm_today"]["tags"][0]) == MAX_TAG_CHARS
+    # On the ROS page he is listed on another team, the one row of his name: still him.
+    assert (ware["bbm_ros"]["ref"], ware["bbm_ros"]["rank"]) == ("w1:ros", 140)
+    assert "status" not in ware["bbm_ros"] and "tags" not in ware["bbm_ros"]
+    stream, old = packet["droppable"]
+    assert stream["bbm_today"]["value"] == -0.4 and "bbm_ros" not in stream
+    assert old["bbm_ros"]["read_at"] == ROS_AT.isoformat() and "bbm_today" not in old
+    assert packet["projections_note"] == PROJECTIONS_NOTE
+    assert packet["projections"] == [
+        {"ref": "w1:today", "player": "Kel'el Ware", "scope": "today"},
+        {"ref": "w1:ros", "player": "Kel'el Ware", "scope": "ros"},
+        {"ref": "d1:today", "player": "Stream", "scope": "today"},
+        {"ref": "d2:ros", "player": "Old Stream", "scope": "ros"},
+    ]
+
+
+def test_a_player_bbm_does_not_list_gets_no_projection():
+    found = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    nobody = BbmProjections((bbm_row("Someone Else", "MIL"),), TODAY_AT, (), ROS_AT)
+    packet = build_add_packet(found, roster().rows[1:], True, (), NOW, projections=nobody)
+    assert not any(k.startswith("bbm_") for p in packet["candidates"] for k in p)
+    assert not any(k.startswith("bbm_") for p in packet["droppable"] for k in p)
+    assert packet["projections"] == []  # read, matched nobody: nothing to cite
+
+
+def test_a_page_not_read_gives_no_projection_from_it():
+    found = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    unread = replace(BBM, today_at=None)
+    (ware,) = build_add_packet(found, (), True, (), NOW, projections=unread)["candidates"]
+    assert "bbm_today" not in ware and ware["bbm_ros"]["ref"] == "w1:ros"
+
+
+def test_no_projections_read_leaves_them_out_of_the_packet():
+    found = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    packet = build_add_packet(found, roster().rows[1:], True, (), NOW)
+    assert "projections" not in packet and "projections_note" not in packet
+    assert "bbm_" not in json.dumps(packet)
+
+
+def test_a_tag_without_a_note_or_label_reads_plainly():
+    assert _tag(AnalystTag("Josh", "Sell")) == "Josh: Sell"
+    assert _tag(AnalystTag("Josh", "", "short")) == "Josh (short)"
+
+
+class Projections:
+    def __init__(self, value: BbmProjections | None = BBM, fail: bool = False) -> None:
+        self.value, self.fail, self.calls = value, fail, 0
+
+    def __call__(self) -> BbmProjections | None:
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("broke its promise")
+        return self.value
+
+
+def test_bbm_is_asked_only_for_a_call_and_its_projection_backs_the_add():
+    cited = Cited("projection", "w1:ros", "BBM ranks him 140th rest of season")
+    fake, bbm = FakeAdviser(answer(sources=(cited,), web=())), Projections()
+    decision = decide(fake, projections=bbm)
+    assert bbm.calls == 1 and fake.packets[0]["candidates"][0]["bbm_ros"]["rank"] == 140
+    assert decision.add == WARE and decision.sources == (replace(cited, verified=True),)
+
+
+def test_bbm_is_not_asked_when_no_call_is_made():
+    bbm = Projections()
+    decide(FakeAdviser(answer()), adds_today=2, projections=bbm)  # the league's cap: no call
+    assert bbm.calls == 0
+
+
+def test_a_projection_reader_that_raises_costs_only_the_projections():
+    fake = FakeAdviser(answer())
+    decision = decide(fake, projections=Projections(fail=True))
+    assert decision.add == WARE and "projections" not in fake.packets[0]

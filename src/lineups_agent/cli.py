@@ -433,6 +433,8 @@ def _status() -> int:
             f"{last.get('adds', 0)} adds decided; Claude {a['claude_used_today']}/"
             f"{a['claude_cap']} add calls today"
         )
+        if last.get("bbm"):  # the pass's Basketball Monster read, when it asked for one
+            print(f"adds BBM:  {last['bbm']}")
     else:
         print("adds watch: no pass yet")
     p = a["pages"]

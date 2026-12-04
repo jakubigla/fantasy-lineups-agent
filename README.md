@@ -269,6 +269,8 @@ bluesky_accounts = []                 # public, no key
 subreddits = ["fantasybball"]         # Reddit through ScrapeCreators
 # scrapecreators_key_file = "~/.config/last30days/.env"  # unset: Reddit is not read
 social_daily_calls = 50
+# bbm_league_id = "12345"             # your Basketball Monster league; unset: BBM is not read
+bbm_daily_pages = 40                  # the bbm profile's own daily page cap
 ```
 
 An unknown key in a table makes loading fail with an error.
@@ -325,6 +327,17 @@ blocked them; in live the add/drop POST shows as `sent`, and `result.json` holds
 did (`outcome`, `sent`, `saved`) and the events each add acted on (`event_keys`).
 `uv run lineups adds-replay 2026-12-02` decides that night again with the answers Claude gave;
 `--claude` asks Claude again (it counts against `claude_daily_cap`).
+
+**Basketball Monster projections** (optional, for BBM subscribers): set `bbm_league_id` to the
+number of your roto league on BBM (the value of its league picker) and run
+`uv run lineups login bbm` once, then quit that Chrome with Cmd+Q. A pass about to ask Claude
+reads BBM's daily page (the fantasy date) and its rest-of-season page in that league, each at most
+once an hour, through its own guarded Chrome profile that reaches Basketball Monster only, reads
+pages and sets only the page's date, row filter and league. Each candidate and droppable player BBM
+lists then carries `bbm_today` and `bbm_ros` (value, rank, the stat line, minutes, analysts'
+tags), which Claude may cite as a source; the cockpit's add card shows both for the add and the
+drop, with the read time. Logged out of BBM is a `login:bbm` notification and the pass goes on
+without projections; `lineups status` shows how the last pass's read went.
 
 </details>
 

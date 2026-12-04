@@ -1,0 +1,189 @@
+"""A watch pass's Basketball Monster read (bbm.reader): once a pass, each page at most
+hourly per league and date, never raising; a fake bbm session over h2h-advisor's
+fixtures."""
+
+import json
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from lineups_agent.bbm import reader as bbm_reader
+from lineups_agent.bbm import urls
+from lineups_agent.bbm.parsers import parse_page
+from lineups_agent.bbm.reader import (
+    LOGIN_ALERT,
+    NEEDS_LOGIN,
+    NOT_CONFIGURED,
+    OK,
+    BbmReader,
+    projections_from,
+    projections_json,
+)
+from lineups_agent.bbm.source import BbmStateError
+from lineups_agent.browser.session import BrowserBusy, NeedsLogin
+from lineups_agent.models import BbmProjections
+from lineups_agent.state import StateStore
+
+FIXTURES = Path(__file__).parent / "fixtures" / "bbm"
+DAILY = parse_page((FIXTURES / "daily_2026-11-25.html").read_text(encoding="utf-8"), "day")
+ROS = parse_page((FIXTURES / "ros.html").read_text(encoding="utf-8"), "ros")
+FDATE = date(2026, 11, 25)
+NOW = datetime(2026, 11, 26, 3, 0, tzinfo=UTC)
+LEAGUE = "30101"
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    s = StateStore(tmp_path / "state.sqlite3")
+    yield s
+    s.close()
+
+
+class Bbm:
+    """The bbm session's opener and ``source.read`` in one: what was opened and read, and
+    an error to raise on entering or on reading a scope."""
+
+    def __init__(self, monkeypatch, enter: Exception | None = None, **fail: Exception) -> None:
+        self.enter, self.fail = enter, fail
+        self.opened = 0
+        self.reads: list[tuple[str, str, date | None]] = []
+        monkeypatch.setattr(bbm_reader.source, "read", self.read)
+
+    @contextmanager
+    def __call__(self):
+        self.opened += 1
+        if self.enter is not None:
+            raise self.enter
+        sent = [("GET", urls.PROJECTIONS_PAGE["day"], "sent")]
+        yield object(), sent
+
+    def read(self, session, scope, league, day=None):
+        self.reads.append((scope, league, day))
+        if scope in self.fail:
+            raise self.fail[scope]
+        return DAILY if scope == "day" else ROS
+
+
+def reader(store, bbm, *, league=LEAGUE, now=NOW, fdate=FDATE, requests=None, alerts=None):
+    return BbmReader(
+        store,
+        bbm,
+        league,
+        fdate,
+        now,
+        requests if requests is not None else [],
+        (lambda *a: alerts.append(a)) if alerts is not None else None,
+    )
+
+
+def test_both_pages_are_read_in_one_session_once_a_pass(store, monkeypatch):
+    bbm, requests = Bbm(monkeypatch), []
+    read = reader(store, bbm, requests=requests)
+    assert not read.asked
+    got = read()
+    assert bbm.opened == 1 and bbm.reads == [("day", LEAGUE, FDATE), ("ros", LEAGUE, None)]
+    assert got == BbmProjections(DAILY.rows, NOW, ROS.rows, NOW)
+    assert (read.status, read.asked) == (OK, True)
+    assert requests == [("GET", urls.PROJECTIONS_PAGE["day"], "sent")]
+    assert read() is got and bbm.opened == 1  # once a pass
+
+
+def test_a_page_read_within_the_hour_comes_from_the_state_db(store, monkeypatch):
+    bbm = Bbm(monkeypatch)
+    reader(store, bbm)()
+    later = reader(store, bbm, now=NOW + timedelta(minutes=59))
+    got = later()
+    assert bbm.opened == 1 and later.status == OK
+    assert got == BbmProjections(DAILY.rows, NOW, ROS.rows, NOW)  # read at its first read
+
+
+@pytest.mark.parametrize(
+    ("change", "scopes"),
+    [
+        ({"now": NOW + timedelta(hours=1)}, ["day", "ros"]),
+        ({"now": NOW - timedelta(minutes=1)}, ["day", "ros"]),  # a clock moved back
+        ({"league": "703"}, ["day", "ros"]),
+        ({"fdate": FDATE + timedelta(days=1)}, ["day"]),  # the season's page has no date
+    ],
+)
+def test_a_page_is_read_again_an_hour_on_or_for_another_league_or_date(
+    store, monkeypatch, change, scopes
+):
+    bbm = Bbm(monkeypatch)
+    reader(store, bbm)()
+    bbm.reads.clear()
+    reader(store, bbm, **change)()
+    assert [s for s, _, _ in bbm.reads] == scopes
+
+
+def test_a_cache_entry_that_does_not_read_is_read_again(store, monkeypatch):
+    store.set_value("bbm:day", json.dumps({"league": LEAGUE}))
+    store.set_value("bbm:ros", "not json")
+    bbm = Bbm(monkeypatch)
+    assert reader(store, bbm)() is not None and len(bbm.reads) == 2
+
+
+def test_without_a_league_bbm_is_never_opened(store, monkeypatch):
+    bbm = Bbm(monkeypatch)
+    for read in (reader(store, bbm, league=None), reader(store, None)):
+        assert read() is None and read.status == NOT_CONFIGURED
+    assert bbm.opened == 0
+
+
+def test_logged_out_is_a_login_alert_and_no_projections(store, monkeypatch):
+    alerts: list[tuple] = []
+    bbm = Bbm(monkeypatch, day=NeedsLogin("bbm", "logged out of Basketball Monster"))
+    requests: list = []
+    read = reader(store, bbm, alerts=alerts, requests=requests)
+    assert read() is None and read.status == NEEDS_LOGIN
+    ((key, title, body, at),) = alerts
+    assert key == LOGIN_ALERT and "lineups login bbm" in body and at == NOW
+    assert "logged out of Basketball Monster" in body and "Basketball Monster" in title
+    assert requests  # what the session sent before it saw the login page is kept
+
+
+def test_a_login_with_no_alert_sink_still_goes_on(store, monkeypatch):
+    bbm = Bbm(monkeypatch, enter=NeedsLogin("bbm", "login page"))
+    assert reader(store, bbm)() is None
+
+
+@pytest.mark.parametrize(
+    ("enter", "fail", "why"),
+    [
+        (BrowserBusy(), {}, "browser busy"),
+        (None, {"day": BbmStateError("BBM page shows league '703'")}, "league '703'"),
+        (None, {"day": RuntimeError("Chrome went away")}, "Chrome went away"),
+    ],
+)
+def test_any_other_failure_is_a_status_never_a_raise(store, monkeypatch, enter, fail, why):
+    read = reader(store, Bbm(monkeypatch, enter=enter, **fail))
+    assert read() is None
+    assert read.status.startswith("could not read BBM: ") and why in read.status
+
+
+def test_a_page_read_before_a_failure_is_kept(store, monkeypatch):
+    bbm = Bbm(monkeypatch, ros=BbmStateError("filter 'MyPlayers'"))
+    read = reader(store, bbm)
+    assert read() == BbmProjections(DAILY.rows, NOW, (), None)
+    assert "filter 'MyPlayers'" in read.status
+    bbm.reads.clear()
+    bbm.fail = {}
+    reader(store, bbm, now=NOW + timedelta(minutes=5))()
+    assert bbm.reads == [("ros", LEAGUE, None)]  # today's page is still fresh
+
+
+def test_only_a_season_page_read_gives_no_today():
+    got = BbmProjections((), None, ROS.rows[:1], NOW)
+    assert projections_from(projections_json(got)) == got
+
+
+def test_projections_round_trip_as_json():
+    tagged = next(r for r in DAILY.rows if r.tags)
+    got = BbmProjections((tagged, replace(tagged, status=None)), NOW, ROS.rows[:3], NOW)
+    raw = json.loads(json.dumps(projections_json(got)))
+    assert projections_from(raw) == got
+    assert projections_from(None) is None

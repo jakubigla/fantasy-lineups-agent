@@ -719,6 +719,26 @@ def test_an_add_card_carries_what_claude_decided_it_on(store):
     assert (i.offered, i.open_spot) == (2, False)
 
 
+def test_an_add_card_carries_each_sides_bbm_lines_with_their_read_time(store):
+    today = {
+        "ref": "201:today", "read_at": "2026-12-04T01:30:00+00:00", "value": 0.42, "rank": 95,
+        "games": 1, "minutes": 33.0, "line": "14.2 pts", "tags": ["Josh: Buy"],
+    }  # fmt: skip
+    ros = {"ref": "202:ros", "value": "junk", "rank": True, "line": None, "tags": "junk"}
+    raw = inputs()
+    raw["candidates"][0] |= {"bbm_today": today, "bbm_ros": "junk"}
+    raw["droppable"][0] |= {"bbm_ros": ros}
+    decision(store, "2001", "starts", ADD, DROP, inputs=raw)
+    i = build(store).cards[0].inputs
+    assert i.add.bbm == (
+        model.BbmView(
+            "today", 0.42, 95, 33.0, "14.2 pts", datetime(2026, 12, 4, 2, 30, tzinfo=TZ),
+            ("Josh: Buy",),
+        ),
+    )  # fmt: skip
+    assert i.drop.bbm == (model.BbmView("ros", None, None, None, "", None),)
+
+
 def test_inputs_read_leniently_when_a_part_is_missing(store):
     raw = {"candidates": [{"id": "999"}, "junk"], "droppable": ["junk"], "open_spot": True}
     decision(store, "2001", "x", ADD, None, inputs=raw)

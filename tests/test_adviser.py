@@ -792,6 +792,12 @@ def test_add_instructions_explain_an_add_already_made_for_an_event_tonight():
     assert "added_tonight names the players this league already added" in ADD_INSTRUCTIONS
 
 
+def test_add_instructions_explain_bbms_two_scopes():
+    assert "bbm_today for the fantasy date's game" in ADD_INSTRUCTIONS
+    assert "bbm_ros per game over the rest of the season" in ADD_INSTRUCTIONS
+    assert "bbm_today for a one-night stream and bbm_ros for a longer hold" in ADD_INSTRUCTIONS
+
+
 def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):
     answer = _add_answer(add_id=None, drop_id=None, confidence="low", sources=[])
     exe = fake_claude({**answer, "drop_reason": None})

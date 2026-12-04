@@ -416,3 +416,67 @@ judges the save only by the team page read afterwards. The supervised first save
 - the page for an add with an open roster spot (no drop), and for a `W` player (a claim,
   never fetched: the agent never claims);
 - how a locked or undroppable player shows in the drop list.
+
+## Basketball Monster (roto adds' projections, #75)
+
+Ported from h2h-advisor's `docs/discovery.md` § Basketball Monster, which captured the pages
+logged in on 2026-11-25 and 2026-11-27; its sanitized fixtures are in `tests/fixtures/bbm/`
+(`daily_2026-11-25.html`, `daily_2026-11-25_live2.html`, `daily_2026-11-27_pergame.html`,
+`ros.html`, `ros_league.html`). This repo's `scripts/sanitize_fixture.py` leaves them unchanged.
+Their BBM league values (`703`, `4401`-`4403`, `21101`-`21108`, `30101`) are h2h-advisor's
+synthetic ones. The owner's own league is `[adds] bbm_league_id`, never in the repo.
+
+Base `https://basketballmonster.com`, read only through the `bbm` Chrome profile
+(`lineups login bbm`) and its own guard (`browser/bbm_guard.py` + `bbm_guard_rules.toml`),
+which never reaches Yahoo. ASP.NET WebForms: one form, `form#form1`, `method=post`, posting
+back to its own page. There is no URL per date, league or filter. A page load is a `GET`, and
+every change is an approved postback (`BrowserSession.postback`).
+
+### Pages
+
+| Page | Constant | Fixture | Purpose |
+|---|---|---|---|
+| `/dailyprojections.aspx` | `bbm.urls.PROJECTIONS_PAGE["day"]` | `daily_2026-11-25.html` | one date's projections (`bbm_today`) |
+| `/Projections.aspx` | `bbm.urls.PROJECTIONS_PAGE["ros"]` | `ros.html`, `ros_league.html` | rest of season, per game (`bbm_ros`) |
+
+### Form controls and approved postbacks
+
+| Name | Kind | Constant | Notes |
+|---|---|---|---|
+| `GAMEDATE` | `input type=date`, ISO `yyyy-mm-dd` | `DATE_FIELD` | daily page only; set it and post back with event target `PlayerFilterControl` |
+| `PlayerFilterControl` | `select` | `FILTER_CONTROL` | row filter; `AllPlayers` (`FILTER_ALL`) is what the adds read |
+| `pageTitleRowLeague` | `select` | `LEAGUE_CONTROL` | league |
+
+The guard allows a POST only to those two pages, only as a top-frame navigation, with
+`__EVENTTARGET` `PlayerFilterControl` or `pageTitleRowLeague` (or the `DateNextButton` /
+`DateBackButton` submit button as the event), and only with the form's own fields
+(`[bbm.post_fields]`, `[bbm.post_field_patterns]`). The session may set only `GAMEDATE`,
+`PlayerFilterControl` and `pageTitleRowLeague` (`post_settable_fields`). Everything else is
+posted as BBM rendered it. Custom values, display columns, messages, favourites, dark mode and
+CSV export are denied by name (`deny_field_patterns`).
+
+BBM keeps the selected league on the account: after a league postback, a plain `GET` comes
+back on that league. `bbm.source.read` therefore checks the league, filter and date on every
+load, and posts back only where they differ. A page that still differs afterwards is a
+`BbmStateError`, never a read.
+
+### Table (both pages)
+
+The player table is found by its header cells `Name`, `Team` and `g`, never by class or
+position. The header row repeats inside `tbody` every 16 rows, so any `tr` holding a `th` is
+skipped. Columns come and go with the league (`Owner`, `$`), so every column is found by its
+header. Daily stats (`pts`, `3`, `reb`, ...) are for that one day, and `g` is 1 with a game.
+ROS stats (`p/g`, `3/g`, ...) are per game, and `g` is games left. `fg%`/`ft%` come with
+`fga`/`fta`.
+
+- `Name`: `a[href="playerinfo.aspx?i=<bbm id>"]`. `Team`: BBM codes, canonicalised by
+  `bbm.identity.team_code` (`PHO` to `PHX`, `NOR` to `NOP`). `Pos`: concatenated (`SFPF`).
+- `Inj`: `span.status-square` (`Q`, `D`, `OUT`, ...). `Rank`: a whole number. `m/g`: minutes.
+- `Analysts`: zero or more `span.badge`, `<analyst>&nbsp;<tag>`, the tooltip being the note.
+- Not read here: the daily page's games table, the `Own` column and the category values
+  (`pV` ...). The adds read only each player's value, rank, line, minutes, status and tags.
+
+A Yahoo player is matched to a BBM row by normalised name and team (`bbm.identity.match`).
+Yahoo's short first names (`N. Alexander-Walker`, `Nic Claxton`) match by prefix on the same
+team, and a traded player matches the one row of his name. A player matched to no row, or to
+several, gets no projection.

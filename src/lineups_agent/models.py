@@ -16,6 +16,7 @@ __all__ = [
     "Availability",
     "BbmLine",
     "BbmPage",
+    "BbmProjections",
     "BbmRow",
     "BbmScope",
     "Beneficiaries",
@@ -530,3 +531,16 @@ class BbmPage:
     filter_value: str  # the selected row filter (``PlayerFilterControl``)
     league_value: str | None  # the selected league (``pageTitleRowLeague``)
     league_options: dict[str, str]  # option value -> visible text
+
+
+@dataclass(frozen=True)
+class BbmProjections:
+    """What a watch pass read of Basketball Monster for the add decision: every player on
+    the daily page of the fantasy date (``today``) and on the rest-of-season page
+    (``ros``), in the owner's BBM league, each with when it was read. A page not read has
+    no rows and no time."""
+
+    today: tuple[BbmRow, ...] = ()
+    today_at: datetime | None = None
+    ros: tuple[BbmRow, ...] = ()
+    ros_at: datetime | None = None

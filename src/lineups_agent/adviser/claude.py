@@ -195,6 +195,10 @@ stand to gain from them (candidates: Yahoo ranks, status, box-score line tonight
 teammates did when the player was out before, and posts that name them), the players \
 the owner lets you drop (droppable, weakest first), whether the roster has an open spot \
 (open_spot), and the category standings when known.
+A candidate or droppable player Basketball Monster lists may carry its projections in \
+the owner's BBM league: bbm_today for the fantasy date's game (games 0: he has none) and \
+bbm_ros per game over the rest of the season. Weigh bbm_today for a one-night stream and \
+bbm_ros for a longer hold; compare the candidate's with the drop's.
 An event of kind trending is no news itself: the player is being added across all Yahoo \
 leagues today (its reason gives the adds and % rostered). The crowd lags the news, so \
 find the role change behind it before you add him.
