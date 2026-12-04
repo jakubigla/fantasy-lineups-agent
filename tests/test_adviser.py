@@ -882,6 +882,8 @@ def test_json_that_is_not_an_object_is_unparsable(store, tmp_path):
     exe = _write_fake(tmp_path, "print('[1, 2]')\n")
     out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
     assert isinstance(out, NoAnswer) and out.reason == "unparsable"
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 180, TODAY) is None
+    assert [p["reason"] for p in _fallbacks(store)] == ["unparsable"]
 
 
 def test_is_error_without_a_limit_is_an_exit(store, tmp_path):
