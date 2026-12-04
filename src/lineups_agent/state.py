@@ -12,6 +12,7 @@ from lineups_agent.models import Fills, Lineup
 from lineups_agent.paths import Account
 
 SCHEMA_VERSION = 1
+RESERVE_DAYS = 7  # the lineups' page reserve follows their use over this many days
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -34,6 +35,12 @@ CREATE INDEX IF NOT EXISTS events_at ON events (at_ts, id);
 CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, last_ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+
+
+def watch_pages(account: Account) -> str:
+    """The counter of the pages the adds watch passes read, per local day: a part of
+    ``pages:<account>``, which counts every page."""
+    return f"pages:{account}:watch"
 
 
 def _aware(moment: datetime) -> datetime:
@@ -136,6 +143,19 @@ class StateStore:
 
     def clear_value(self, key: str) -> None:
         self._write("DELETE FROM kv WHERE key=?", (key,))
+
+    def lineup_pages(self, account: Account, day: date) -> int:
+        """The Yahoo pages ``account``'s lineups read on local ``day``: its pages
+        (``pages:<account>``) less its watch passes' (``watch_pages``)."""
+        return max(0, self.count(f"pages:{account}", day) - self.count(watch_pages(account), day))
+
+    def lineup_reserve(self, account: Account, today: date, floor: int, margin: int) -> int:
+        """The pages of a day the watch passes leave to ``account``'s lineups: the most its
+        lineups read in one of the ``RESERVE_DAYS`` days before ``today``, plus ``margin``,
+        and never under ``floor`` (``[adds] page_reserve``)."""
+        days = (today - timedelta(days=n) for n in range(1, RESERVE_DAYS + 1))
+        most = max(self.lineup_pages(account, d) for d in days)
+        return max(floor, most + margin)
 
     def page_counter(self, today: Callable[[], date]) -> Callable[[Account], int]:
         """A BrowserSession PageCounter: bumps ``pages:<account>`` for today."""

@@ -54,8 +54,10 @@ so re-acquiring him never makes him droppable again: list him again if he should
 
 - "lineup status", "is it running" -> `status()`. Report mode, adds mode, daemon (running or not),
   each account's last login result, Claude calls today against the cap, and recent alerts. With
-  adds not off, also `adds.last_watch_pass` (when, result, events, leagues read, adds decided)
-  and the add call's Claude use against its own cap. When `chrome.untested` is set, say so: the
+  adds not off, also `adds.last_watch_pass` (when, result, events, leagues read, adds decided),
+  the add call's Claude use against its own cap, and `adds.pages`: the Yahoo pages the watch
+  passes read today, of the roto account's pages today against its cap, and how many of the
+  day's last pages are kept for the lineups. When `chrome.untested` is set, say so: the
   agent's Chrome is not the one its browser tests last passed on, and they need a rerun.
 - Last night's summary has an "Overnight adds" section when adds were on: in shadow each line is
   what the agent *would* have added, for whom and why; nothing was added or dropped. In live

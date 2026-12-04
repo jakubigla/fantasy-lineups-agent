@@ -363,6 +363,26 @@ def test_status_prints_the_last_watch_pass(capsys):
     ) in capsys.readouterr().out
 
 
+def test_status_prints_the_watch_passes_pages_today_and_the_lineups_reserve(capsys, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from lineups_agent import chat_server as cs
+    from lineups_agent.state import StateStore, watch_pages
+
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 4, 6, 0, tzinfo=UTC))
+    today = date(2026, 12, 4)  # in Warsaw
+    st = StateStore(paths.state_db())
+    st.bump("pages:roto", today, 120)
+    st.bump(watch_pages("roto"), today, 96)
+    st.bump("pages:roto", today - timedelta(days=1), 300)  # the lineups' 300: 340 kept
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert (
+        "adds pages: 96 Yahoo pages read by watch passes today; roto 120 of 400, "
+        "the last 340 kept for lineups"
+    ) in capsys.readouterr().out
+
+
 def test_status_says_when_the_sessions_chrome_is_not_the_tested_one(capsys, monkeypatch):
     from lineups_agent import tested_chrome
     from lineups_agent.state import StateStore

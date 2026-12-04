@@ -118,8 +118,13 @@ class AddsConfig:
     # The add decision's own daily cap of Claude calls, apart from [claude] daily_cap.
     claude_daily_cap: int = 10
     # Yahoo pages a day ([limits] yahoo_daily_pages) a watch pass never reads into: the last
-    # ones are the lineup checks'.
+    # ones are the lineup checks'. The floor: the reserve grows to the most pages the lineups
+    # used in a day over the last 7 days, plus page_reserve_margin.
     page_reserve: int = 120
+    page_reserve_margin: int = 40
+    # A league's free-agent list is read again only after a new or changed event, a new
+    # trending player, or once this old; its team page at twice this age. 0: every pass.
+    reread_minutes: int = 90
 
 
 @dataclass(frozen=True)
@@ -165,6 +170,8 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
         "social_daily_calls": adds.social_daily_calls,
         "claude_daily_cap": adds.claude_daily_cap,
         "page_reserve": adds.page_reserve,
+        "page_reserve_margin": adds.page_reserve_margin,
+        "reread_minutes": adds.reread_minutes,
     }
     if adds.adds_per_night is not None:
         caps["adds_per_night"] = adds.adds_per_night

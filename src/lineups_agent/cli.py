@@ -432,6 +432,11 @@ def _status() -> int:
         )
     else:
         print("adds watch: no pass yet")
+    p = a["pages"]
+    print(
+        f"adds pages: {p['watch_today']} Yahoo pages read by watch passes today; roto "
+        f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups"
+    )
     c = r["chrome"]
     tested = f"the browser tests last passed on Chrome {c['tested_major']}"
     if not c["version"]:

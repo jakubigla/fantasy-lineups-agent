@@ -22,7 +22,7 @@ from lineups_agent.config import set_mode as _set_mode
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.notes import Note, NotesStore
 from lineups_agent.scheduler import fantasy_date
-from lineups_agent.state import StateStore
+from lineups_agent.state import StateStore, watch_pages
 
 HEARTBEAT_MAX_AGE_S = 300
 _PICKUP = "The daemon picks it up at its next day pass (12:00 or 20:00) or on restart."
@@ -163,7 +163,8 @@ def remove_droppable(id: int) -> dict:
 @mcp.tool()
 def status() -> dict:
     """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
-    Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
+    adds watch passes' Yahoo pages today against the roto budget and the lineups' reserve,
+    the Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
     try:
         cfg = load_config()
         now = _now()
@@ -187,6 +188,15 @@ def status() -> dict:
             used = store.count("claude", today)
             adds_used = store.count("claude_adds", today)
             last_watch = store.value("adds:last_pass")
+            day = now.astimezone(local).date()  # the page counters' day
+            pages = {
+                "watch_today": store.count(watch_pages("roto"), day),
+                "roto_today": store.count("pages:roto", day),
+                "cap": cfg.limits.yahoo_daily_pages,
+                "reserve": store.lineup_reserve(
+                    "roto", day, cfg.adds.page_reserve, cfg.adds.page_reserve_margin
+                ),
+            }
             chrome = store.value(tested_chrome.VERSION_KEY)
             alerts = [
                 {
@@ -214,6 +224,7 @@ def status() -> dict:
             "claude_used_today": adds_used,
             "claude_cap": cfg.adds.claude_daily_cap,
             "last_watch_pass": json.loads(last_watch) if last_watch else None,
+            "pages": pages,
         },
         "chrome": {
             "version": chrome,

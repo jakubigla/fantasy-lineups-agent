@@ -1216,6 +1216,9 @@ class Watcher:
                 h.daemon.requests.sent("h2h")("GET", "https://yahoo.example/other")
                 self.sent = list(sent)
         h = self.h_ref[0]
+        if not self.runs[1:]:  # the first pass: a league is skipped for the night
+            payload = {"fdate": FD.isoformat(), "league": "9", "league_name": "League 9"}
+            h.store.log("adds_skip", {**payload, "reason": "team 9/1: missing table"}, now)
         h.store.log(
             "adds_decision",
             {
@@ -1265,6 +1268,7 @@ def test_watch_passes_run_with_the_day_pass_and_every_15_minutes_in_the_window(m
     summary = (h.summaries / "2026-11-25.md").read_text()
     assert "## Overnight adds (shadow)" in summary
     assert "would add A B for C D in League 83009 — starts tonight" in summary
+    assert "League 9: not read again tonight, its team page failed twice: team 9/1: " in summary
 
 
 def test_adds_off_runs_no_watch_pass(make):
