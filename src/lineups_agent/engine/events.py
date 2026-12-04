@@ -37,7 +37,7 @@ final, and a bench breakout.
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from lineups_agent.engine.impact import ImpactSettings, beneficiaries, unavailable
@@ -51,7 +51,7 @@ from lineups_agent.models import (
     NbaPlayerLine,
     SocialPost,
 )
-from lineups_agent.names import fold, normalize_name
+from lineups_agent.names import normalize_name
 
 __all__ = ["EventThresholds", "detect", "link_posts"]
 
@@ -420,7 +420,7 @@ _PLAIN_MARKS = str.maketrans({"’": "'", "\u2010": "-"})
 # ‘ ` ′ separate names, and a stray ʼ stays a letter no name holds (fold has turned
 # ″ ‴ ⁗ into primes, and U+1FEF into `).
 _INNER_APOSTROPHE = re.compile(r"(?<=[^\W\d_])[‘`′ʼ](?=[^\W\d_])")
-_POSSESSIVE = re.compile(r"'s\b")
+_POSSESSIVE = re.compile(r"'s\b", re.IGNORECASE)
 # A period that ends "Jr."/"Sr." or an initial ("P.J.", "T.") belongs to the name.
 _NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
 # A name holds only letters, digits, spaces, tabs, apostrophes and a hyphen between two
@@ -428,31 +428,255 @@ _NAME_DOT = re.compile(r"\b(Jr|Sr|[A-Za-z])\.", re.IGNORECASE)
 _SEPARATORS = re.compile(r"(?:[^\w \t'-]|_|(?<![^\W\d_])-|-(?![^\W\d_]))+")
 
 
+@dataclass(frozen=True)
+class _Word:
+    key: str  # as ``normalize_name`` spells it
+    capital: bool  # its first letter upper-case, as written
+
+
 def _plain(text: str) -> str:
-    """``text`` folded, without invisible format characters (zero-width space, soft hyphen),
-    with plain apostrophes and hyphens."""
-    visible = "".join(c for c in fold(text) if unicodedata.category(c) != "Cf")
+    """``text`` compatibility-decomposed without accents (``fold`` keeping the case), without
+    invisible format characters (zero-width space, soft hyphen), with plain apostrophes and
+    hyphens."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    visible = "".join(
+        c for c in decomposed if not unicodedata.combining(c) and unicodedata.category(c) != "Cf"
+    )
     return _INNER_APOSTROPHE.sub("'", visible.translate(_PLAIN_MARKS))
 
 
-def _segments(text: str) -> list[str]:
+def _words(text: str) -> list[_Word]:
+    """The words of ``text``, a hyphen splitting one in two."""
+    out = []
+    for raw in text.replace("-", " ").split():
+        capital = next((c.isupper() for c in raw if c.isalpha()), False)
+        out += [_Word(key, capital) for key in normalize_name(raw).split()]
+    return out
+
+
+def _phrases(text: str) -> list[list[_Word]]:
     text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", _plain(text)))
-    return [f" {normalize_name(part)} " for part in _SEPARATORS.split(text)]
+    return [_words(part) for part in _SEPARATORS.split(text)]
 
 
-def link_posts(posts: Iterable[SocialPost], players: Iterable[str]) -> tuple[LinkedPost, ...]:
-    """Posts that name at least one of ``players`` in full, each with the names it holds.
-    A name matches within one phrase: never across a comma, full stop or other separator."""
-    names: dict[str, str] = {}
-    for name in players:
-        names.setdefault(normalize_name(name), name)
+# The 30 teams by the tricode Yahoo and NBA.com both use: city, nickname and its short forms,
+# as ``normalize_name`` spells them, each word that starts with a letter capitalised as
+# written ("Nets", never "nets 30"). Los Angeles names both of its teams.
+_TEAMS: dict[str, tuple[str, ...]] = {
+    "ATL": ("atlanta", "hawks"),
+    "BOS": ("boston", "celtics"),
+    "BKN": ("brooklyn", "nets"),
+    "CHA": ("charlotte", "hornets"),
+    "CHI": ("chicago", "bulls"),
+    "CLE": ("cleveland", "cavaliers", "cavs"),
+    "DAL": ("dallas", "mavericks", "mavs"),
+    "DEN": ("denver", "nuggets"),
+    "DET": ("detroit", "pistons"),
+    "GSW": ("golden state", "warriors"),
+    "HOU": ("houston", "rockets"),
+    "IND": ("indiana", "pacers"),
+    "LAC": ("los angeles", "clippers"),
+    "LAL": ("los angeles", "lakers"),
+    "MEM": ("memphis", "grizzlies"),
+    "MIA": ("miami", "heat"),
+    "MIL": ("milwaukee", "bucks"),
+    "MIN": ("minnesota", "timberwolves", "wolves"),
+    "NOP": ("new orleans", "pelicans"),
+    "NYK": ("new york", "knicks"),
+    "OKC": ("oklahoma city", "thunder"),
+    "ORL": ("orlando", "magic"),
+    "PHI": ("philadelphia", "76ers", "sixers"),
+    "PHX": ("phoenix", "suns"),
+    "POR": ("portland", "trail blazers", "blazers"),
+    "SAC": ("sacramento", "kings"),
+    "SAS": ("san antonio", "spurs"),
+    "TOR": ("toronto", "raptors"),
+    "UTA": ("utah", "jazz"),
+    "WAS": ("washington", "wizards"),
+}
+# Other sites' spellings of a tricode (ESPN's, Basketball Monster's), read as the one above.
+_TEAM_SPELLINGS = {
+    "BRK": "BKN",
+    "CHO": "CHA",
+    "GS": "GSW",
+    "NO": "NOP",
+    "NY": "NYK",
+    "PHO": "PHX",
+    "SA": "SAS",
+    "UTAH": "UTA",
+    "WSH": "WAS",
+}
+_TEAM_NAMES = {
+    code: tuple(tuple(_Word(key, key[0].isalpha()) for key in n.split()) for n in names)
+    for code, names in _TEAMS.items()
+}
+# Next to a surname, a team's word is no other person's name ("Utah's Sensabaugh").
+_TEAM_WORDS = frozenset(word for names in _TEAMS.values() for n in names for word in n.split())
+# A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def _team(tricode: str) -> str:
+    code = tricode.strip().upper()
+    return _TEAM_SPELLINGS.get(code, code)
+
+
+@dataclass(frozen=True)
+class _Holder:
+    """A player as his surname names him."""
+
+    name: str
+    team: str
+    first: tuple[str, ...]  # his first name's words
+    surname: tuple[_Word, ...]
+    suffixes: tuple[str, ...]  # "jr", "iii": his own, after his surname
+
+
+def _holder(name: str, team: str) -> _Holder | None:
+    """His surname is every word after the first, less a suffix: "Shai Gilgeous-Alexander"
+    is "Gilgeous Alexander", "Tristan da Silva" "da Silva"; None for a one-word name."""
+    first, *rest = name.split()
+    suffixes: list[str] = []
+    while rest and normalize_name(rest[-1]) in _SUFFIXES:
+        suffixes.append(normalize_name(rest.pop()))
+    surname = tuple(_words(" ".join(rest)))
+    if not surname:
+        return None
+    return _Holder(name, team, tuple(w.key for w in _words(first)), surname, tuple(suffixes))
+
+
+def _full_names(name: str) -> tuple[tuple[_Word, ...], ...]:
+    """His full name, and the same less its suffix ("Jaren Jackson" for Jaren Jackson Jr.),
+    each matched in any case."""
+    words = name.split()
+    bare = list(words)
+    while len(bare) > 1 and normalize_name(bare[-1]) in _SUFFIXES:
+        bare.pop()
+    forms = (tuple(_Word(w.key, False) for w in _words(" ".join(f))) for f in (words, bare))
+    return tuple(dict.fromkeys(forms))
+
+
+def _another_name(word: _Word, holder: _Holder) -> bool:
+    """Whether ``word``, right before his surname, is part of another person's name: it is
+    capitalised and neither his first name's initial nor a team's word. (His first name
+    itself makes his full name, which links him before any surname rule.)"""
+    initials = {key[0] for key in holder.first}
+    return word.capital and word.key not in initials and word.key not in _TEAM_WORDS
+
+
+def _not_his(word: _Word, holder: _Holder) -> bool:
+    """Whether ``word``, right after his surname, makes it another person's name: a suffix
+    that isn't his ("Williams III"), or a capitalised word that is neither his suffix nor a
+    team's word ("Paul George" is not Chris Paul)."""
+    if word.key in holder.suffixes:
+        return False
+    return word.key in _SUFFIXES or (word.capital and word.key not in _TEAM_WORDS)
+
+
+def _at(target: Sequence[_Word], words: Sequence[_Word]) -> Iterator[int]:
+    """Where ``target`` stands in ``words``: its words in a row, each capitalised wherever
+    the target's is."""
+    for i in range(len(words) - len(target) + 1):
+        here = words[i : i + len(target)]
+        if all(
+            w.key == t.key and (w.capital or not t.capital)
+            for t, w in zip(target, here, strict=True)
+        ):
+            yield i
+
+
+def _says_surname(holder: _Holder, phrases: Sequence[Sequence[_Word]]) -> bool:
+    """Whether a phrase names ``holder`` by his surname: capitalised wherever his name is,
+    and neither right after nor right before another person's name."""
+    mine = holder.surname
+    for words in phrases:
+        for i in _at(mine, words):
+            end = i + len(mine)
+            if i and _another_name(words[i - 1], holder):
+                continue
+            if end < len(words) and _not_his(words[end], holder):
+                continue
+            return True
+    return False
+
+
+def _in(target: Sequence[_Word], phrases: Sequence[Sequence[_Word]]) -> bool:
+    return any(next(_at(target, words), None) is not None for words in phrases)
+
+
+def _teams_named(phrases: Sequence[Sequence[_Word]], listed: Sequence[Sequence[_Word]]) -> set[str]:
+    """The teams the phrases name, leaving out a team's name that starts inside a ``listed``
+    name there: "Washington" in "P.J. Washington", or alone as his surname, and "Orlando"
+    in "Orlando Robinson" name no team."""
+    named = set()
+    for words in phrases:
+        listed_at = {i + k for name in listed for i in _at(name, words) for k in range(len(name))}
+        for code, team in _TEAM_NAMES.items():
+            for name in team:
+                if any(i not in listed_at for i in _at(name, words)):
+                    named.add(code)
+    return named
+
+
+def link_posts(
+    posts: Iterable[SocialPost], players: Mapping[str, str] | Iterable[str]
+) -> tuple[LinkedPost, ...]:
+    """Posts that name at least one of ``players``, each with the full names it holds.
+
+    ``players`` maps each name to his NBA team's tricode, or is the names alone. A post
+    names a player by his full name, with or without his suffix ("Jaren Jackson" for Jaren
+    Jackson Jr.), in any case, or by his surname. When the post names a team (city or
+    nickname, capitalised, anywhere in the post, and not part of a listed player's name
+    there, as "Washington" is in "P.J. Washington"), a surname names only a player of a
+    team it names, and only if exactly one has it; when it names no team, only a surname no
+    other player has names him. A name or surname matches within one phrase: never across
+    a comma, full stop or other separator.
+
+    A surname names him only as a name, never as a plain word or someone else's name: its
+    first letter upper-case where his own is ("Green scored 30", never "green light");
+    not right after a capitalised word that is neither his first name's initial nor a
+    team's word; and not right before a suffix that isn't his or a capitalised word that is
+    neither his suffix nor a team's word. "Jaylin Williams", "Williams III" and "Paul
+    George" never name Jalen Williams or Chris Paul, while "Thunder: Williams out", "start
+    Williams", "J. Williams", "Utah's Sensabaugh" and "Jackson Jr." (for Jaren Jackson Jr.)
+    do. A capitalised word that only starts the sentence still blocks it ("Starting
+    Williams", "Williams Scores 30"): a missed post costs less than one cited for the wrong
+    player.
+
+    Known limits (#82): a capitalised common word that starts a phrase ("Holiday slate",
+    "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
+    lone player with that surname when the post names no team. A team word still names its
+    team when it starts a phrase as a plain word ("Heat check", "Magic number") or is the
+    name of a player not in the list ("Washington" in a Mavericks lineup alert that lists
+    no P.J. Washington).
+    """
+    teams = players if isinstance(players, Mapping) else dict.fromkeys(players, "")
+    names: dict[str, tuple[str, str]] = {}
+    for name, team in teams.items():
+        names.setdefault(normalize_name(name), (name, _team(team)))
     names.pop("", None)
+    full = {name: _full_names(name) for name, _ in names.values()}
+    by_surname: dict[tuple[str, ...], list[_Holder]] = defaultdict(list)
+    for name, team in names.values():
+        if holder := _holder(name, team):
+            by_surname[tuple(w.key for w in holder.surname)].append(holder)
+    listed = [form for forms in full.values() for form in forms] + [
+        h.surname for holders in by_surname.values() for h in holders
+    ]
     linked = []
     for post in posts:
-        parts = _segments(post.text)
-        found = tuple(
-            name for key, name in names.items() if any(f" {key} " in part for part in parts)
-        )
+        phrases = _phrases(post.text)
+        named = _teams_named(phrases, listed)
+        found = {name for name, forms in full.items() if any(_in(f, phrases) for f in forms)}
+        for holders in by_surname.values():
+            said = [h for h in holders if _says_surname(h, phrases)]
+            if named:
+                pick = [h for h in said if h.team in named]
+            else:
+                pick = said if len(holders) == 1 else []
+            if len(pick) == 1:
+                found.add(pick[0].name)
         if found:
-            linked.append(LinkedPost(post=post, players=found))
+            ordered = tuple(name for name, _ in names.values() if name in found)
+            linked.append(LinkedPost(post=post, players=ordered))
     return tuple(linked)

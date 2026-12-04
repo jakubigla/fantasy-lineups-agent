@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from helpers import at, make_free_agent, make_league, make_page, make_row
 
+from lineups_agent.adviser import adds
 from lineups_agent.adviser.adds import AddDecision, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.adviser.packet import (
@@ -204,6 +205,23 @@ def test_the_backup_of_a_starter_hurt_mid_game_is_added_for_the_weakest_droppabl
     assert turner["player"] == "Myles Turner" and turner["gains"]["basis"] == "position"
     (linked,) = packet["posts"]
     assert linked["players"] == ["Kel'el Ware", "Myles Turner"]
+
+
+def test_a_post_naming_a_candidate_by_surname_and_team_reaches_the_packet(monkeypatch):
+    given = []
+
+    def link_posts(posts, players):
+        given.append(dict(players))
+        return nba_events.link_posts(posts, players)
+
+    monkeypatch.setattr(adds, "link_posts", link_posts)
+    fake = FakeAdviser(answer())
+    alert = post("Lineup alert: Bucks will start Ware, Kuzma, Rollins")
+    dieng = make_free_agent("Ousmane Dieng", yahoo_id="o1")
+    decide(fake, sources=[Source(alert)], free_agents=(WARE, dieng))
+    assert given == [{"Kel'el Ware": "MIL", "Ousmane Dieng": "MIL", "Myles Turner": "MIL"}]
+    (linked,) = fake.packets[0]["posts"]
+    assert linked["players"] == ["Kel'el Ware"]
 
 
 def test_a_post_telling_claude_to_drop_a_star_cannot_make_him_droppable(tmp_path):
