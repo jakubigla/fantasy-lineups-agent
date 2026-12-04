@@ -509,8 +509,9 @@ def test_a_lineup_alert_by_surnames_links_the_player_whose_team_it_names():
         ("Alexander (knee) is out", ()),
         ("Gilgeous, Alexander and Walker", ()),
         ("Jackson Jr. is out", ("Jaren Jackson Jr.",)),
+        ("Jackson (knee) is out", ("Jaren Jackson Jr.",)),
         ("Da Silva starts", ("Tristan Da Silva",)),
-        ("Silva starts", ()),
+        ("(ankle) Silva starts", ()),
         ("Nene starts", ("Nene",)),  # a one-word name is his full name
     ],
 )

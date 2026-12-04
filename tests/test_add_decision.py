@@ -188,8 +188,9 @@ def test_a_post_naming_a_candidate_by_surname_and_team_reaches_the_packet(monkey
     monkeypatch.setattr(adds, "link_posts", link_posts)
     fake = FakeAdviser(answer())
     alert = post("Lineup alert: Bucks will start Ware, Kuzma, Rollins")
-    decide(fake, sources=[Source(alert)])
-    assert given == [{"Kel'el Ware": "MIL", "Myles Turner": "MIL"}]
+    dieng = make_free_agent("Ousmane Dieng", yahoo_id="o1")
+    decide(fake, sources=[Source(alert)], free_agents=(WARE, dieng))
+    assert given == [{"Kel'el Ware": "MIL", "Ousmane Dieng": "MIL", "Myles Turner": "MIL"}]
     (linked,) = fake.packets[0]["posts"]
     assert linked["players"] == ["Kel'el Ware"]
 
