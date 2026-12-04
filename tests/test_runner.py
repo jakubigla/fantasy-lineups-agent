@@ -1888,6 +1888,38 @@ def test_live_pass_logs_plan_detail_and_writes_as_before(
     assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
 
 
+def test_detail_carries_the_notes_applied_and_the_kept_choices(store, notes, alerts, synthetic):
+    # k: the user's hand start (BN when the agent saved); n: benched by a note; s: plays.
+    league = syn_league()
+    rows = [
+        make_row("k", ("PG", "BN"), slot="PG", tip="20:00", rank=50),
+        make_row("n", ("Util", "BN"), slot="Util", tip="20:00", rank=10),
+        make_row("s", ("Util", "BN"), tip="20:00", rank=30),
+    ]
+    store.save_lineup("L1", FDATE, {"k": "BN", "n": "Util", "s": "BN"})
+    note = notes.add("bench", "n", None, "rest him", FDATE)
+    session = FakeSession(
+        {url(league): synthetic.add(form_page(rows, {"PG": 1, "Util": 1, "BN": 2}))}
+    )
+    run(session, [league], store, notes, alerts, SHADOW)
+    detail = detail_of(store)
+    assert detail["notes_applied"] == [str(note.id)]
+    assert detail["kept"] == {"benched": [], "started": ["k"]}
+    assert detail["reasons"]["n"] == "your bench note: rest him"
+
+
+def test_detail_knows_the_users_starters_from_the_fills(store, notes, alerts, synthetic):
+    # f was the agent's fill; r, the user's starter, plays again.
+    league = syn_league()
+    store.save_fills("L1", FDATE, Fills(frozenset({"f"}), frozenset({"r"})))
+    session = FakeSession({url(league): synthetic.add(fill_page("BN", "PG", "20:00"))})
+    run(session, [league], store, notes, alerts, SHADOW)
+    assert detail_of(store)["reasons"] == {
+        "f": "your starter r plays again",
+        "r": "your starter, back in; plays vs SAC 20:00 (rank 90)",
+    }
+
+
 def test_plan_with_problems_logs_no_detail(store, notes, alerts, synthetic):
     league = syn_league()
     page = replace(out_sub_page(), form=None)  # validate: "page has no lineup form"

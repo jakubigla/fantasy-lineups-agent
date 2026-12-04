@@ -65,10 +65,10 @@ def test_player_whose_game_started_benched():
 def test_applied_bench_note_benches_him():
     rows = [make_row("a", ALL, slot="PG", tip="20:00")]
     notes = [
+        note(4, "bench", "a", "never applied"),
         note(1, "start", "a", "play him"),  # another kind, same player
         note(2, "guidance", None, "go big"),  # names nobody
         note(3, "bench", "a", "rest tonight"),
-        note(4, "bench", "a", "never applied"),
     ]
     got = why(rows, {"a": "BN"}, notes=notes, applied=("1", "2", "3"))
     assert got == {"a": "your bench note: rest tonight"}
@@ -147,6 +147,34 @@ def test_fill_benched_for_a_worse_ranked_player_says_no_rule():
     ]
     got = why(rows, {"f": "BN", "c": "PG"}, answer=answer(start=["c"]), choice=choice("x"))
     assert got["f"] == FIT
+
+
+def test_choice_point_without_an_answer_is_no_claude_pick():
+    rows = [
+        make_row("f", ALL, slot="PG", tip="20:00", rank=10),
+        make_row("c", ALL, tip="20:00", rank=90),
+    ]
+    got = why(rows, {"f": "BN", "c": "PG"}, choice=choice("c", "f"))
+    assert got["f"] == FIT
+
+
+def test_a_shuffle_is_not_a_player_coming_in():
+    rows = [
+        make_row("f", ALL, slot="Util", tip="20:00", rank=50),
+        make_row("a", ALL, slot="PG", tip="20:00", rank=90),
+        make_row("c", ("PG", "BN"), tip="20:00", rank=10),
+    ]
+    got = why(rows, {"f": "BN", "a": "Util", "c": "PG"}, counts={"PG": 1, "Util": 1, "BN": 3})
+    assert got["f"] == "ranked behind c, who start"
+
+
+def test_starter_benched_for_a_better_ranked_player_says_no_rule():
+    rows = [
+        make_row("r", ALL, slot="PG", tip="20:00", rank=90),
+        make_row("c", ALL, tip="20:00", rank=10),
+    ]
+    got = why(rows, {"r": "BN", "c": "PG"}, starters={"r"})
+    assert got["r"] == FIT
 
 
 def test_fill_benched_with_nobody_coming_in_says_no_rule():
@@ -265,6 +293,14 @@ def test_il_moves_without_a_partner_name_what_they_can():
         make_row("i", (*ALL, "IL"), slot="IL", status="O", tip="20:00"),
     ]
     assert why(rows, {"o": "IL", "i": "PG"}) == {"o": "out: O, into IL", "i": "back from IL, to PG"}
+
+
+def test_a_swap_the_plan_leaves_half_done_names_no_partner():
+    rows = [
+        make_row("cade", (*ALL, "IL"), slot="Util", status="O", tip="20:00"),
+        make_row("allen", (*ALL, "IL"), slot="IL", tip="20:00", rank=5),
+    ]
+    assert why(rows, {"allen": "PG"}) == {"allen": "back from IL; plays vs SAC 20:00 (rank 5)"}
 
 
 def test_moves_of_players_not_on_the_page_are_left_out():

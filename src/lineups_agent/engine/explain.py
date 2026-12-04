@@ -123,11 +123,9 @@ class _Explainer:
                 return f"your {n.kind} note: {n.text}"
         return None
 
-    def into(self, slot: str, but: str) -> list[RosterRow]:
-        """Players moving into ``slot``, other than ``but``."""
-        return [
-            self.rows[m.yahoo_id] for m in self.moves if m.to_slot == slot and m.yahoo_id != but
-        ]
+    def into(self, slot: str) -> list[RosterRow]:
+        """Players moving into ``slot``."""
+        return [self.rows[m.yahoo_id] for m in self.moves if m.to_slot == slot]
 
     def comers(self) -> list[RosterRow]:
         """Players moving from BN or IL into an active slot."""
@@ -192,7 +190,7 @@ class _Explainer:
             return f"below the top-{self.floor[r.yahoo_id]} rank floor ({ranked})"
         if r.yahoo_id in self.ctx.starters:
             return FIT  # the planners never bench a starter who plays on their own
-        if not self.into(m.from_slot, r.yahoo_id) and m.from_slot in self.ctx.ahead:
+        if not self.into(m.from_slot) and m.from_slot in self.ctx.ahead:
             return f"{m.from_slot} is ahead of games-played pace"
         comers = self.comers()
         back = [c for c in comers if c.yahoo_id in self.ctx.starters]
@@ -238,7 +236,7 @@ class _Explainer:
                 f"{r.status}: moved to {m.to_slot}, where a bench player who tips later "
                 "can cover him"
             )
-        takers = self.into(m.from_slot, r.yahoo_id)
+        takers = self.into(m.from_slot)
         if takers:
             return f"moves to {m.to_slot} so {_names(takers)} fits at {m.from_slot}"
         if m.from_slot in self.ctx.ahead and r.yahoo_id not in self.ctx.starters:
