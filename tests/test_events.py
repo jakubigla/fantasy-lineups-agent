@@ -1262,3 +1262,9 @@ def test_every_suffix_is_left_out_of_his_surname(suffix):
 def test_the_players_a_post_names_come_in_the_order_given():
     [lp] = link_posts([post("Tyler Herro out, Kyle Kuzma starts")], ["Tyler Herro", "Kyle Kuzma"])
     assert lp.players == ("Tyler Herro", "Kyle Kuzma")
+
+
+def test_a_hyphen_splits_a_word_so_a_capitalised_team_after_it_is_named():
+    players = {"Jalen Williams": "OKC", "Mark Williams": "PHX"}
+    [lp] = link_posts([post("pre-Thunder shootaround: Williams (wrist) is out")], players)
+    assert lp.players == ("Jalen Williams",)
