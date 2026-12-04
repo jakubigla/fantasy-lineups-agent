@@ -807,8 +807,8 @@ def test_the_nights_sources_show_each_latest_line_and_any_failure_earlier_that_n
     sources(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=15)
     sources(store, FD, [X_OK, REDDIT_OFF, BLUESKY_NONE, {"source": "BBM"}], minutes=30)
     cp = build(store)
-    got = {v.health.source: v for v in cp.sources}
-    assert [v.health.line for v in cp.sources] == [
+    got = {v.health.source: v for v in cp.source_health}
+    assert [v.health.line for v in cp.source_health] == [
         "X: 35 posts",
         "Reddit: off: no API key",
         "Bluesky: not configured",
@@ -831,8 +831,8 @@ def test_earlier_lines_name_only_failures_latest_first_and_a_source_read_last_go
     sources(store, FD, [x_cap], minutes=20)
     sources(store, FD, [X_OK], minutes=30)
     cp = build(store)
-    assert [v.health.source for v in cp.sources] == ["X", "Bluesky"]  # Bluesky read at 0 only
-    assert [f.line for f in cp.sources[0].earlier] == [
+    assert [v.health.source for v in cp.source_health] == ["X", "Bluesky"]  # Bluesky read at 0 only
+    assert [f.line for f in cp.source_health[0].earlier] == [
         "X: off: monthly budget reached",
         "X: failed: could not read @a: HTTP 503",
     ]
@@ -841,11 +841,11 @@ def test_earlier_lines_name_only_failures_latest_first_and_a_source_read_last_go
 def test_without_a_decided_night_the_sources_are_the_latest_nights(store):
     sources(store, "2026-12-05", [X_DOWN], minutes=0)
     sources(store, FD, [X_OK], minutes=10)
-    assert [v.health.line for v in build(store).sources] == ["X: 35 posts"]
+    assert [v.health.line for v in build(store).source_health] == ["X: 35 posts"]
 
 
 def test_no_source_line_means_no_sources(store):
-    assert build(store).sources == ()
+    assert build(store).source_health == ()
 
 
 def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
@@ -863,13 +863,13 @@ def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
     sources(store, tonight, [REDDIT_OFF], minutes=30)
     cp = build(store)
     assert cp.night.fdate == date.fromisoformat(yesterday)
-    assert [v.health.line for v in cp.sources] == ["Reddit: off: no API key"]
+    assert [v.health.line for v in cp.source_health] == ["Reddit: off: no API key"]
 
 
 def test_a_decided_night_newer_than_every_source_read_shows_no_older_sources(store):
     log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
     sources(store, "2026-12-05", [X_OK], minutes=0)
-    assert build(store).sources == ()
+    assert build(store).source_health == ()
 
 
 def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store):
@@ -880,10 +880,10 @@ def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store)
     sources(store, yesterday, [X_DOWN, REDDIT_OFF], minutes=0)
     sources(store, tonight, [X_OK], minutes=30)  # stopped after X
     cp = build(store)
-    assert [(v.health.line, v.carried) for v in cp.sources] == [
+    assert [(v.health.line, v.carried) for v in cp.source_health] == [
         ("X: 35 posts", False),  # read tonight: last night's failure is not carried
         ("Reddit: off: no API key", True),
     ]
-    reddit = cp.sources[1]
+    reddit = cp.source_health[1]
     assert reddit.at == (NOW - timedelta(hours=2)).astimezone(TZ) and reddit.earlier == ()
-    assert cp.sources[0].earlier == ()
+    assert cp.source_health[0].earlier == ()

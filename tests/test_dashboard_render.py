@@ -642,18 +642,18 @@ def test_the_page_reloads_itself_marked_auto_and_drops_the_mark_once_loaded():
 
 EARLY = datetime(2026, 12, 4, 2, 10, tzinfo=TZ)
 SOURCES = (
-    model.SourceView(
+    model.SourceHealthView(
         model.SourceHealth("X", "ok", 35),
         NOW,
         (model.SourceFailure("X: failed: HTTP 503", 2, EARLY),),
     ),
-    model.SourceView(model.SourceHealth("Reddit", "off", 0, "no <API> key"), NOW, ()),
-    model.SourceView(model.SourceHealth("Bluesky", "not configured"), NOW, ()),
+    model.SourceHealthView(model.SourceHealth("Reddit", "off", 0, "no <API> key"), NOW, ()),
+    model.SourceHealthView(model.SourceHealth("Bluesky", "not configured"), NOW, ()),
 )
 
 
 def test_the_home_page_shows_the_nights_sources_and_names_a_failing_one():
-    body = page(replace(cockpit(), sources=SOURCES))
+    body = page(replace(cockpit(), source_health=SOURCES))
     part = body.split('id="sources"')[1].split("</section>")[0]
     assert "1 failing" in part
     assert '<li class="src"><span class="who"><span class="lamp on"' in part
@@ -672,27 +672,33 @@ def test_a_roto_league_shows_the_sources_after_its_adds_even_before_any_read():
     body = league(v)
     assert body.index('id="adds"') < body.index('id="sources"') < body.index('id="droppable"')
     assert "No watch pass has read the post sources on this night." in body
-    fine = league(v, replace(cockpit([v]), sources=SOURCES[:1]))
+    fine = league(v, replace(cockpit([v]), source_health=SOURCES[:1]))
     assert "failing" not in fine.split('id="sources"')[1].split("</h2>")[0]
     assert 'id="sources"' not in league(view(scoring="h2h"))
 
 
 def test_a_sources_name_and_an_earlier_failure_are_escaped():
     """V1-4: an earlier line carries a server's error text; a later source names itself."""
-    v = model.SourceView(
+    v = model.SourceHealthView(
         model.SourceHealth("B<b>&M", "ok", 1),
         NOW,
         (model.SourceFailure("X: failed: <script>alert(1)</script> & co", 1, EARLY),),
     )
-    part = page(replace(cockpit(), sources=(v,))).split('id="sources"')[1].split("</section>")[0]
+    part = (
+        page(replace(cockpit(), source_health=(v,))).split('id="sources"')[1].split("</section>")[0]
+    )
     assert "B&lt;b&gt;&amp;M" in part and "<b>" not in part
     assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; co" in part and "<script>" not in part
 
 
 def test_a_source_carried_from_an_earlier_night_says_so_and_counts_as_failing():
-    v = model.SourceView(model.SourceHealth("Reddit", "off", 0, "no API key"), EARLY, (), True)
-    part = page(replace(cockpit(), sources=(v,))).split('id="sources"')[1].split("</section>")[0]
+    v = model.SourceHealthView(
+        model.SourceHealth("Reddit", "off", 0, "no API key"), EARLY, (), True
+    )
+    part = (
+        page(replace(cockpit(), source_health=(v,))).split('id="sources"')[1].split("</section>")[0]
+    )
     assert "1 failing" in part
     assert "read at 02:10, an earlier night: not read yet tonight" in part
-    tonight = page(replace(cockpit(), sources=(replace(v, carried=False),)))
+    tonight = page(replace(cockpit(), source_health=(replace(v, carried=False),)))
     assert "not read yet tonight" not in tonight

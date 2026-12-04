@@ -369,7 +369,7 @@ class SourceFailure:
 
 
 @dataclass(frozen=True)
-class SourceView:
+class SourceHealthView:
     """One post source on the night: its latest line, and the failures before it."""
 
     health: SourceHealth
@@ -422,7 +422,9 @@ class Cockpit:
     adds_cap: int
     now: datetime  # local
     today: date  # the fantasy date now: older plans can no longer happen
-    sources: tuple[SourceView, ...] = ()  # the night's post sources, as the last pass read them
+    source_health: tuple[
+        SourceHealthView, ...
+    ] = ()  # the night's post sources, as the last pass read them
 
     def card(self, key: str) -> Card | None:
         return next((c for c in self.cards if c.key == key), None)
@@ -530,7 +532,7 @@ def build(snap: Snapshot) -> Cockpit:
         adds_cap=snap.adds_cap,
         now=snap.now.astimezone(tz),
         today=today,
-        sources=_sources(events, night.fdate),
+        source_health=_source_health(events, night.fdate),
     )
 
 
@@ -574,7 +576,7 @@ def _night(events: Sequence[dict]) -> Night:
     )
 
 
-def _sources(events: Sequence[dict], night: date | None) -> tuple[SourceView, ...]:
+def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHealthView, ...]:
     """Each source's latest line on the later of ``night`` and the newest night a pass read
     them (tonight's passes read the sources before tonight's first decision), the most
     recently read first, with its failing lines before that. A source tonight's passes have
@@ -584,7 +586,7 @@ def _sources(events: Sequence[dict], night: date | None) -> tuple[SourceView, ..
     newest = max((e["payload"].get("fdate") or "" for e in passes), default="")
     fdate = max(night.isoformat() if night else "", newest)
     before = max((f for e in passes if (f := e["payload"].get("fdate") or "") < fdate), default="")
-    lines = _lines(passes, fdate)
+    lines = _health_lines(passes, fdate)
     views = []
     for seen in lines.values():
         at, latest = seen[-1]
@@ -597,15 +599,17 @@ def _sources(events: Sequence[dict], night: date | None) -> tuple[SourceView, ..
             key=lambda f: f.last,
             reverse=True,
         )
-        views.append(SourceView(latest, at, tuple(earlier)))
+        views.append(SourceHealthView(latest, at, tuple(earlier)))
     if lines:  # tonight has begun: a source not read yet keeps the night before's line
-        for source, seen in _lines(passes, before).items():
+        for source, seen in _health_lines(passes, before).items():
             if source not in lines:
-                views.append(SourceView(seen[-1][1], seen[-1][0], (), carried=True))
+                views.append(SourceHealthView(seen[-1][1], seen[-1][0], (), carried=True))
     return tuple(sorted(views, key=lambda v: v.at, reverse=True))
 
 
-def _lines(passes: Sequence[dict], fdate: str) -> dict[str, list[tuple[datetime, SourceHealth]]]:
+def _health_lines(
+    passes: Sequence[dict], fdate: str
+) -> dict[str, list[tuple[datetime, SourceHealth]]]:
     """Each source's lines on ``fdate``, oldest first, in the order the passes read them."""
     lines: dict[str, list[tuple[datetime, SourceHealth]]] = defaultdict(list)
     for e in passes:
