@@ -152,7 +152,8 @@ def _pills(cp: Cockpit) -> str:
         else ""
     )
     tone = "" if h.daemon in ("running", "busy") else " bad"
-    pages = " · ".join(f"{a} {n}" for a, n in h.pages)
+    pages = " · ".join(str(n) for _, n in h.pages)
+    each = ", ".join(f"{a} {n}" for a, n in h.pages)
     failing = sum(1 for v in cp.source_health if v.health.failing)
     down = (
         f'<li class="pill bad"><span class="lamp off" aria-hidden="true"></span>'
@@ -164,9 +165,10 @@ def _pills(cp: Cockpit) -> str:
         _mode(h)
         + f'<li class="pill{tone}"><span class="lamp {_lamp(h.daemon)}" aria-hidden="true">'
         f"</span>{_e(daemon)}{beat}</li>"
-        f'<li class="pill">Claude calls <span class="dim">{h.claude_used} / {h.claude_cap}</span></li>'
-        f'<li class="pill">Yahoo pages <span class="dim">{_e(pages)} / {h.page_cap}</span></li>'
-        + down
+        f'<li class="pill" title="Claude calls today, of the daily cap">Claude'
+        f' <span class="dim">{h.claude_used} / {h.claude_cap}</span></li>'
+        f'<li class="pill" title="{_e(f"Yahoo pages today: {each}, of {h.page_cap}")}">Yahoo'
+        f' <span class="dim">{_e(pages)} / {h.page_cap}</span></li>' + down
     )
 
 
@@ -1408,7 +1410,7 @@ h1, h2, h3, p { margin: 0; }
 .nav a { color: var(--board-dim); text-decoration: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; font-size: 14px; }
 .nav a:hover { color: var(--board-text); }
 .nav a[aria-current] { color: var(--board-text); background: #192839; }
-.pills { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.pills { list-style: none; margin: 0 0 0 auto; padding: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; font-size: 13px; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--board-line); background: var(--board-pill); }
 .pill.mode-shadow { color: #f6a764; border-color: rgba(242, 140, 56, .45); background: rgba(242, 140, 56, .08); }
 .pill.mode-live { color: #5fe0c1; border-color: rgba(53, 196, 165, .5); background: rgba(53, 196, 165, .1); }

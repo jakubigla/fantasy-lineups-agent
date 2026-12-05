@@ -151,8 +151,15 @@ def test_the_top_bar_names_the_cockpit_marks_the_page_and_shows_the_status_as_pi
     assert '<a href="/" aria-current="page">Tonight</a><a href="/gains">Who gains</a>' in top
     assert 'class="pill mode mode-shadow"' in top and "Shadow lineups · adds off" in top
     assert "Daemon <span" in top and "40s ago" in top
-    assert 'Claude calls <span class="dim">2 / 20</span>' in top
-    assert 'Yahoo pages <span class="dim">h2h 119 · roto 492 / 600</span>' in top
+    # the canvas's short words on the bar, what each counts on hover
+    assert (
+        '<li class="pill" title="Claude calls today, of the daily cap">Claude'
+        ' <span class="dim">2 / 20</span></li>'
+    ) in top
+    assert (
+        '<li class="pill" title="Yahoo pages today: h2h 119, roto 492, of 600">Yahoo'
+        ' <span class="dim">119 · 492 / 600</span></li>'
+    ) in top
     assert "failing" not in top and 'role="alert"' not in top
     gains = bar(
         render.gains(cockpit(), model.GainsView(False, False, None, (), (), False), nonce="n")
