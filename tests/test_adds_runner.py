@@ -3445,9 +3445,7 @@ def test_the_starter_out_a_rostered_out_becomes_reads_no_free_agent_list_again(h
     w = World(home, adviser=Adviser(WAIT))  # no add: the league stays open
     w.run(yahoo=rollins_out(w))  # Turner's event opens Yahoo; Rollins is shown out
     assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
-    rollins = Event(
-        "starter_out", "Ryan Rollins", ROLLINS, "MIL", MIL_GAME, "inactive", ("Kyle Kuzma",)
-    )
+    rollins = rollins_starter_out()
     nba["now"] = (turner_out(), rollins)  # his box score has him now, the same who gains
     later = w.run(counted(w), now=NOW + MIN17)
     assert [e.key for e in later.events if e.person_id == ROLLINS] == [rollins.key]
@@ -3477,6 +3475,41 @@ def test_a_pass_decides_with_both_seasons_and_a_replay_with_the_games_the_pass_h
     w.history.add(earlier("0022500101", 364))  # a later backfill
     replay(home / "nights", FDATE, w.history.seasons(2))
     assert seen == [(["0022600100"], ["0022500100"])] * 2
+
+
+OTHER = replace(LEAGUE, league_id="777", name="League 777")
+FA_777 = urls.free_agents("777")
+
+
+def rollins_starter_out() -> Event:
+    """Ryan Rollins inactive in his game's box score, with his rostered_out's who gains."""
+    return Event(
+        "starter_out", "Ryan Rollins", ROLLINS, "MIL", MIL_GAME, "inactive", ("Kyle Kuzma",)
+    )
+
+
+@pytest.mark.parametrize("o_in_777", [False, True], ids=["not-rostered", "yielded"])
+def test_a_league_that_never_decided_the_absence_reads_its_list_for_its_starter_out(
+    home, nba, o_in_777
+):
+    """League 777 never decided Rollins' absence: it does not roster him, or it does and a
+    lineup check stopped the pass before its decision. When his box score makes it a
+    starter_out, 777 meets it for the first time and reads its list; 2902, which decided
+    his rostered_out, does not."""
+    w = World(home, adviser=Adviser(WAIT))
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    yahoo = rollins_out(w)
+    page = yahoo.pages[TEAM_PAGE] if o_in_777 else Yahoo().pages[TEAM_PAGE]
+    yahoo.pages[urls.team("777", "5", FDATE)] = page
+    yahoo.pages[FA_777] = yahoo.pages[FA_LIST]
+    leagues = (LEAGUE, OTHER)
+    stop = (lambda: bool(w.adviser.packets)) if o_in_777 else (lambda: False)
+    first = w.run(yahoo, opener=Opener(yahoo, leagues=leagues), must_yield=stop)
+    assert [d.league.league_id for d in first.decisions] == [LID, "777"][: 1 + (not o_in_777)]
+    nba["now"] = (turner_out(), rollins_starter_out())
+    later = two_leagues(counted(w), "777")
+    w.run(later, now=NOW + MIN17, opener=Opener(later, leagues=leagues))
+    assert later.log == [("GET", FA_777)]
 
 
 def turner_seasons(box: dict = BOX, gain: tuple[str, ...] = ("Pete Nance",)) -> list:

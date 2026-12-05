@@ -25,8 +25,9 @@ reads no trends.
 
 A league's pages are read again only when due (``_Kept.due``): its free-agent list after a new
 or changed event (``_marks``: its ``night_key`` and who gains as a set, never its reason;
-a ``rostered_out`` decided on a list counts as read for, so the ``starter_out`` the same
-absence becomes is no new event, and an add made for either is named on the other), a newly
+a league's own ``rostered_out`` decided on its list counts as read for, so there the
+``starter_out`` the same absence becomes is no new event, though in a league that never
+decided on it it is; an add made for either is named on the other), a newly
 trending player, or once ``[adds] reread_minutes`` old; its team page at ``TEAM_EVERY`` times
 that age and after a save that left. Otherwise the pass decides on the last read (kept in memory for the fantasy
 date), and records it as read. An add decided on a page not read in its pass has that page read
@@ -289,6 +290,9 @@ class LeagueDecision:
     # (Yahoo id, his adds today): the trending candidates this decision settled.
     trends_asked: tuple[tuple[str, int], ...] = ()
     trend_call: bool = False  # Claude was asked about trending candidates alone
+    # The league's own rostered_outs (Yahoo's status on its team page) it decided on; none
+    # when its pages could not be read or its trend calls were spent first.
+    rostered: tuple[Event, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -489,7 +493,14 @@ def decide_pass(
             () if asking.failed else tuple((c.agent.yahoo_id, _adds(c, trends)) for c in on_trends)
         )
         decided.append(
-            LeagueDecision(read.league, decision, evidence, trends_asked=settled, trend_call=call)
+            LeagueDecision(
+                read.league,
+                decision,
+                evidence,
+                trends_asked=settled,
+                trend_call=call,
+                rostered=own,
+            )
         )
     return events + tuple(rostered.values()) + tuple(offered.values()), tuple(decided)
 
@@ -1243,7 +1254,7 @@ class AddsWatcher:
                         out.inputs = replace(out.inputs, projections=projections.value)
                 reads = list(out.inputs.leagues)
                 out.read = len(reads) - len(reused)
-                self._known(reads, out.events)
+                self._known(decided)
                 if len(decided) < len(reads):
                     out.inputs = replace(out.inputs, decide_first=len(decided))
                     out.unread += [(r.league.league_id, YIELDED) for r in reads[len(decided) :]]
@@ -1328,16 +1339,19 @@ class AddsWatcher:
         self._count_failures(ours, failed, base.at, base.fdate)
         return reads, reused
 
-    def _known(self, reads: Sequence[LeagueRead], events: Sequence[Event]) -> None:
-        """Each league's kept read gets the marks of every event the pass decided on it, a
-        ``rostered_out`` among them (raised from the team page after the list's marks were
-        taken; a team page is never read without its list), so the ``starter_out`` the same
-        absence becomes later in the night, with the same who gains, reads no list again."""
-        seen = _marks(events)
-        for r in reads:
-            kept = self._reads.get(r.league.league_id)
-            if kept is not None:
-                self._reads[r.league.league_id] = replace(kept, marks=kept.marks | seen)
+    def _known(self, decided: Sequence[LeagueDecision]) -> None:
+        """Each league that decided gets the marks of its own ``rostered_out``s on its kept
+        read (raised from its team page after the list's marks were taken; a team page is
+        never read without its list), so the ``starter_out`` the same absence becomes later
+        in the night, with the same who gains, reads no list again there. A league that
+        never decided on the absence (it does not roster him, or a lineup check stopped the
+        pass first) gets none: there the starter_out is new and reads its list."""
+        for d in decided:
+            kept = self._reads.get(d.league.league_id)
+            if d.rostered and kept is not None:
+                self._reads[d.league.league_id] = replace(
+                    kept, marks=kept.marks | _marks(d.rostered)
+                )
 
     def _night_reads(self, fdate: date) -> None:
         """A new fantasy date starts with no kept read and no failure."""
