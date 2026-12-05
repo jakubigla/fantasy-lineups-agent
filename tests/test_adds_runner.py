@@ -58,6 +58,7 @@ from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.hints import HintStore
 from lineups_agent.engine.trends import TrendRule
+from lineups_agent.engine.validate import NO_SOURCE
 from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.models import (
     AddAnswer,
@@ -698,6 +699,70 @@ def test_a_night_recorded_before_the_score_by_period_replays_without_it(home):
     assert recorded.inputs.games == (
         replace(parse_boxscore(BOX), home_periods=(), away_periods=()),
     )
+
+
+def _recorded_sources(home, sources: list | None) -> None:
+    """The night's recorded answer with ``sources`` as given; None: no key, as recorded
+    before Claude was asked for sources."""
+    [path] = (home / "nights" / FDATE.isoformat()).glob("*/result.json")
+    out = json.loads(path.read_text())
+    if sources is None:
+        del out["answers"][LID]["sources"]
+    else:
+        out["answers"][LID]["sources"] = sources
+    path.write_text(json.dumps(out))
+
+
+PREDATES = " (the night's answer predates cited sources: not checked)  [same as the night]"
+
+
+def test_a_replayed_answer_recorded_before_sources_skips_only_the_source_check(home):
+    World(home).run()
+    _recorded_sources(home, None)
+    passes = replay(home / "nights", FDATE, ())
+    ((recorded, (d,)),) = passes
+    assert recorded.unsourced == frozenset({LID})
+    assert (d.decision.add.yahoo_id, d.decision.drop.yahoo_id) == (KUZMA, NESMITH)
+    assert d.decision.problems == () and d.decision.source_unchecked
+    (line,) = replay_lines(passes)
+    assert " would add Kyle Kuzma " in line and line.endswith(PREDATES)
+
+
+def test_a_replayed_answer_recorded_before_sources_still_gets_every_other_check(home):
+    World(home).run()
+    _recorded_sources(home, None)
+    [path] = (home / "nights" / FDATE.isoformat()).glob("*/result.json")
+    out = json.loads(path.read_text())
+    out["answers"][LID]["drop_id"] = "1"  # nobody on the roster
+    path.write_text(json.dumps(out))
+    passes = replay(home / "nights", FDATE, ())
+    ((_, (d,)),) = passes
+    assert d.decision.add is None and d.decision.problems == ("drop 1 is not on the roster",)
+    (line,) = replay_lines(passes)
+    assert "the night's answer predates cited sources: not checked" in line
+
+
+def test_a_replayed_answer_recorded_with_no_sources_is_still_rejected(home):
+    World(home).run()
+    _recorded_sources(home, [])
+    passes = replay(home / "nights", FDATE, ())
+    ((recorded, (d,)),) = passes
+    assert recorded.unsourced == frozenset()
+    assert d.decision.add is None and d.decision.problems == (NO_SOURCE,)
+    assert not d.decision.source_unchecked
+    (line,) = replay_lines(passes)
+    assert "no source backs it" in line and "predates cited sources" not in line
+
+
+def test_a_replay_with_claude_checks_the_sources_of_a_night_recorded_before_them(home):
+    World(home).run()
+    _recorded_sources(home, None)
+    unsourced = Adviser(replace(ANSWER, sources=()))
+    passes = replay(home / "nights", FDATE, (), unsourced, timeout_s=5)
+    ((recorded, (d,)),) = passes
+    assert recorded.unsourced == frozenset({LID}) and len(unsourced.packets) == 1
+    assert d.decision.problems == (NO_SOURCE,) and not d.decision.source_unchecked
+    assert "predates cited sources" not in replay_lines(passes)[0]
 
 
 def test_a_broken_recording_is_skipped_on_restart(home):

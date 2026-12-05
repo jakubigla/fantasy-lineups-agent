@@ -70,7 +70,7 @@ import logging
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, tzinfo
@@ -188,6 +188,8 @@ SKIP = "adds_skip"  # event kind: a league not read again tonight, its team page
 SKIP_AFTER = 2  # the same parse failure of a team page this many passes in a row: skipped
 TEAM_EVERY = 2  # a kept team page is read again after this many ``[adds] reread_minutes``
 _IN = "inputs.json.gz"
+# A replay line whose answer was recorded before Claude cited sources (no source check).
+UNCHECKED_NOTE = " (the night's answer predates cited sources: not checked)"
 _OUT = "result.json"
 _REQUESTS = "requests.json"
 
@@ -319,6 +321,9 @@ class RecordedPass:
     inputs: PassInputs
     answers: Mapping[str, AddAnswer | NoAnswer]  # what Claude said, per league asked
     decisions: tuple[dict, ...]  # what the night decided, as recorded
+    # Leagues whose answer was recorded with no ``sources`` key: before Claude cited any (a
+    # no-answer has none either, and nothing to check).
+    unsourced: frozenset[str] = frozenset()
 
 
 # --- the decision, shared by the night and the replay ------------------------------------
@@ -380,6 +385,7 @@ def decide_pass(
     must_yield: Callable[[], bool] | None = None,
     projections: Callable[[], BbmProjections | None] | None = None,
     previous: Sequence[NbaBoxScore] = (),
+    unsourced: Collection[str] = (),
 ) -> tuple[tuple[Event, ...], tuple[LeagueDecision, ...]]:
     """Each league's decision on ``inputs``, with ``history`` (the season's earlier box
     scores, every team's) and ``previous`` (last season's) for the events and the league-size
@@ -388,7 +394,9 @@ def decide_pass(
     pass there (a lineup check is due): only the leagues before it are decided, as they are
     when ``inputs.decide_first`` says the night stopped there. It is asked again after an
     add call's BBM read, before Claude: true stops the pass there too. ``projections`` gives BBM's
-    projections to an add call (the night's reader); a replay gives the recorded ones."""
+    projections to an add call (the night's reader); a replay gives the recorded ones.
+    ``unsourced``: leagues whose answer is a recorded one kept before Claude cited sources, given
+    no source check (a replay's only)."""
     tz = inputs.at.tzinfo
     assert tz is not None
     pages: list[tuple[LeagueRead, TeamPage, list[FreeAgent]] | tuple[LeagueRead, str]] = []
@@ -481,6 +489,7 @@ def decide_pass(
                 projections=projections or (lambda: inputs.projections),
                 must_yield=must_yield,
                 lines=lines,
+                check_source=lid not in unsourced,
             )
         except Yielded:  # a check came due during the BBM read: no call
             break
@@ -742,7 +751,8 @@ def load_night(nights: Path, fdate: date) -> list[RecordedPass]:
         inputs = _inputs_from(json.loads(gzip.decompress((folder / _IN).read_bytes())), folder)
         out = json.loads((folder / _OUT).read_text(encoding="utf-8"))
         answers = {lid: _answer_from(lid, raw) for lid, raw in out["answers"].items()}
-        passes.append(RecordedPass(folder, inputs, answers, tuple(out["decisions"])))
+        unsourced = frozenset(lid for lid, raw in out["answers"].items() if "sources" not in raw)
+        passes.append(RecordedPass(folder, inputs, answers, tuple(out["decisions"]), unsourced))
     return passes
 
 
@@ -781,7 +791,8 @@ def replay(
     timeout_s: int = 180,
 ) -> list[tuple[RecordedPass, tuple[LeagueDecision, ...]]]:
     """Each recorded pass of ``fdate`` decided again: with ``adviser`` (the real add call),
-    else with the answers Claude gave that night, which gives the night's decisions back.
+    else with the answers Claude gave that night, which gives the night's decisions back; an
+    answer of the night's kept before Claude cited sources gets every check but the source one.
     ``history`` is the box scores now, of this season and last; each pass uses only the
     games it had."""
     out = []
@@ -798,7 +809,14 @@ def replay(
             )
         then = [found[g] for g in recorded.inputs.history_ids if g in found]
         before = [found[g] for g in recorded.inputs.previous_ids if g in found]
-        _, decided = decide_pass(recorded.inputs, then, asked, timeout_s=timeout_s, previous=before)
+        _, decided = decide_pass(
+            recorded.inputs,
+            then,
+            asked,
+            timeout_s=timeout_s,
+            previous=before,
+            unsourced=() if adviser else recorded.unsourced,
+        )
         out.append((recorded, decided))
     return out
 
@@ -1956,7 +1974,7 @@ class _Outcome:
 
 def replay_lines(passes: Sequence[tuple[RecordedPass, Sequence[LeagueDecision]]]) -> list[str]:
     """What a replay decided, pass by pass, each line saying whether the night decided the
-    same (the same add and drop)."""
+    same (the same add and drop), and whether a source check could not be replayed."""
     lines = []
     for recorded, decided in passes:
         at = recorded.inputs.at.strftime("%H:%M")
@@ -1972,5 +1990,6 @@ def replay_lines(passes: Sequence[tuple[RecordedPass, Sequence[LeagueDecision]]]
                 verdict = "the night decided nothing here"
             else:
                 verdict = "the night: " + decision_line(at, then)
-            lines.append(f"{decision_line(at, now)}  [{verdict}]")
+            note = UNCHECKED_NOTE if d.decision.source_unchecked else ""
+            lines.append(f"{decision_line(at, now)}{note}  [{verdict}]")
     return lines
