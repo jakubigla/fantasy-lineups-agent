@@ -1374,3 +1374,16 @@ def test_a_league_yahoo_did_not_read_tonight_opens_on_tonight_though_history_hol
     (v,) = cp.leagues
     assert v.unread and v.judge_tab(cp.today) == "history"
     assert v.tab(None, cp.today) == "tonight" and v.tab("history", cp.today) == "history"
+
+
+def test_an_open_lineup_on_tonight_keeps_the_page_on_tonight_though_history_holds_an_add(store):
+    """Last night's add is open under History and tonight added nobody, but a lineup change
+    waits to be judged on Tonight: the page opens there."""
+    decision(store, "2001", None, add=ADD, fdate="2026-12-03")
+    decision(store, "2001", NO_GAIN, fdate="2026-12-04", minutes=5)
+    log(store, "plan_detail", detail([SIT, START], league="2001"), account="roto")
+    cp = build(store)
+    (v,) = cp.leagues
+    assert (v.adds, len(v.lineup), v.unread) == ((), 1, False)
+    assert (v.to_judge_on("tonight", cp.today), v.to_judge_on("history", cp.today)) == (1, 1)
+    assert v.judge_tab(cp.today) == "tonight" and v.tab(None, cp.today) == "tonight"
