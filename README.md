@@ -156,7 +156,7 @@ touch only local files, never Yahoo.
 | `last_night` | The latest nightly summary |
 | `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 | `open_dashboard` | Open the cockpit in your browser (starting its local server if needed) and return its URL |
-| `who_gains` | Who gained when a regular was out, best first, from this season's box scores and last season's at half weight, with his sample, its confidence, and your hints |
+| `who_gains` | Who gained when a regular was out, best first by 9-cat value shrunk by sample, from this season's box scores and last season's at half weight, then teammates at his position with no games without him yet, with his sample, its confidence, and your hints |
 | `add_hint`, `list_hints`, `remove_hint` | Your own "X out, Y gains", shown beside the learned ones until either player leaves the team |
 
 Notes work from the terminal too:
@@ -324,8 +324,13 @@ season's games it holds (`history: last season: 812/1230`).
 From them it keeps a who-gains map: for each regular (20 minutes a game over at least 3 games this
 season), the 5 teammates on his team now who gained most in the games he missed, against those he
 played, in minutes, usage and the 9 categories. Each season is weighed by its own sample, last
-season's games at half, and only games both played for the team count. The day pass rebuilds it
-whole once the backfill added finals; `who_gains` in chat reads it, with your own hints beside it.
+season's games at half, and only games both played for the team count. They rank by fantasy
+value: each category's gain over its spread across the league's regulars this season (FG% and FT%
+by the shots made above the league's rate, so by attempts; turnovers against), shrunk by the
+sample n as n / (n + 5), so 4 games count for less than 25. After them come up to 2 teammates at
+his position (the one NBA.com lists most often over his starts) with no games without him yet,
+such as one who joined since, by minutes. The day pass rebuilds it whole once the backfill added
+finals; `who_gains` in chat reads it, with your own hints beside it.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
 registered with the guard, posted once (a rejected save once more at most), and re-read on

@@ -509,18 +509,19 @@ def test_who_gains_returns_the_learned_teammates_best_first_and_the_owners_hint(
 
     r = cs.who_gains("Wendell Carter Jr.")
     (entry,) = r["map"]
-    assert (entry["player"], entry["team"], entry["basis"]) == (
+    assert (entry["player"], entry["team"], entry["position"], entry["basis"]) == (
         "Wendell Carter Jr.",
         "ORL",
+        None,
         "learned",
     )
     assert [line.split(":")[0] for line in entry["lines"]] == [
-        "Goga Bitadze",
-        "Nikola Vučević",
-        "Franz Wagner",
-        "Jonathan Isaac",
+        "Goga Bitadze (learned)",
+        "Nikola Vučević (learned)",
+        "Franz Wagner (learned)",
+        "Jonathan Isaac (learned)",
     ]
-    assert entry["lines"][0].startswith("Goga Bitadze: +")
+    assert entry["lines"][0].startswith("Goga Bitadze (learned): value +")
     assert "this season and 3 (vs 7 with) last season, at half weight" in entry["lines"][0]
     assert entry["sample"] == {
         "this_season": {"missed": 4, "played": 6},
@@ -538,7 +539,13 @@ def test_who_gains_says_when_a_player_is_no_regular_or_has_no_sample(monkeypatch
     bench = cs.who_gains("Goga Bitadze")
     assert bench["map"] == [] and "not a regular" in bench["message"]
     (franz,) = cs.who_gains("franz wagner")["map"]
-    assert franz["basis"] == "position" and franz["lines"] == []
+    assert franz["basis"] == "position"
+    assert franz["lines"] == [
+        "Wendell Carter Jr. (position, no start in either season): 30.0 min per game this "
+        "season, no games without Franz Wagner yet",
+        "Nikola Vučević (position, no start in either season): 27.2 min per game this season, "
+        "no games without Franz Wagner yet",
+    ]
     assert franz["message"] == (
         "no sample to learn from: Franz Wagner: 0 games missed, 10 played this season, "
         "0 games missed, 10 played last season (needs 3 of each)"

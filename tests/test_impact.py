@@ -15,14 +15,20 @@ from pathlib import Path
 import pytest
 
 from lineups_agent.engine.impact import (
+    MAP_BACKUPS,
     MAP_TOP,
     ImpactSettings,
+    Spreads,
     beneficiaries,
     current_rosters,
+    fantasy_value,
+    league_spreads,
+    shrink,
     standing_map,
+    start_positions,
     unavailable,
 )
-from lineups_agent.models import Beneficiaries, Gain, NbaBoxScore, NbaGame, NbaPlayerLine
+from lineups_agent.models import Backup, Beneficiaries, Gain, NbaBoxScore, NbaGame, NbaPlayerLine
 from lineups_agent.signals.nba_live import parse_boxscore
 
 ORL = tuple(
@@ -131,7 +137,19 @@ def test_the_recorded_lines_read_for_claude():
 
 DAY0 = datetime(2026, 10, 21, 23, 0, tzinfo=UTC)
 STAR, BACKUP, WING, OTHER = 1, 2, 3, 4
-NAMES = {STAR: "Star", BACKUP: "Backup", WING: "Wing", OTHER: "Other", 5: "Newcomer", 6: "Gone"}
+STARTER, BENCH, CENTER, ROOKIE = 7, 8, 9, 10
+NAMES = {
+    STAR: "Star",
+    BACKUP: "Backup",
+    WING: "Wing",
+    OTHER: "Other",
+    5: "Newcomer",
+    6: "Gone",
+    STARTER: "Starter",
+    BENCH: "Bench",
+    CENTER: "Center",
+    ROOKIE: "Rookie",
+}
 
 
 def line(
@@ -767,9 +785,16 @@ def test_the_map_has_each_regular_on_a_roster_now_with_his_top_teammates_and_sam
     assert (star_.person_id, star_.team) == (STAR, "AAA")
     assert (star_.missed, star_.played, star_.past_missed, star_.past_played) == (3, 5, 4, 6)
     assert star_.confidence == "medium"  # 3 + 0.5 x 4
-    whole = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
+    spreads = league_spreads(this, FLAT)
+    whole = beneficiaries(
+        this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last, spreads=spreads
+    )
     assert [g.name for g in whole.gains] == ["Backup", "Newcomer", "Wing"]
     assert star_.found == replace(whole, gains=whole.gains[:2])
+    # Points spread over the two regulars (Star 20, Wing 10 a game): 5. Backup +8 pts is
+    # 1.6, shrunk over 3 + 0.5 x 4 = 5 games: 1.6 x 5 / 10.
+    backup = star_.found.gains[0]
+    assert (backup.value, backup.shrunk) == pytest.approx((1.6, 0.8))
     assert (wing.found.basis, wing.missed, wing.played, wing.confidence) == (
         "position",
         0,
@@ -921,3 +946,295 @@ def test_a_player_traded_mid_season_shows_only_on_his_new_team():
     assert "Other" not in by_name(star_.found)
     traded = beneficiaries(this, "AAA", {OTHER: "Other"}, previous=last)
     assert traded.note == "Other is no longer on AAA's roster"
+
+
+# --- the value of a gain: 9 categories over the league's spreads, shrunk by sample ------------
+
+
+def test_the_spreads_are_over_this_seasons_regulars_per_game_played():
+    """Starter and Bench are regulars, Rookie (10 min) is not. Per game: Starter 10 pts,
+    4/8 FG, 2/2 FT, 1 to; Bench 20 pts, 8/10 FG, 4/5 FT, 3 to. Rates over the regulars:
+    FG 36/54, FT 18/21. Made above the rate per game: FG 4 - 2/3 x 8 = -4/3 and
+    8 - 2/3 x 10 = 4/3; FT 2 - 6/7 x 2 = 2/7 and 4 - 6/7 x 5 = -2/7."""
+
+    def rows(d: int) -> tuple[NbaPlayerLine, ...]:
+        return (
+            line(STARTER, 30, points=10, fgm=4, fga=8, ftm=2, fta=2, turnovers=1),
+            line(BENCH, 25, points=20, fgm=8, fga=10, ftm=4, fta=5, turnovers=3),
+            line(ROOKIE, 10, points=30),
+        )
+
+    games = [game(d, *rows(d)) for d in range(3)]
+    games += [games[0], game(9, line(STARTER, 30, points=99), status=2)]  # twice; not final
+    s = league_spreads(games)
+    assert (s.points, s.turnovers, s.assists) == pytest.approx((5.0, 1.0, 0.0))
+    assert (s.fg_rate, s.ft_rate) == pytest.approx((36 / 54, 18 / 21))
+    assert (s.fg, s.ft) == pytest.approx((4 / 3, 2 / 7))
+    assert league_spreads(games[:2]) == Spreads()  # 2 games played: nobody is a regular yet
+    assert league_spreads([]) == Spreads()
+
+
+def gain(**deltas) -> Gain:
+    fields = {
+        "person_id": BENCH,
+        "name": "Bench",
+        "games_without": 4,
+        "games_with": 6,
+        "confidence": "low",
+        "minutes": 0.0,
+        "usage": None,
+        "points": 0.0,
+        "rebounds": 0.0,
+        "assists": 0.0,
+        "steals": 0.0,
+        "blocks": 0.0,
+        "threes": 0.0,
+        "turnovers": 0.0,
+        "fg_pct": None,
+        "ft_pct": None,
+        **deltas,
+    }
+    return Gain(**fields)
+
+
+SPREADS = Spreads(
+    points=5.0,
+    rebounds=2.5,
+    assists=2.0,
+    steals=0.4,
+    blocks=0.5,
+    threes=1.0,
+    turnovers=0.8,
+    fg=0.7,
+    ft=0.35,
+    fg_rate=0.5,
+    ft_rate=0.8,
+)
+
+
+def test_the_value_sums_each_categorys_delta_over_its_spread_turnovers_against():
+    g = gain(
+        points=4.0,
+        rebounds=1.0,
+        assists=3.0,
+        steals=0.2,
+        blocks=-0.5,
+        threes=0.5,
+        turnovers=0.4,
+        fgm=2.0,
+        fga=3.0,  # 2 - 0.5 x 3 = 0.5 made above the rate
+        ftm=1.0,
+        fta=2.0,  # 1 - 0.8 x 2 = -0.6
+    )
+    by_hand = 4 / 5 + 1 / 2.5 + 3 / 2 + 0.2 / 0.4 - 0.5 / 0.5 + 0.5 / 1 - 0.4 / 0.8
+    by_hand += 0.5 / 0.7 - 0.6 / 0.35
+    assert fantasy_value(g, SPREADS) == pytest.approx(by_hand)
+    # A category with no spread counts nothing.
+    assert fantasy_value(g, Spreads(points=5.0)) == pytest.approx(0.8)
+
+
+def test_a_percentage_counts_by_its_attempts():
+    """The same +50 FG% points: on one attempt a game it is 0.5 made, on four it is 2."""
+    few = gain(fg_pct=0.5, fgm=0.5, fga=0.0)
+    many = gain(fg_pct=0.5, fgm=2.0, fga=0.0)
+    assert fantasy_value(few, SPREADS) == pytest.approx(0.5 / 0.7)
+    assert fantasy_value(many, SPREADS) == pytest.approx(2 / 0.7)
+    # More shots at the league's rate moves nothing.
+    assert fantasy_value(gain(fgm=1.0, fga=2.0), SPREADS) == pytest.approx(0.0)
+
+
+def test_shrink_pulls_a_value_toward_zero_by_its_sample():
+    assert shrink(2.0, 4, 5) == pytest.approx(2 * 4 / 9)
+    assert shrink(2.0, 25, 5) == pytest.approx(2 * 25 / 30)
+    assert gain(games_without=4, games_with=6, past_without=5, past_with=9).sample() == 6.5
+
+
+def small_and_large(d: int) -> list[NbaPlayerLine]:
+    """Star misses days 0-24 and plays 25-49. Bench plays all 50: 10 min and 4 pts with him,
+    12 min and 8 pts without. Rookie is held out injured but for days 21-28: 4 games on each
+    side, 10 min and 4 pts with Star, 20 min and 8 pts without."""
+    missed = d < 25
+    rookie = (
+        line(ROOKIE, 20 if missed else 10, points=8 if missed else 4)
+        if 21 <= d <= 28
+        else line(ROOKIE, status="INACTIVE")
+    )
+    return [
+        star(d, missed),
+        line(BENCH, 12 if missed else 10, points=8 if missed else 4),
+        rookie,
+    ]
+
+
+def test_a_small_sample_ranks_below_a_large_one_of_equal_per_game_value():
+    """Both gain +4 pts a game: 4 / 2 = 2.0 with a points spread of 2. Rookie's raw delta is
+    larger (+10 min against +2), but his 4 games shrink it to 2 x 4 / 9 = 0.889; Bench's 25
+    keep 2 x 25 / 30 = 1.667. By minutes, Rookie would come first."""
+    games = [game(d, *small_and_large(d)) for d in range(50)]
+    spreads = Spreads(points=2.0)
+    result = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT, spreads=spreads)
+    bench, rookie = result.gains
+    assert (bench.name, rookie.name) == ("Bench", "Rookie")
+    assert (rookie.minutes, rookie.points, rookie.games_without) == pytest.approx((10, 4, 4))
+    assert (bench.minutes, bench.points, bench.games_without) == pytest.approx((2, 4, 25))
+    assert bench.value == pytest.approx(rookie.value) == pytest.approx(2.0)
+    assert (bench.shrunk, rookie.shrunk) == pytest.approx((2 * 25 / 30, 2 * 4 / 9))
+    unvalued = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT)
+    assert [g.name for g in unvalued.gains] == ["Rookie", "Bench"]
+    assert unvalued.gains[0].value is None
+
+
+def test_a_small_sample_with_a_larger_value_still_ranks_below():
+    """Rookie +6 pts: 3.0, shrunk 3 x 4 / 9 = 1.333, under Bench's 1.667."""
+    games = [
+        game(d, *(replace(r, points=10) if r.person_id == ROOKIE and d < 25 else r for r in rows))
+        for d in range(50)
+        for rows in [small_and_large(d)]
+    ]
+    result = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT, spreads=Spreads(points=2.0))
+    assert [(g.name, g.value) for g in result.gains] == [
+        ("Bench", pytest.approx(2.0)),
+        ("Rookie", pytest.approx(3.0)),
+    ]
+
+
+def starter_and_bench(d: int) -> list[NbaPlayerLine]:
+    """Star misses days 5-9. Starter: 33 min, 10 pts, 5 ast, 5/10 FG with him; 34 min,
+    14 pts, 8 ast, 6/12 FG without. Bench: 10 min, 4 pts, 1 reb, 1/3 FG with him; 22 min,
+    7 pts, 3 reb, 2/6 FG without."""
+    if d >= 5:
+        starter = line(STARTER, 34, points=14, assists=8, fgm=6, fga=12)
+        bench = line(BENCH, 22, points=7, rebounds=3, fgm=2, fga=6)
+    else:
+        starter = line(STARTER, 33, points=10, assists=5, fgm=5, fga=10)
+        bench = line(BENCH, 10, points=4, rebounds=1, fgm=1, fga=3)
+    return [star(d, d >= 5), starter, bench]
+
+
+def test_a_starter_whose_gain_is_assists_and_usage_outranks_a_bench_player_with_more_minutes():
+    """With SPREADS (rate 0.5): Starter +4 pts, +3 ast, FG made above the rate
+    +1 - 0.5 x 2 = 0: 4/5 + 3/2 = 2.3. Bench +3 pts, +2 reb, FG +1 - 0.5 x 3 = -0.5:
+    3/5 + 2/2.5 - 0.5/0.7 = 0.686. Both over 5 games, shrunk by 5 / 10."""
+    games = [game(d, *starter_and_bench(d)) for d in range(10)]
+    result = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT, spreads=SPREADS)
+    starter, bench = result.gains
+    assert (starter.name, bench.name) == ("Starter", "Bench")
+    assert (starter.minutes, bench.minutes) == pytest.approx((1, 12))
+    assert starter.usage == pytest.approx(12 / 34 - 10 / 33)  # +0.05 FGA a minute
+    assert (starter.value, bench.value) == pytest.approx((2.3, 0.6 + 0.8 - 0.5 / 0.7))
+    assert (starter.shrunk, bench.shrunk) == pytest.approx((1.15, (0.6 + 0.8 - 0.5 / 0.7) / 2))
+    assert result.lines()[0] == (
+        "Starter (learned): value +1.15 (9-cat +2.30, shrunk for 5 games): +1.0 min, "
+        "+4.0 pts, +0.0 reb, +3.0 ast, +0.0 3pm, +0.0 stl, +0.0 blk, +0.0 to, +0.0 fg%, "
+        "+0.05 usage/min per game over 5 games without Star (vs 5 with), medium confidence"
+    )
+    unvalued = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT)
+    assert [g.name for g in unvalued.gains] == ["Bench", "Starter"]
+
+
+def test_one_game_of_sample_reads_as_one():
+    g = replace(gain(games_without=1, games_with=1), value=1.0, shrunk=1 / 6)
+    assert "shrunk for 1 game)" in Beneficiaries(("Star",), "learned", (g,), "").lines()[0]
+
+
+# --- positions and the position backups -------------------------------------------------------
+
+
+def started(pid: int, position: str, minutes: float = 30) -> NbaPlayerLine:
+    return replace(line(pid, minutes), starter=True, position=position)
+
+
+def test_a_position_is_the_one_listed_most_often_over_his_starts_in_either_season():
+    this = [
+        game(0, started(STAR, "C"), started(WING, "SF"), line(BENCH, 20)),
+        game(1, started(STAR, "PF"), started(WING, "SG")),
+        game(2, started(STAR, "C")),
+    ]
+    last = last_season([game(d, started(STAR, "PF"), started(WING, "SF")) for d in range(3)])
+    # Star: PF 4 (1 this season, 3 last), C 2. Wing: SF 4. Bench: no start.
+    assert start_positions([*this, *last]) == {STAR: "PF", WING: "SF"}
+    # A tie goes to his latest start's.
+    assert start_positions(this[:2]) == {STAR: "PF", WING: "SG"}
+    assert start_positions([this[0], this[0]]) == {STAR: "C", WING: "SF"}  # one game
+
+
+def backups_season(d: int) -> list[NbaPlayerLine]:
+    """Star (C) plays every game: no split, so every teammate with minutes is a candidate.
+    Wing (SF) 30 min, Starter (PG) 28, Center (C) 12, Backup (PF-C on a later start) 8,
+    Rookie (no start) 20, Bench (C) never plays."""
+    return [
+        started(STAR, "C", 32),
+        started(WING, "SF") if d == 0 else line(WING, 30),
+        started(STARTER, "PG", 28) if d == 0 else line(STARTER, 28),
+        started(CENTER, "C", 12) if d == 0 else line(CENTER, 12),
+        line(ROOKIE, 20),
+        line(BENCH, status="ACTIVE", reason="DNP_COACH"),
+    ]
+
+
+def test_a_regular_with_no_sample_gets_the_teammates_at_his_position_by_minutes():
+    this = [game(d, *backups_season(d)) for d in range(6)]
+    entries, _ = standing_map(this, settings=FLAT)
+    star_ = next(e for e in entries if e.player == "Star")
+    assert (star_.found.basis, star_.found.gains, star_.position) == ("position", (), "C")
+    # Center matches; Rookie, with no start in either season, comes after him though he plays
+    # more; Wing (F) and Starter (G) are at other positions; Bench never played.
+    assert star_.found.backups == (
+        Backup(CENTER, "Center", "C", 12.0, 0, 0),
+        Backup(ROOKIE, "Rookie", None, 20.0, 0, 0),
+    )
+    assert star_.found.lines() == (
+        "Center (position, C): 12.0 min per game this season, no games without Star yet",
+        "Rookie (position, no start in either season): 20.0 min per game this season, "
+        "no games without Star yet",
+    )
+
+
+def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
+    this = [game(d, *backups_season(d)) for d in range(6)]
+    this = [
+        replace(b, players=(*b.players, line(OTHER, 25), line(5, 22))) for b in this
+    ]  # Other (F-C) and Newcomer (C), both from starts last season elsewhere
+    last = last_season(
+        [game(d, started(OTHER, "F-C"), started(5, "C"), team="BBB") for d in range(3)]
+    )
+    (star_, *_), _ = standing_map(this, last, settings=FLAT)
+    assert MAP_BACKUPS == 2
+    assert [(b.name, b.position) for b in star_.found.backups] == [
+        ("Other", "F-C"),
+        ("Newcomer", "C"),
+    ]
+
+
+def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_gains():
+    """Last season Star missed 4 games, Backup filling in; Center joined this season, and
+    Star has missed none since: Center has no game without him."""
+    this = [
+        game(d, started(STAR, "C", 32), line(BACKUP, 10), started(CENTER, "C", 14), line(WING, 30))
+        for d in range(8)
+    ]
+    last = last_season(
+        [
+            game(d, star(d, d >= 6), line(BACKUP, 25 if d >= 6 else 10, points=9), line(WING, 30))
+            for d in range(10)
+        ]
+    )
+    entries, _ = standing_map(this, last, settings=FLAT)
+    star_ = next(e for e in entries if e.player == "Star")
+    assert [g.name for g in star_.found.gains] == ["Backup", "Wing"]
+    assert star_.found.backups == (Backup(CENTER, "Center", "C", 14.0, 0, 0),)
+    assert star_.found.lines()[-1] == (
+        "Center (position, C): 14.0 min per game this season, no games without Star yet"
+    )
+
+
+def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
+    """Star misses days 5-7; Rookie arrives on day 6: 2 games without him, none with."""
+    this = season(range(5, 8), 8, lambda d: line(ROOKIE, 18) if d >= 6 else None)
+    (star_, *_), _ = standing_map(this, settings=FLAT)
+    (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
+    assert (rookie.games_without, rookie.past_without) == (2, 0)
+    assert star_.found.lines()[-1] == (
+        "Rookie (position, no start in either season): 18.0 min per game this season, "
+        "no split to learn from: 2 games without Star this season, 0 last season"
+    )

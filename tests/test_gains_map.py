@@ -67,8 +67,18 @@ def test_the_map_is_built_from_both_seasons_and_read_by_name(stores):
     assert (bitadze.past_without, bitadze.past_with) == (3, 7)
     # Vučević joined this season: no last-season sample.
     assert (vucevic.games_without, vucevic.past_without, vucevic.past_with) == (4, 0, 0)
-    assert e.found.lines()[0].startswith("Goga Bitadze: +")
+    assert e.found.lines()[0].startswith("Goga Bitadze (learned): value +")
+    assert (bitadze.shrunk, bitadze.value) == pytest.approx(
+        (bitadze.value * 5.5 / 10.5, bitadze.value)
+    )  # 4 + 0.5 x 3 games
+    assert e.found.backups == ()  # every teammate has a learned gain
     assert built.rosters()["goga bitadze"] == {"ORL"}
+    # Franz Wagner never missed a game: his teammates by minutes, no start for anyone.
+    (franz,) = built.find("Franz Wagner")
+    assert [(b.name, b.minutes, b.position) for b in franz.entry.found.backups] == [
+        ("Wendell Carter Jr.", 30.0, None),
+        ("Nikola Vučević", pytest.approx(27.2), None),
+    ]
     assert built.find("Moritz Wagner") == [] and built.find("Goga Bitadze") == []
 
 
@@ -136,6 +146,9 @@ def test_rows_of_another_layout_or_unreadable_read_as_absent(stores, monkeypatch
         db.execute("UPDATE who_gains SET body = '{}' WHERE person_id = ?", (WCJ,))
     assert built.find("Wendell Carter Jr.") == []
     assert built.find("Franz Wagner")
+    # The stamp names every stored field, the value's and the position backups' among them,
+    # so a map written before them reads as absent and is rebuilt.
+    assert all(f'"{f}"' in gains_map._LAYOUT for f in ("shrunk", "backups", "position"))
     monkeypatch.setattr(gains_map, "_LAYOUT", "an older layout")
     assert built.empty() and built.find("Franz Wagner") == []
 
