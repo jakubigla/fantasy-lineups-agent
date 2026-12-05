@@ -464,6 +464,12 @@ def _status() -> int:
         f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups{shut}"
     )
     _sources_line(a.get("sources"))
+    past = a.get("last_season")
+    if past is None:
+        print("history: last season: no day pass has reached it yet")
+    else:
+        error = f" (last error: {past['error']})" if past["error"] else ""
+        print(f"history: last season: {past['held']}/{past['of']}{error}")
     c = r["chrome"]
     tested = f"the browser tests last passed on Chrome {c['tested_major']}"
     if not c["version"]:

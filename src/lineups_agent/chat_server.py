@@ -23,6 +23,7 @@ from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.notes import Note, NotesStore
 from lineups_agent.scheduler import fantasy_date
 from lineups_agent.signals import health
+from lineups_agent.signals.nba_history import GAMES_PER_SEASON
 from lineups_agent.state import StateStore, watch_pages
 
 HEARTBEAT_MAX_AGE_S = 300
@@ -203,7 +204,8 @@ def status() -> dict:
     """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
     adds watch passes' Yahoo pages today against the roto budget and the lineups' reserve
     (``watch_shut_out``: the reserve leaves the watch passes no page today),
-    what each post source gave the last watch pass that read them,
+    what each post source gave the last watch pass that read them, how far the box-score
+    history holds last season (``last_season``: games held of 1230, the last error),
     the Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
     try:
         cfg = load_config()
@@ -224,6 +226,7 @@ def status() -> dict:
             used = store.count("claude", today)
             adds_used = store.count("claude_adds", today)
             last_watch = store.value("adds:last_pass")
+            last_backfill = store.value("adds:backfill")
             day = now.astimezone(local).date()  # the page counters' day
             cap = cfg.limits.yahoo_daily_pages
             reserve = store.lineup_reserve(
@@ -266,6 +269,7 @@ def status() -> dict:
             "last_watch_pass": json.loads(last_watch) if last_watch else None,
             "pages": pages,
             "sources": sources,
+            "last_season": _last_season(last_backfill),
         },
         "chrome": {
             "version": chrome,
@@ -273,6 +277,20 @@ def status() -> dict:
             "untested": tested_chrome.untested(chrome) if chrome else None,
         },
         "alerts": alerts,
+    }
+
+
+def _last_season(record: str | None) -> dict | None:
+    """The previous season's games held, of ``GAMES_PER_SEASON``, and the last run's
+    error, from the day pass's last backfill record; None before one reached it."""
+    past = json.loads(record).get("past") if record else None
+    if not isinstance(past, dict):
+        return None
+    return {
+        "season": past.get("season"),
+        "held": past.get("held", 0),
+        "of": GAMES_PER_SEASON,
+        "error": past.get("error"),
     }
 
 

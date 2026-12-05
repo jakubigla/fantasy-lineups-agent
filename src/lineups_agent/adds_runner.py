@@ -151,6 +151,9 @@ POSTS_WINDOW = timedelta(hours=12)  # posts older than this are no longer passed
 # cites. The answer keeps the whole log, which its citations are checked against.
 WEB_KEPT = 60
 BACKFILL_MAX_GAMES = 100  # per day pass, at one game a second
+# The previous season's games, per day pass, once this season has no final left to fetch:
+# its 1230 games in about four nights.
+PAST_SEASON_MAX_GAMES = 400
 LAST_PASS = "adds:last_pass"  # state DB key: the last watch pass, for status
 YIELDED = "yielded to a lineup check"  # why a league went undecided: a check was due
 NOT_SENT_YIELDED = "not sent: yielded to a lineup check"  # a live save a check came before
@@ -172,6 +175,15 @@ TEAM_EVERY = 2  # a kept team page is read again after this many ``[adds] reread
 _IN = "inputs.json.gz"
 _OUT = "result.json"
 _REQUESTS = "requests.json"
+
+
+def _past(record: str | None) -> dict | None:
+    """The previous season's progress in an ``adds:backfill`` record, None without one."""
+    try:
+        past = json.loads(record).get("past") if record else None
+    except (ValueError, AttributeError):
+        return None
+    return past if isinstance(past, dict) else None
 
 
 class Reader(Protocol):
@@ -967,6 +979,7 @@ class AddsWatcher:
         self._adviser: _Adviser | None = None
         self._night = _Night()
         self._backfill_tried = 0  # box scores the unfinished backfill has tried so far
+        self._past_tried = 0  # and of them, the previous season's
         self._reads_fdate: date | None = None
         self._reads: dict[str, _Kept] = {}  # league id: its last read, this fantasy date
         self._failures: dict[str, tuple[str, int]] = {}  # league id: (why, passes in a row)
@@ -990,7 +1003,8 @@ class AddsWatcher:
         bbm: BbmOpener | None = None,
     ) -> WatchResult | None:
         """One watch pass at ``now``. None with adds off: nothing is fetched. ``backfill``
-        (with the day passes) first fetches the season's final box scores the store lacks.
+        (with the day passes) first fetches the final box scores the store lacks, this season's
+        and then the previous one's.
 
         A lineup check always comes first: ``must_yield()`` true (one is due soon) stops the
         pass before its next step that could take long (a box score, of the backfill or of
@@ -1501,14 +1515,15 @@ class AddsWatcher:
     # -- signals -----------------------------------------------------------------------------
 
     def _backfill(self, nba: NbaLive, now: datetime, must_yield: Callable[[], bool]) -> bool:
-        """Fetch the history's missing box scores, at most ``BACKFILL_MAX_GAMES`` tried per
-        day pass across the runs it takes; True when a lineup check stopped it with some
-        of them left."""
+        """Fetch the history's missing box scores, at most ``BACKFILL_MAX_GAMES`` of this
+        season and ``PAST_SEASON_MAX_GAMES`` of the previous one tried per day pass across
+        the runs it takes; True when a lineup check stopped it with some of them left."""
         try:
             done: BackfillResult | None = backfill(
                 nba,
                 self._history,
                 max_games=BACKFILL_MAX_GAMES - self._backfill_tried,
+                past_max_games=PAST_SEASON_MAX_GAMES - self._past_tried,
                 sleep=self._sleep,
                 stop=must_yield,
             )
@@ -1516,11 +1531,17 @@ class AddsWatcher:
             log.warning("nba history: backfill failed: %s", e)
             done = None
         payload = {"error": "the history store failed"} if done is None else asdict(done)
+        if payload.get("past") is None:
+            # The schedule or the store failed: keep how far last season had come, so
+            # status doesn't say it was never reached.
+            payload["past"] = _past(self._store.value("adds:backfill"))
         self._store.set_value("adds:backfill", json.dumps({"at": now.isoformat(), **payload}))
         if done is None or not done.stopped:
-            self._backfill_tried = 0
+            self._backfill_tried = self._past_tried = 0
             return False
         self._backfill_tried += done.fetched + len(done.failed)
+        if done.past is not None:
+            self._past_tried += done.past.fetched + len(done.past.failed)
         return True
 
     def _season(self, teams: set[str]) -> tuple[NbaBoxScore, ...]:
