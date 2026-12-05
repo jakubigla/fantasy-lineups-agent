@@ -1274,8 +1274,8 @@ def test_a_backup_has_not_moved_into_the_lineup_over_his_latest_five_games():
     """Star (C) plays all 10 games; every other center started his first. Over the latest 5:
     Big played 20 a game with no start (15 for the season, as a backup who covers more
     lately) and Center 12 with 1 start: both backups. Other has started each at 30 a game
-    (19 for the season); Starter (15) started 2; Newcomer averaged 25.0 (17.5 for the
-    season): none is a backup."""
+    (19 for the season); Starter (15) started 2, the first and the last; Newcomer averaged
+    25.0 (29, then 24 four times; 17.5 for the season): none is a backup."""
 
     def row(pid: int, d: int, minutes: float, starts: tuple[int, ...] = ()) -> NbaPlayerLine:
         return started(pid, "C", minutes) if d == 0 or d in starts else line(pid, minutes)
@@ -1288,8 +1288,8 @@ def test_a_backup_has_not_moved_into_the_lineup_over_his_latest_five_games():
             row(BIG, d, 10 if d < 5 else 20),
             row(CENTER, d, 12, starts=(9,)),
             row(OTHER, d, 8 if d < 5 else 30, starts=tuple(lately)),
-            row(STARTER, d, 15, starts=(8, 9)),
-            row(5, d, 10 if d < 5 else 25),
+            row(STARTER, d, 15, starts=(5, 9)),
+            row(5, d, 10 if d < 5 else 29 if d == 5 else 24),
         )
         for d in range(10)
     ]
