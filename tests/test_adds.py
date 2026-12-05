@@ -398,6 +398,30 @@ def test_a_maps_position_backup_stays_a_candidate_labelled_with_its_line():
     assert estimate.summary() == "unestimated: position backup"
 
 
+def test_a_hinted_teammate_with_no_estimate_says_why_it_has_none():
+    """The cause of 81d5dff: a hint was returned before its reason was set, so the owner's
+    pick, a position backup the owner named or a hinted backup with no season line all read
+    just "unestimated", with nothing to say why."""
+    by_position = replace(TURNER_OUT, gains=replace(LEARNED, basis="position", gains=()))
+    owners = replace(by_position, hinted=("Backup",))
+    named = replace(
+        TURNER_OUT,
+        beneficiaries=("Jevon Carter",),
+        gains=replace(LEARNED, backups=(JEVON,)),
+        hinted=("Jevon Carter",),
+    )
+    hinted = replace(TURNER_OUT, hinted=("Backup",))
+    for event, agent, lines, why in [
+        (owners, "Backup", RANKED, "the owner's hint"),
+        (named, "Jevon Carter", RANKED, "position backup"),
+        (hinted, "Backup", {}, "no line of his this season to rank"),
+    ]:
+        (kept,) = screen([event], [fa(agent)], lines=lines, pool=130).candidates
+        (estimate,) = kept.estimates
+        assert (estimate.basis, estimate.rank, estimate.why) == ("hint", None, why)
+        assert estimate.summary() == f"unestimated: {why}"
+
+
 def test_an_estimates_summary_without_a_known_pool_or_reason():
     assert (
         Estimate("k", "A", "learned", 12, None).summary() == "estimated rank 12 vs pool not known"
