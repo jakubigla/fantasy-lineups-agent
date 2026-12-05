@@ -1270,8 +1270,9 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
 
 
 def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
-    """Star misses days 5-7; Rookie arrives on day 6: 2 games without him, none with."""
-    this = season(range(5, 8), 8, lambda d: line(ROOKIE, 18) if d >= 6 else None)
+    """Star misses days 5-7 of 10; Rookie arrives on day 6: 2 games without him and 2 with,
+    4 played."""
+    this = season(range(5, 8), 10, lambda d: line(ROOKIE, 18) if d >= 6 else None)
     (star_, *_), _ = standing_map(this, settings=FLAT)
     (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
     assert (rookie.games_without, rookie.past_without) == (2, 0)
@@ -1314,3 +1315,48 @@ def test_a_backup_seen_only_last_season_says_so():
         "Rookie (position, PG): 9.5 min per game this season, no split to learn from: "
         "0 games without Star this season, 2 last season",
     )
+
+
+def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
+    """Last season Other gained most when Star was out (+20 min, +15 pts); this season he
+    has played 2 games, out hurt the rest: he is listed neither as a gain nor as a backup,
+    and Backup moves up. Rookie, a center out hurt as long, is no backup either; with 3
+    games played each, both are listed."""
+
+    def this(played: int) -> list[NbaBoxScore]:
+        return [
+            game(
+                d,
+                started(STAR, "C", 32),
+                line(BACKUP, 10),
+                line(WING, 30),
+                line(OTHER, 20) if d < played else line(OTHER, status="INACTIVE"),
+                started(ROOKIE, "C", 20) if d < played else line(ROOKIE, status="INACTIVE"),
+                started(CENTER, "C", 12),
+            )
+            for d in range(8)
+        ]
+
+    last = last_season(
+        [
+            game(
+                d,
+                star(d, d >= 6),
+                line(BACKUP, 25 if d >= 6 else 10, points=9),
+                line(OTHER, 30 if d >= 6 else 10, points=15 if d >= 6 else 0),
+                line(WING, 30),
+            )
+            for d in range(10)
+        ]
+    )
+
+    def star_entry(played: int):
+        entries, _ = standing_map(this(played), last, settings=FLAT)
+        return next(e for e in entries if e.player == "Star")
+
+    playing = star_entry(3)
+    assert [g.name for g in playing.found.gains] == ["Other", "Backup", "Wing"]
+    assert [b.name for b in playing.found.backups] == ["Rookie", "Center"]
+    hurt = star_entry(2)
+    assert [g.name for g in hurt.found.gains] == ["Backup", "Wing"]
+    assert [b.name for b in hurt.found.backups] == ["Center"]  # Other has a learned gain

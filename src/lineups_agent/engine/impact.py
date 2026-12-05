@@ -733,11 +733,10 @@ def _backups(
     positions: Mapping[int, str],
     s: ImpactSettings,
 ) -> tuple[Backup, ...]:
-    """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who play
-    ``backup_min_minutes`` per game for the team this season, at his position: those whose
-    position matches his by
-    minutes, then those with no position by minutes. With no position of his own, every
-    teammate is in the second group."""
+    """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who have
+    played ``min_games`` for the team this season, at ``backup_min_minutes`` per game, at
+    his position: those whose position matches his by minutes, then those with no position
+    by minutes. With no position of his own, every teammate is in the second group."""
     (now, mine), (past, theirs) = seasons
     his = _families(positions.get(pid))
     skip = {pid, *learned}
@@ -745,6 +744,8 @@ def _backups(
     for q, name in roster.items():
         minutes = now.minutes_per_game(q)
         if q in skip or minutes is None or minutes < s.backup_min_minutes:
+            continue
+        if now.games_played(q) < s.min_games:
             continue
         their = _families(positions.get(q))
         if his and their and not his & their:
@@ -772,7 +773,9 @@ def standing_map(
     ``top`` teammates by gain over this season and ``last`` (as ``beneficiaries`` with
     ``previous``), ranked by value shrunk by sample over ``this`` season's spreads, then up
     to ``MAP_BACKUPS`` teammates at his position with no learned gain; with his own sample
-    and position; and each team's current roster (``current_rosters``)."""
+    and position; and each team's current roster (``current_rosters``). A teammate is listed
+    only once he has played ``min_games`` for the team this season: one hurt or out of the
+    rotation all season, however he gained last season, gains nothing now."""
     s = settings or ImpactSettings()
     pasts = _by_team(last)
     rosters = current_rosters(this, s)
@@ -789,6 +792,7 @@ def standing_map(
             found = _two_seasons(now, past, team, roster, {pid: name}, s, spreads)
             mine, theirs = _split(now, [pid]), _split(past, [pid])
             learned = [g.person_id for g in found.gains]
+            playing = tuple(g for g in found.gains if now.games_played(g.person_id) >= s.min_games)
             backups = _backups(((now, mine), (past, theirs)), pid, roster, learned, positions, s)
             sample = sum(
                 weight * min(len(split.without), len(split.with_))
@@ -800,7 +804,7 @@ def standing_map(
                     person_id=pid,
                     player=name,
                     team=team,
-                    found=replace(found, gains=found.gains[:top], backups=backups),
+                    found=replace(found, gains=playing[:top], backups=backups),
                     missed=len(mine.without),
                     played=len(mine.with_),
                     past_missed=len(theirs.without),
