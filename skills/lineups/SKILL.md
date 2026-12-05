@@ -61,11 +61,14 @@ a gain is worth an add depends on the league's size.
   with the full name. Relay each of `map[].lines` as it is, best first, with the `sample` (games
   he missed and played, this season and last) and `confidence`. A `(learned)` line is ranked by
   its value (the 9 categories against the league's spread, shooting by volume at his season
-  percentage, shrunk for a small sample); the raw fg%/ft% deltas on the line are not valued; a
-  `(position)` line is a teammate at his position with no games without him yet, by minutes,
-  not a learned gain. Position lines come first when every learned line is of low confidence;
-  keep the order given. Then any `hints`, saying they are the owner's, not learned. If an entry has `message` (no sample), or `map` is empty (not a
-  regular) or null (not built yet), say so plainly, and still give the owner's hints.
+  percentage pulled toward the league's by his attempts, shrunk for a small sample); the raw
+  fg%/ft% deltas on the line are not valued. A `(position)` line is not a learned gain: a teammate
+  at his position under 20 minutes a game, by minutes, with either no games without him yet or too
+  few to learn from (the line says which). A regular with no known position has none. Position
+  lines come first when every learned line is of low confidence, but one of no known position
+  stays last; keep the order given. Then any `hints`, saying they are the owner's, not learned. If
+  an entry has `message` (no sample), or `map` is empty (not a regular) or null (not built yet),
+  say so plainly, and still give the owner's hints.
 - "when X is out, Y gains", "if X sits, Y plays more" -> `add_hint(out=..., gains=..., note=...)`
   with full names; `until` works as for notes, omitted it stays until removed. A hint goes once
   either player leaves the team. Confirm in one line with the id, e.g. "Hint (#2): Tyrese

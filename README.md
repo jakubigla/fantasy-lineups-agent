@@ -156,7 +156,7 @@ touch only local files, never Yahoo.
 | `last_night` | The latest nightly summary |
 | `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 | `open_dashboard` | Open the cockpit in your browser (starting its local server if needed) and return its URL |
-| `who_gains` | Who gained when a regular was out, best first by 9-cat value shrunk by sample, from this season's box scores and last season's at half weight, then teammates at his position with no games without him yet, with his sample, its confidence, and your hints |
+| `who_gains` | Who gained when a regular was out, best first by 9-cat value shrunk by sample, from this season's box scores and last season's at half weight, then up to 2 teammates at his position under 20 minutes a game with no learned gain (no games without him yet, or too few to learn from), with his sample, its confidence, and your hints |
 | `add_hint`, `list_hints`, `remove_hint` | Your own "X out, Y gains", shown beside the learned ones until either player leaves the team |
 
 Notes work from the terminal too:
@@ -327,12 +327,16 @@ played, in minutes, usage and the 9 categories. Each season is weighed by its ow
 season's games at half, and only games both played for the team count. They rank by fantasy value:
 each category's gain over its spread across the league's regulars this season (FG% and FT% by volume
 only: the change in attempts at his own make rate this season against the league's, since his rate
-over a few games is noise; turnovers against), shrunk by the sample n as n / (n + 5), so 4 games
-count for less than 25. A teammate shows only once he has played 3 games for the team this season
-(one hurt all season gains nothing now) and only with a value above 0. After them come up to 2
-teammates at his position (the one NBA.com lists most often over his starts) who play 8 minutes a
-game or more and have no games without him yet, such as one who joined since, by minutes. When every
-gain listed is of low confidence, these teammates come first. The day pass rebuilds it whole once
+over a few games is noise, and that season rate pulled toward the league's as if he had taken 50
+more field goals and 20 more free throws at it; turnovers against), shrunk by the sample n as
+n / (n + 5), so 4 games count for less than 25. A teammate shows only once he has played 3 games for
+the team this season (one hurt all season gains nothing now) and only with a value above 0. After
+them come up to 2 position backups, by minutes: teammates with no learned gain who play 8 minutes a
+game or more but under a regular's 20, at his position (the one NBA.com lists most often over his
+starts) first, then those with no start to place them. A backup has either no games without him yet,
+such as one who joined since, or too few on a side to learn from; his line says which. A regular
+with no start of his own has no backups. When every gain listed is of low confidence, the backups at
+his position come first; one with no known position stays last. The day pass rebuilds it whole once
 the backfill added finals; `who_gains` in chat reads it, with your own hints beside it.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
