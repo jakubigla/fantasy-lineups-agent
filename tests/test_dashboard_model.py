@@ -1223,7 +1223,7 @@ def test_a_league_is_quiet_with_no_add_no_unread_page_no_lineup_and_nothing_to_j
 )
 def test_a_league_page_picks_the_tab_it_has_and_anything_else_is_tonight(account, raw, tab):
     v = league_view(account)
-    assert v.tab(raw) == tab
+    assert v.tab(raw, date(2026, 12, 4)) == tab
     assert v.tabs == (
         ("tonight", "history", "droppable") if account == "roto" else ("tonight", "history")
     )
@@ -1338,3 +1338,28 @@ def test_the_search_matches_a_regular_a_gainer_or_a_backup_on_any_team():
     assert [t for t, _ in g.search("teammate")] == ["BOS"]  # his gainer, not Zed's
     assert g.search("   ") == () and g.search("nobody") == ()
     assert g.teams[1].regulars[0].names == ("Zed Zulu", "Gain Guy", "Back Up")
+
+
+def test_a_league_page_opens_on_history_when_only_history_holds_a_card_to_judge(store):
+    """Last night's add stays to judge the next day, but tonight's first decision moves it
+    under History: the plain league link opens there."""
+    decision(store, "2001", None, add=ADD, fdate="2026-12-03")
+    decision(store, "2001", NO_GAIN, fdate="2026-12-04", minutes=5)
+    cp = build(store)
+    (v,) = cp.leagues
+    today = cp.today
+    assert (v.adds, len(v.history), v.rate.to_judge) == ((), 1, 1)
+    assert (v.to_judge_on("tonight", today), v.to_judge_on("history", today)) == (0, 1)
+    assert v.to_judge_on("droppable", today) == 0
+    assert v.tab(None, today) == "history" and v.tab("tonight", today) == "tonight"
+    assert v.tab("droppable", today) == "droppable"
+    assert v.tab(None, today + timedelta(days=1)) == "tonight"  # no longer to judge
+
+
+def test_a_league_page_opens_on_tonight_when_tonight_holds_a_card_to_judge_too(store):
+    decision(store, "2001", None, add=ADD, fdate="2026-12-03")
+    decision(store, "2001", None, add=DROP, fdate="2026-12-04", minutes=5)
+    cp = build(store)
+    (v,) = cp.leagues
+    assert (v.to_judge_on("tonight", cp.today), v.to_judge_on("history", cp.today)) == (1, 1)
+    assert v.tab(None, cp.today) == "tonight" and v.tab("", cp.today) == "tonight"

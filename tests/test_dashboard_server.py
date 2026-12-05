@@ -160,7 +160,7 @@ def test_a_league_page_shows_its_actions_and_the_droppable_list_of_its_league(li
     }))  # fmt: skip
     status, _, body = request(live, path=LEAGUE)
     assert status == 200 and "Sun 6 Dec: Player B in for Player A at PG" in body
-    assert 'name="back" value="/league/h2h/1001"' in body
+    assert 'name="back" value="/league/h2h/1001?tab=tonight"' in body
     status, _, body = request(live, path="/league/roto/2001")
     assert status == 200 and "Player M" in body and "<h2>Adds for Fri 4 Dec</h2>" in body
 
@@ -379,6 +379,24 @@ def test_who_gains_shows_tonights_absences_from_the_nights_add_calls(live, db):
     assert '<h2 id="team-h">BOS</h2>' in body  # the first absent player's team
 
 
+def test_the_judge_card_lands_on_the_tab_holding_last_nights_open_add(live, db):
+    """Last night's add is still to judge; tonight's first decision moved it under History."""
+    roto_league(db)
+    last = {"account": "roto", "league": "2001", "add": {"id": "201", "name": "Player H"}}
+    db.log("adds_decision", {**last, "fdate": "2026-12-03", "drop": None, "outcome": "shadow"}, NOW)
+    tonight = {"account": "roto", "league": "2001", "fdate": "2026-12-04", "add": None}
+    db.log("adds_decision", {**tonight, "reason": "no add: x", "outcome": "shadow"}, NOW)
+    home_page = request(live)[2]
+    link = home_page.split('class="need need-judge" href="')[1].split('"')[0]
+    assert link == "/league/roto/2001"
+    body = request(live, path=link)[2]
+    current = body.split('<nav class="seg tabs" aria-label="Sections">')[1].split("</nav>")[0]
+    assert ' aria-current="page">History <span' in current and "· 1 to judge" in current
+    assert body.count('action="/verdict"') == 1 and "Player H" in body
+    assert 'name="back" value="/league/roto/2001?tab=history"' in body
+    assert request(live, path=f"{link}?tab=tonight")[2].count('action="/verdict"') == 0
+
+
 # -- verdicts ------------------------------------------------------------------------------
 
 
@@ -412,7 +430,7 @@ def test_a_posted_verdict_lands_in_the_db_and_redirects_back_to_its_card(live, d
     [
         (f"{LEAGUE}?tab=history", f"{LEAGUE}?tab=history"),
         (f"{LEAGUE}?tab=droppable", f"{LEAGUE}?tab=droppable"),
-        (f"{LEAGUE}?tab=tonight", LEAGUE),
+        (f"{LEAGUE}?tab=tonight", f"{LEAGUE}?tab=tonight"),
         (f"{LEAGUE}?tab=evil.example", LEAGUE),
         (f"{LEAGUE}?tab=history&x=1", f"{LEAGUE}?tab=history"),
         ("/?tab=history", "/"),

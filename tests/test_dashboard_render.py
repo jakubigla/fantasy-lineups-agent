@@ -486,8 +486,14 @@ def test_a_roto_league_has_three_tabs_with_counts_and_an_h2h_league_two():
         droppable=(Droppable(1, "2001", "Player M", "owner"),),
     )  # fmt: skip
     part = tabs(league(v))
-    assert '<a href="/league/x/1" aria-current="page">Tonight <span class="n">2</span></a>' in part
-    assert '<a href="/league/x/1?tab=history">History <span class="n">2</span></a>' in part
+    assert (
+        '<a href="/league/x/1?tab=tonight" aria-current="page">Tonight <span class="n">2</span>'
+        ' <span class="todo">· 2 to judge</span></a>'
+    ) in part
+    assert (
+        '<a href="/league/x/1?tab=history">History <span class="n">2</span>'
+        ' <span class="todo">· 1 to judge</span></a>'
+    ) in part
     assert '<a href="/league/x/1?tab=droppable">Droppable <span class="n">1</span></a>' in part
     assert "Droppable" not in tabs(league(h2h()))
     assert '<span class="n">0</span>' in tabs(league(view(droppable=None)))
@@ -728,7 +734,7 @@ def test_the_judge_bar_posts_the_card_key_and_returns_to_the_league_page():
     bar_ = body.split('<div class="judge-bar">')[1].split("</div>")[0]
     assert 'action="/verdict"' in bar_ and 'method="post"' in bar_
     assert 'name="key" value="lineup|h2h|1001|2026-12-06|&quot;x&quot;"' in bar_
-    assert 'name="back" value="/league/x/1"' in bar_
+    assert 'name="back" value="/league/x/1?tab=tonight"' in bar_
     assert ">Agree</button>" in bar_ and ">I'd do it differently</button>" in bar_
     assert 'name="note"' in bar_ and "Not judged yet" in bar_ and "aria-pressed" not in bar_
 

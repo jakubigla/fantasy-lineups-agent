@@ -343,7 +343,7 @@ def _nonce() -> str:
 
 def _back(raw: str) -> str:
     """A redirect target on this server only: one of its pages, by path alone, but for a
-    league page's tab other than the first."""
+    league page's tab."""
     url = urlsplit(raw)
     if url.scheme or url.netloc:
         return "/"
@@ -351,7 +351,7 @@ def _back(raw: str) -> str:
         return url.path
     if LEAGUE_PATH.fullmatch(url.path):
         tab = parse_qs(url.query).get("tab", [""])[0]
-        return f"{url.path}?tab={tab}" if tab in model.TABS[1:] else url.path
+        return f"{url.path}?tab={tab}" if tab in model.TABS else url.path
     return "/"
 
 

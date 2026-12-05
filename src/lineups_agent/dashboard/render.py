@@ -46,7 +46,6 @@ from lineups_agent.dashboard.model import (
     SourceHealthView,
     SourceView,
     TeamGains,
-    is_open,
     pick_show,
 )
 from lineups_agent.engine.hints import Hint
@@ -1009,12 +1008,16 @@ def _tonight_tab(cp: Cockpit, v: LeagueView, back: str) -> str:
     return "".join(parts)
 
 
+def _tab_todo(n: int) -> str:
+    return f' <span class="todo">· {n} to judge</span>' if n else ""
+
+
 def league(cp: Cockpit, v: LeagueView, *, back: str, nonce: str, tab: str = "") -> str:
     """One league in tabs (``tab``: tonight, history, droppable for roto), with its side
     panel."""
-    tab = v.tab(tab)
+    tab = v.tab(tab, cp.today)
     tonight = (*v.adds, *v.lineup)
-    total = len(tonight) + sum(1 for c in v.history if is_open(c, cp.today))
+    total = len(tonight) + v.to_judge_on("history", cp.today)
     n = v.rate.to_judge
     judge = f"{n} of {total} to judge" if n else "all judged" if total else "nothing to judge"
     counts = {
@@ -1023,9 +1026,9 @@ def league(cp: Cockpit, v: LeagueView, *, back: str, nonce: str, tab: str = "") 
         "droppable": len(v.droppable or ()),
     }
     tabs = "".join(
-        f'<a href="{_e(back)}{"" if t == "tonight" else "?tab=" + t}"'
+        f'<a href="{_e(back)}?tab={t}"'
         f"{' aria-current="page"' if t == tab else ''}>{TAB_WORDS[t]}"
-        f' <span class="n">{counts[t]}</span></a>'
+        f' <span class="n">{counts[t]}</span>{_tab_todo(v.to_judge_on(t, cp.today))}</a>'
         for t in v.tabs
     )
     kind = "Roto" if v.roto else "Head to head"
@@ -1039,7 +1042,7 @@ def league(cp: Cockpit, v: LeagueView, *, back: str, nonce: str, tab: str = "") 
     elif tab == "droppable":
         main = f'<section class="panel pad" aria-label="Droppable list">{_droppable(v)}</section>'
     else:
-        main = _tonight_tab(cp, v, back)
+        main = _tonight_tab(cp, v, f"{back}?tab=tonight")
     body = head + f'<div class="split"><div class="main-col">{main}</div>{_side_panel(cp, v)}</div>'
     return _shell(cp, f"{v.name}: lineups cockpit", body, nonce, "tonight")
 
@@ -1437,6 +1440,7 @@ main { padding-top: 24px; padding-bottom: 64px; display: flex; flex-direction: c
 .kicker { font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
 .kicker .dim { text-transform: none; letter-spacing: 0; font-weight: 500; margin-left: 8px; }
 .todo { color: var(--accent-soft); font-weight: 600; }
+.seg a[aria-current] .todo { color: inherit; }
 .good { color: var(--agree); }
 .bad { color: var(--disagree); }
 .warn { color: var(--warn); font-weight: 600; }
