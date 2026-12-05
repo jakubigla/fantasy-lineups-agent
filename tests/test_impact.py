@@ -137,7 +137,7 @@ def test_the_recorded_lines_read_for_claude():
 
 DAY0 = datetime(2026, 10, 21, 23, 0, tzinfo=UTC)
 STAR, BACKUP, WING, OTHER = 1, 2, 3, 4
-STARTER, BENCH, CENTER, ROOKIE = 7, 8, 9, 10
+STARTER, BENCH, CENTER, ROOKIE, BIG = 7, 8, 9, 10, 11
 NAMES = {
     STAR: "Star",
     BACKUP: "Backup",
@@ -149,6 +149,7 @@ NAMES = {
     BENCH: "Bench",
     CENTER: "Center",
     ROOKIE: "Rookie",
+    BIG: "Big",
 }
 
 
@@ -1169,6 +1170,22 @@ def started(pid: int, position: str, minutes: float = 30) -> NbaPlayerLine:
     return replace(line(pid, minutes), starter=True, position=position)
 
 
+def starting(boxes: list[NbaBoxScore], pid: int, position: str) -> list[NbaBoxScore]:
+    """``boxes`` with each game ``pid`` played a start at ``position``."""
+    return [
+        replace(
+            b,
+            players=tuple(
+                replace(p, starter=True, position=position)
+                if p.person_id == pid and p.played
+                else p
+                for p in b.players
+            ),
+        )
+        for b in boxes
+    ]
+
+
 def test_a_position_is_the_one_listed_most_often_over_his_starts_in_either_season():
     this = [
         game(0, started(STAR, "C"), started(WING, "SF"), line(BENCH, 20)),
@@ -1189,14 +1206,15 @@ def test_a_position_is_the_one_listed_most_often_over_his_starts_in_either_seaso
 
 def backups_season(d: int) -> list[NbaPlayerLine]:
     """Star (C) plays every game: no split, so every teammate with minutes is a candidate.
-    Wing (SF) 30 min, Starter (PG) 28, Center (C) 12, Backup (PF-C on a later start) 8,
-    Rookie (no start) 20, Bench (C) never plays."""
+    Wing (SF) 30 min, Starter (PG) 28, Big (C) 20, Center (C) 12, Rookie (no start) 19.9,
+    Bench (C) never plays."""
     return [
         started(STAR, "C", 32),
         started(WING, "SF") if d == 0 else line(WING, 30),
         started(STARTER, "PG", 28) if d == 0 else line(STARTER, 28),
+        started(BIG, "C", 20) if d == 0 else line(BIG, 20),
         started(CENTER, "C", 12) if d == 0 else line(CENTER, 12),
-        line(ROOKIE, 20),
+        line(ROOKIE, 19.9),
         line(BENCH, status="ACTIVE", reason="DNP_COACH"),
     ]
 
@@ -1208,14 +1226,16 @@ def test_a_regular_with_no_sample_gets_the_teammates_at_his_position_by_minutes(
     assert (star_.found.basis, star_.found.gains, star_.position) == ("position", (), "C")
     assert not star_.found.backups_first  # nothing learned to put them before
     # Center matches; Rookie, with no start in either season, comes after him though he plays
-    # more; Wing (F) and Starter (G) are at other positions; Bench never played.
+    # more; Big (C) plays a regular's 20 minutes: no backup. Wing (F) and Starter (G) are at
+    # other positions; Bench never played.
+    assert ImpactSettings().regular_minutes == 20.0
     assert star_.found.backups == (
         Backup(CENTER, "Center", "C", 12.0, 0, 0),
-        Backup(ROOKIE, "Rookie", None, 20.0, 0, 0),
+        Backup(ROOKIE, "Rookie", None, 19.9, 0, 0),
     )
     assert star_.found.lines() == (
         "Center (position, C): 12.0 min per game this season, no games without Star yet",
-        "Rookie (position, no start in either season): 20.0 min per game this season, "
+        "Rookie (position, no start in either season): 19.9 min per game this season, "
         "no games without Star yet",
     )
 
@@ -1223,8 +1243,8 @@ def test_a_regular_with_no_sample_gets_the_teammates_at_his_position_by_minutes(
 def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
     this = [game(d, *backups_season(d)) for d in range(6)]
     this = [
-        replace(b, players=(*b.players, line(OTHER, 25), line(5, 22))) for b in this
-    ]  # Other (F-C) and Newcomer (C), both from starts last season elsewhere
+        replace(b, players=(*b.players, line(OTHER, 18), line(5, 15))) for b in this
+    ]  # Other (F-C) and Newcomer (C), both from starts last season elsewhere; Center third
     last = last_season(
         [game(d, started(OTHER, "F-C"), started(5, "C"), team="BBB") for d in range(3)]
     )
@@ -1271,11 +1291,12 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
         Backup(OTHER, "Other", None, 8.0, 0, 0),
     )
     # Backup's gain, from 4 games at half weight, is of low confidence: backups first.
+    # Other, with no known position, stays after the learned gains.
     assert star_.found.backups_first
+    assert [line.split(" (")[0] for line in star_.found.lines()] == ["Center", "Backup", "Other"]
     assert star_.found.lines()[0] == (
         "Center (position, C): 14.0 min per game this season, no games without Star yet"
     )
-    assert star_.found.lines()[-1].startswith("Backup (learned)")
     assert ImpactSettings().backup_min_minutes == 8.0
     fewer = ImpactSettings(half_life_days=1e9, backup_min_minutes=8.5)
     entries, _ = standing_map(this, last, settings=fewer)
@@ -1284,9 +1305,13 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
 
 
 def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
-    """Star misses days 5-7 of 10; Rookie arrives on day 6: 2 games without him and 2 with,
-    4 played."""
-    this = season(range(5, 8), 10, lambda d: line(ROOKIE, 18) if d >= 6 else None)
+    """Star (C) misses days 5-7 of 10; Rookie (C) arrives on day 6: 2 games without him and
+    2 with, 4 played."""
+
+    def rookie(d: int) -> NbaPlayerLine | None:
+        return started(ROOKIE, "C", 18) if d >= 6 else None
+
+    this = starting(season(range(5, 8), 10, rookie), STAR, "C")
     (star_, *_), _ = standing_map(this, settings=FLAT)
     (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
     assert (rookie.games_without, rookie.past_without) == (2, 0)
@@ -1295,11 +1320,11 @@ def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
     assert [g.name for g in star_.found.gains] == ["Backup"]
     assert star_.found.backups_first
     assert star_.found.lines()[0] == (
-        "Rookie (position, no start in either season): 18.0 min per game this season, "
+        "Rookie (position, C): 18.0 min per game this season, "
         "no split to learn from: 2 games without Star this season, 0 last season"
     )
     # Last season Star missed 2 games with Rookie there: too few for a split, but counted.
-    last = last_season(season(range(8, 10), 10, lambda d: line(ROOKIE, 18)))
+    last = last_season(season(range(8, 10), 10, lambda d: started(ROOKIE, "C", 18)))
     (star_, *_), _ = standing_map(this, last, settings=FLAT)
     (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
     assert (rookie.games_without, rookie.past_without) == (2, 2)
@@ -1349,7 +1374,7 @@ def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
                 line(BACKUP, 10),
                 line(WING, 30, points=10),
                 line(OTHER, 20) if d < played else line(OTHER, status="INACTIVE"),
-                started(ROOKIE, "C", 20) if d < played else line(ROOKIE, status="INACTIVE"),
+                started(ROOKIE, "C", 19) if d < played else line(ROOKIE, status="INACTIVE"),
                 started(CENTER, "C", 12),
             )
             for d in range(8)
@@ -1384,16 +1409,18 @@ def ordered(last_too: bool) -> tuple[Beneficiaries, Beneficiaries]:
     """Star misses days 5-7 of 8 this season and 6-9 of 10 last. Backup gains +8 pts both
     seasons (3 + 0.5 x 4 = 5 games: medium, or 3 with this season alone: low); Newcomer,
     here this season only, +4 (3 games: low); Other loses 6 pts (a negative value) and Wing
-    gains nothing (0). Center arrives on day 3: 3 games without Star, 2 with, so no split."""
+    gains nothing (0). Center (C, as Star) arrives on day 3: 3 games without Star, 2 with,
+    so no split."""
 
     def extra(d: int) -> list[NbaPlayerLine]:
         rows = [
             line(5, 15, points=6 if d >= 5 else 2),
             line(OTHER, 20, points=4 if d >= 5 else 10),
         ]
-        return rows + ([line(CENTER, 12)] if d >= 3 else [])
+        return rows + ([started(CENTER, "C", 12)] if d >= 3 else [])
 
-    this = [game(d, *box.players, *extra(d)) for d, box in enumerate(season(range(5, 8), 8))]
+    missed = starting(season(range(5, 8), 8), STAR, "C")
+    this = [game(d, *box.players, *extra(d)) for d, box in enumerate(missed)]
     last = last_season(season(range(6, 10), 10)) if last_too else []
     entries, _ = standing_map(this, last, settings=FLAT)
     star_ = next(e for e in entries if e.player == "Star")

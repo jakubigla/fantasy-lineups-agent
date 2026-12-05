@@ -42,8 +42,9 @@ over a few games is noise; turnovers negative), shrunk by its
 sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that. Without spreads (the
 box-score event's split of this season alone) they rank by minutes. After the learned gains
 come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
-``backup_min_minutes`` a game, by minutes this season (``Backup``): those who joined since his
-absences, or saw too few of them. A player's
+``backup_min_minutes`` a game and less than ``regular_minutes``, by minutes this season
+(``Backup``): those who joined since his absences, or saw too few of them. A teammate who
+plays a regular's minutes is no backup. A player's
 position is the one NBA.com lists most often over his starts in either season
 (``start_positions``), compared by family: G, F or C, a G-F or F-C listing in two.
 """
@@ -735,16 +736,19 @@ def _backups(
     s: ImpactSettings,
 ) -> tuple[Backup, ...]:
     """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who have
-    played ``min_games`` for the team this season, at ``backup_min_minutes`` per game, at
-    his position: those whose position matches his by minutes, then those with no position
-    by minutes. With no position of his own, every teammate is in the second group."""
+    played ``min_games`` for the team this season, at ``backup_min_minutes`` per game and
+    under ``regular_minutes`` (one who plays a regular's minutes is no backup), at his
+    position: those whose position matches his by minutes, then those with no position by
+    minutes. With no position of his own, every teammate is in the second group."""
     (now, mine), (past, theirs) = seasons
     his = _families(positions.get(pid))
     skip = {pid, *learned}
     ranked = []
     for q, name in roster.items():
         minutes = now.minutes_per_game(q)
-        if q in skip or minutes is None or minutes < s.backup_min_minutes:
+        if q in skip or minutes is None:
+            continue
+        if not s.backup_min_minutes <= minutes < s.regular_minutes:
             continue
         if now.games_played(q) < s.min_games:
             continue
@@ -778,7 +782,8 @@ def standing_map(
     only once he has played ``min_games`` for the team this season: one hurt or out of the
     rotation all season, however he gained last season, gains nothing now. A learned gain is
     listed only with a shrunk value above 0, and when every one listed is of low confidence
-    the backups come first (``Beneficiaries.backups_first``)."""
+    the backups at his position come first (``Beneficiaries.backups_first``); one of no
+    known position stays after the learned gains."""
     s = settings or ImpactSettings()
     pasts = _by_team(last)
     rosters = current_rosters(this, s)

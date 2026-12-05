@@ -540,9 +540,9 @@ def test_who_gains_says_when_a_player_is_no_regular_or_has_no_sample(monkeypatch
     (franz,) = cs.who_gains("franz wagner")["map"]
     assert franz["basis"] == "position"
     assert franz["lines"] == [
-        "Wendell Carter Jr. (position, no start in either season): 30.0 min per game this "
-        "season, no games without Franz Wagner yet",
-        "Nikola Vučević (position, no start in either season): 27.2 min per game this season, "
+        "Goga Bitadze (position, no start in either season): 18.4 min per game this season, "
+        "no games without Franz Wagner yet",
+        "Jonathan Isaac (position, no start in either season): 8.0 min per game this season, "
         "no games without Franz Wagner yet",
     ]
     assert franz["message"] == (

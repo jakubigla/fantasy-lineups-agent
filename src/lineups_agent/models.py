@@ -443,9 +443,9 @@ class Gain:
 
 @dataclass(frozen=True)
 class Backup:
-    """A teammate on the team now at the out player's position with no learned gain: no
-    games without him yet, or not enough on each side of him to learn from. Ranked by his
-    minutes this season."""
+    """A teammate on the team now at the out player's position with no learned gain, under
+    a regular's minutes: no games without him yet, or not enough on each side of him to
+    learn from. Ranked by his minutes this season."""
 
     person_id: int
     name: str
@@ -468,18 +468,20 @@ class Beneficiaries:
     note: str  # one line: the games it was learned from, or why it fell back
     # The map's teammates at his position with no learned gain, after the learned ones.
     backups: tuple[Backup, ...] = ()
-    # The backups come before the learned gains: the map's choice when every learned gain
-    # listed is of low confidence.
+    # The backups at his position come before the learned gains: the map's choice when every
+    # learned gain listed is of low confidence. One of no known position stays after them.
     backups_first: bool = False
 
     def lines(self) -> tuple[str, ...]:
         """One line per teammate, for Claude and the summary: the learned gains, then the
-        position backups, or the backups first when ``backups_first``."""
+        position backups; with ``backups_first``, those of a known position first."""
         joined = " and ".join(self.out)
         without = f"{joined}, each one's added up" if self.basis == "summed" else joined
         learned = tuple(_gain_line(g, without) for g in self.gains)
-        backups = tuple(_backup_line(b, joined) for b in self.backups)
-        return backups + learned if self.backups_first else learned + backups
+        first = tuple(b for b in self.backups if self.backups_first and b.position)
+        after = tuple(b for b in self.backups if b not in first)
+        lead = tuple(_backup_line(b, joined) for b in first)
+        return lead + learned + tuple(_backup_line(b, joined) for b in after)
 
 
 @dataclass(frozen=True)
