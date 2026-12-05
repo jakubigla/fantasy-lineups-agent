@@ -409,21 +409,31 @@ def test_status_prints_the_watch_passes_pages_today_and_the_lineups_reserve(caps
     ) in out
 
 
-def test_status_says_when_the_reserve_leaves_the_watch_passes_no_page(capsys, monkeypatch):
+@pytest.mark.parametrize(
+    ("pages", "line"),
+    [
+        (
+            360,
+            "roto 0 of 400, the last 400 kept for lineups: the watch passes can read no Yahoo "
+            "page today\n",
+        ),  # 360 twice: 400 kept, all of it
+        (359, "roto 0 of 400, the last 399 kept for lineups\n"),  # one page left: no shut-out
+    ],
+)
+def test_status_says_when_the_reserve_leaves_the_watch_passes_no_page(
+    capsys, monkeypatch, pages, line
+):
     from lineups_agent import chat_server as cs
     from lineups_agent.state import StateStore
 
     monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 4, 6, 0, tzinfo=UTC))
     today = date(2026, 12, 4)  # in Warsaw
     st = StateStore(paths.state_db())
-    st.bump("pages:roto", today - timedelta(days=1), 360)  # 360 twice: 400 kept, all of it
-    st.bump("pages:roto", today - timedelta(days=2), 360)
+    st.bump("pages:roto", today - timedelta(days=1), pages)
+    st.bump("pages:roto", today - timedelta(days=2), pages)
     st.close()
     assert cli.main(["status"]) == 0
-    assert (
-        "roto 0 of 400, the last 400 kept for lineups: the watch passes can read no Yahoo "
-        "page today"
-    ) in capsys.readouterr().out
+    assert line in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

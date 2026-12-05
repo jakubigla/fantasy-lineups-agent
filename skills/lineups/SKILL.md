@@ -59,7 +59,9 @@ so re-acquiring him never makes him droppable again: list him again if he should
   leagues decided (`leagues`) and how many of them were read now (`leagues_read`; the others on
   their last read), adds decided), the add call's Claude use against its own cap, and
   `adds.pages`: the Yahoo pages the watch passes read today, of the roto account's pages today
-  against its cap, and how many of the day's last pages are kept for the lineups. When
+  against its cap, and how many of the day's last pages are kept for the lineups; when
+  `adds.pages.watch_shut_out` is set, say plainly that the reserve leaves the watch passes no
+  Yahoo page today, so no add can be decided. When
   `chrome.untested` is set, say so: the agent's Chrome is not the one its browser tests last
   passed on, and they need a rerun.
 - Last night's summary has an "Overnight adds" section when adds were on: in shadow each line is
