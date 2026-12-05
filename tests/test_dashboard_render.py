@@ -267,7 +267,7 @@ def test_needs_you_sends_the_owner_to_the_first_league_with_something_to_judge()
         h2h(lineup=(lineup(), lineup(key="k2")), rate=model.Rate("h2h", "1001", "L", 0, 0, 2)),
     ]
     part = needs(page(cockpit(leagues)))
-    assert '<a class="need need-judge" href="/league/roto/2002">' in part
+    assert '<a class="need need-judge" href="/league/roto/2002?tab=tonight">' in part
     assert (
         "3 decisions in 2 leagues" in part
         and "1 add, 2 lineups · start with League &lt;2&gt;" in part
@@ -291,7 +291,7 @@ def test_needs_you_names_a_source_down_since_it_began_failing_and_a_league_yahoo
     part = needs(page(cp))
     assert "B&lt;b&gt;M failing since 02:10" in part and "off: needs &lt;login&gt;" in part
     assert "Reddit failing since 13:00" in part and "X failing" not in part
-    assert '<a class="need need-unread" href="/league/roto/2001">' in part
+    assert '<a class="need need-unread" href="/league/roto/2001?tab=tonight">' in part
     assert "League &lt;7&gt;: Yahoo&#x27;s page couldn&#x27;t be read" not in part  # fixed words
     assert "League &lt;7&gt;: Yahoo's page couldn't be read" in part
     assert "could not read Yahoo: &lt;team&gt; 1/2" in part

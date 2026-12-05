@@ -668,8 +668,9 @@ def _needs_you(cp: Cockpit) -> str:
     first = cp.first_to_judge()
     if first is not None:
         adds, lineups, leagues = cp.judge_split()
+        href = f"{league_href(first.account, first.league)}?tab={first.judge_tab(cp.today)}"
         cards.append(
-            f'<a class="need need-judge" href="{_e(league_href(first.account, first.league))}">'
+            f'<a class="need need-judge" href="{_e(href)}">'
             '<span class="need-k">Judge</span>'
             f'<span class="need-t">{_s(adds + lineups, "decision")} in {_s(leagues, "league")}</span>'
             f'<span class="need-s">{_s(adds, "add")}, {_s(lineups, "lineup")} · start with '
@@ -686,7 +687,8 @@ def _needs_you(cp: Cockpit) -> str:
     for lg in cp.leagues:
         if lg.unread:
             cards.append(
-                f'<a class="need need-unread" href="{_e(league_href(lg.account, lg.league))}">'
+                f'<a class="need need-unread" href="{_e(league_href(lg.account, lg.league))}'
+                '?tab=tonight">'
                 '<span class="need-k">Not read</span>'
                 f"<span class=\"need-t\">{_e(lg.name)}: Yahoo's page couldn't be read</span>"
                 f'<span class="need-s">{_e(lg.no_adds[0].reason)}</span></a>'

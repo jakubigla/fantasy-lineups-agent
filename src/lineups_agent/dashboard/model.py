@@ -411,14 +411,19 @@ class LeagueView:
         cards = {TABS[0]: (*self.adds, *self.lineup), TABS[1]: self.history}.get(tab, ())
         return sum(1 for c in cards if is_open(c, today))
 
-    def tab(self, raw: str | None, today: date) -> str:
-        """The tab ``?tab=`` names, when this league has it; else the one holding the first
-        card left to judge: History when only it holds one, else Tonight."""
-        if raw in self.tabs:
-            return raw
+    def judge_tab(self, today: date) -> str:
+        """The tab holding the first card left to judge: History when only it holds one,
+        else Tonight."""
         if self.to_judge_on(TABS[1], today) and not self.to_judge_on(TABS[0], today):
             return TABS[1]
         return TABS[0]
+
+    def tab(self, raw: str | None, today: date) -> str:
+        """The tab ``?tab=`` names, when this league has it; else Tonight while tonight's
+        Yahoo page could not be read (its card says why), else ``judge_tab``."""
+        if raw in self.tabs:
+            return raw
+        return TABS[0] if self.unread else self.judge_tab(today)
 
 
 @dataclass(frozen=True)

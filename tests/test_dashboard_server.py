@@ -388,13 +388,33 @@ def test_the_judge_card_lands_on_the_tab_holding_last_nights_open_add(live, db):
     db.log("adds_decision", {**tonight, "reason": "no add: x", "outcome": "shadow"}, NOW)
     home_page = request(live)[2]
     link = home_page.split('class="need need-judge" href="')[1].split('"')[0]
-    assert link == "/league/roto/2001"
-    body = request(live, path=link)[2]
+    assert link == "/league/roto/2001?tab=history"
+    body = request(live, path="/league/roto/2001")[2]  # the league row's plain link opens there too
     current = body.split('<nav class="seg tabs" aria-label="Sections">')[1].split("</nav>")[0]
     assert ' aria-current="page">History <span' in current and "· 1 to judge" in current
     assert body.count('action="/verdict"') == 1 and "Player H" in body
     assert 'name="back" value="/league/roto/2001?tab=history"' in body
-    assert request(live, path=f"{link}?tab=tonight")[2].count('action="/verdict"') == 0
+    assert request(live, path="/league/roto/2001?tab=tonight")[2].count('action="/verdict"') == 0
+
+
+def test_a_league_yahoo_did_not_read_tonight_opens_on_tonight_where_its_card_says_why(live, db):
+    """Last night's add is still to judge under History, but tonight's pass could not read
+    Yahoo there: the Not read card and the league row open Tonight, the Judge card History."""
+    roto_league(db)
+    last = {"account": "roto", "league": "2001", "add": {"id": "201", "name": "Player H"}}
+    db.log("adds_decision", {**last, "fdate": "2026-12-03", "drop": None, "outcome": "shadow"}, NOW)
+    tonight = {"account": "roto", "league": "2001", "fdate": "2026-12-04", "add": None}
+    reason = "no add: could not read Yahoo's team page"
+    db.log("adds_decision", {**tonight, "reason": reason, "outcome": "shadow"}, NOW)
+    home_page = request(live)[2]
+    unread = home_page.split('class="need need-unread" href="')[1].split('"')[0]
+    judge = home_page.split('class="need need-judge" href="')[1].split('"')[0]
+    assert (unread, judge) == ("/league/roto/2001?tab=tonight", "/league/roto/2001?tab=history")
+    for path in (unread, "/league/roto/2001"):
+        body = request(live, path=path)[2]
+        current = body.split('<nav class="seg tabs" aria-label="Sections">')[1].split("</nav>")[0]
+        assert ' aria-current="page">Tonight <span' in current and "No add tonight" in body
+    assert request(live, path=judge)[2].count('action="/verdict"') == 1
 
 
 # -- verdicts ------------------------------------------------------------------------------

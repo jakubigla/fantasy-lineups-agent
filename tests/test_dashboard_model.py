@@ -1363,3 +1363,14 @@ def test_a_league_page_opens_on_tonight_when_tonight_holds_a_card_to_judge_too(s
     (v,) = cp.leagues
     assert (v.to_judge_on("tonight", cp.today), v.to_judge_on("history", cp.today)) == (1, 1)
     assert v.tab(None, cp.today) == "tonight" and v.tab("", cp.today) == "tonight"
+
+
+def test_a_league_yahoo_did_not_read_tonight_opens_on_tonight_though_history_holds_a_card(store):
+    decision(store, "2001", None, add=ADD, fdate="2026-12-03")
+    decision(
+        store, "2001", "no add: could not read Yahoo's team page", fdate="2026-12-04", minutes=5
+    )
+    cp = build(store)
+    (v,) = cp.leagues
+    assert v.unread and v.judge_tab(cp.today) == "history"
+    assert v.tab(None, cp.today) == "tonight" and v.tab("history", cp.today) == "history"
