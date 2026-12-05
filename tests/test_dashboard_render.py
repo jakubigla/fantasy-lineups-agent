@@ -879,6 +879,14 @@ def test_a_regular_shows_his_teammates_gains_games_and_confidence():
     assert '<td class="num nowrap">–</td>' in one_season
 
 
+def test_a_regulars_own_hint_sits_in_his_block_without_repeating_his_name():
+    h = Hint(1, "Regular R", "Wing W", note="hot hand", team="ORL")
+    body = gains_page(gains_view([team(regulars=[model.RegularView(regular(), (h,))])]))
+    block = body.split("<h3>Regular R out</h3>")[1].split("</article>")[0]
+    assert "your hint</span><span>Wing W gains</span>" in block and "hot hand" in block
+    assert "When Regular R is out" not in body
+
+
 def test_a_regular_with_no_sample_says_why():
     alone = regular(basis="position", gains=())
     body = gains_page(gains_view([team(regulars=[model.RegularView(alone, ())])]))

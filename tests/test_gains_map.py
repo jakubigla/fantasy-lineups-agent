@@ -146,13 +146,13 @@ def test_the_whole_map_reads_by_team_then_name(stores):
     fill(history, *orlando_seasons())
     rebuild(history, built, AT)
     chicago = replace(
-        built.find("Franz Wagner")[0].entry, person_id=1, player="Aaron Zed", team="CHI"
+        built.find("Franz Wagner")[0].entry, person_id=1, player="Zack Zed", team="CHI"
     )
     later = AT + timedelta(hours=1)
     built.replace([*(r.entry for r in built.all()), chicago], {}, later)
     rows = built.all()
     assert [(r.entry.team, r.entry.player) for r in rows] == [
-        ("CHI", "Aaron Zed"),
+        ("CHI", "Zack Zed"),
         ("ORL", "Franz Wagner"),
         ("ORL", "Nikola Vučević"),
         ("ORL", "Wendell Carter Jr."),
