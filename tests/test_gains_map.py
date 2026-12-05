@@ -1,8 +1,9 @@
 """The who-gains map in the history store's file: built from two seasons, replaced whole, and
 left as it was by a rebuild that fails."""
 
+import json
 import sqlite3
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,6 +21,7 @@ from helpers import (
 from lineups_agent import gains_map
 from lineups_agent.engine.hints import HintStore
 from lineups_agent.gains_map import GainsMap, rebuild
+from lineups_agent.models import Backup
 from lineups_agent.signals.nba_history import BoxScoreStore
 
 AT = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
@@ -149,6 +151,7 @@ def test_rows_of_another_layout_or_unreadable_read_as_absent(stores, monkeypatch
     # The stamp names every stored field, the value's and the position backups' among them,
     # so a map written before them reads as absent and is rebuilt.
     assert all(f'"{f}"' in gains_map._LAYOUT for f in ("shrunk", "backups", "position"))
+    assert json.dumps([f.name for f in fields(Backup)], separators=(",", ":")) in gains_map._LAYOUT
     monkeypatch.setattr(gains_map, "_LAYOUT", "an older layout")
     assert built.empty() and built.find("Franz Wagner") == []
 
