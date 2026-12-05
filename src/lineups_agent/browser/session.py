@@ -164,6 +164,7 @@ import logging
 import os
 import random
 import re
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -538,6 +539,36 @@ class ProfileLock:
         if self._fd is not None:
             fd, self._fd = self._fd, None
             os.close(fd)
+
+
+class _ThreadPlaywright(threading.local):
+    """The thread's running sync Playwright and how many sessions use it."""
+
+    playwright: Any = None
+    users = 0
+
+
+_THREAD_PLAYWRIGHT = _ThreadPlaywright()
+
+
+@contextmanager
+def _thread_playwright() -> Iterator[Any]:
+    """The thread's running Playwright, started only when the thread has none and
+    stopped when its last session closes. A second sync Playwright on a thread whose
+    first still runs fails ("using Playwright Sync API inside the asyncio loop"), and
+    a watch pass opens the bbm session inside the roto one. Each session still
+    launches its own Chrome on its own profile, with its own routes and guard."""
+    shared = _THREAD_PLAYWRIGHT
+    if shared.playwright is None:
+        shared.playwright = sync_playwright().start()
+    shared.users += 1
+    try:
+        yield shared.playwright
+    finally:
+        shared.users -= 1
+        if shared.users == 0:
+            playwright, shared.playwright = shared.playwright, None
+            playwright.stop()
 
 
 def chrome_binary() -> Path:
@@ -1014,8 +1045,7 @@ class BrowserSession:
             stack.enter_context(ProfileLock(profile))
             disable_session_restore(profile)
             forget_variations_seed(profile)
-            playwright = sync_playwright().start()
-            stack.callback(playwright.stop)
+            playwright = stack.enter_context(_thread_playwright())
             playwrights_features, features = disable_features_args(DISABLED_FEATURES)
             options: dict[str, Any] = {
                 "executable_path": str(chrome_binary()),
