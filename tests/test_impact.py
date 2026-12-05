@@ -1343,6 +1343,31 @@ def test_a_backups_latest_five_are_his_own_games_played_not_the_teams():
     assert [b.name for b in star_.found.backups] == ["Center"]
 
 
+def test_a_backups_latest_five_are_games_the_regular_played_too():
+    """Star (C) misses days 7 and 8 of 10, too few for a split. Newcomer (15 a game) started
+    both, at 36 minutes: that is the gain, and over the latest 5 games he played with Star
+    (days 3-6 and 9) he started none, so he is a backup. Other started each of those 5 at
+    30 with Star playing (18.5 for the season): no backup."""
+
+    def newcomer(d: int) -> NbaPlayerLine:
+        if d in (7, 8):
+            return started(5, "C", 36)
+        return started(5, "C", 15) if d == 0 else line(5, 15)
+
+    def other(d: int) -> NbaPlayerLine:
+        if d in (3, 4, 5, 6, 9):
+            return started(OTHER, "C", 30)
+        return line(OTHER, 5 if d < 3 else 10)
+
+    def star_(d: int) -> NbaPlayerLine:
+        return star(d, True) if d in (7, 8) else started(STAR, "C", 32)
+
+    this = [game(d, star_(d), newcomer(d), other(d)) for d in range(10)]
+    (entry, *_), _ = standing_map(this, settings=FLAT)
+    assert (entry.player, entry.missed, entry.found.basis) == ("Star", 2, "position")
+    assert [(b.name, b.minutes) for b in entry.found.backups] == [("Newcomer", 19.2)]
+
+
 def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
     this = [game(d, *backups_season(d)) for d in range(6)]
     this = [

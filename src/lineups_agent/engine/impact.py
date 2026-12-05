@@ -45,8 +45,8 @@ sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that. Without 
 box-score event's split of this season alone) they rank by minutes. After the learned gains
 come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
 ``backup_min_minutes`` a game and less than ``regular_minutes`` this season, and over his latest
-``backup_recent_games`` at most ``backup_recent_starts`` starts and under
-``backup_recent_minutes`` a game, by minutes this season (``Backup``): those who joined since
+``backup_recent_games`` played alongside the regular at most ``backup_recent_starts`` starts and
+under ``backup_recent_minutes`` a game, by minutes this season (``Backup``): those who joined since
 his absences, or saw too few of them. A teammate who plays a regular's minutes or has moved
 into the lineup lately is no backup, and a regular of no known position has none.
 A player's position is the one NBA.com lists most often over his starts in either season
@@ -121,9 +121,9 @@ class ImpactSettings:
     # half at that many games. Positive.
     shrink_games: float = 5.0
     # A position backup plays at least this many minutes per game played this season (and
-    # under regular_minutes). Over his latest backup_recent_games played for the team he
-    # started at most backup_recent_starts and averaged under backup_recent_minutes: one who
-    # has moved into the lineup lately is no backup.
+    # under regular_minutes). Over his latest backup_recent_games played for the team with
+    # the regular playing too, he started at most backup_recent_starts and averaged under
+    # backup_recent_minutes: one who has moved into the lineup lately is no backup.
     backup_min_minutes: float = 8.0
     backup_recent_games: int = 5
     backup_recent_starts: int = 1
@@ -190,18 +190,27 @@ class _Team:
         row = self.row(pid, i)
         return row is not None and not unavailable(row)
 
-    def _played_rows(self, pid: int) -> list[NbaPlayerLine]:
-        return [self.rows[i][pid] for i in range(len(self)) if self.played(pid, i)]
+    def _played_rows(self, pid: int, alongside: int | None = None) -> list[NbaPlayerLine]:
+        """His rows of the games he played; with ``alongside``, only those that one played."""
+        return [
+            self.rows[i][pid]
+            for i in range(len(self))
+            if self.played(pid, i) and (alongside is None or self.played(alongside, i))
+        ]
 
-    def minutes_per_game(self, pid: int, latest: int = 0) -> float | None:
-        """Over his games played, or only his ``latest`` that many (all with fewer)."""
-        mins = [p.minutes for p in self._played_rows(pid)]
+    def minutes_per_game(
+        self, pid: int, latest: int = 0, alongside: int | None = None
+    ) -> float | None:
+        """Over his games played, or only his ``latest`` that many (all with fewer); with
+        ``alongside``, only games that one played too."""
+        mins = [p.minutes for p in self._played_rows(pid, alongside)]
         mins = mins[-latest:] if latest else mins
         return sum(mins) / len(mins) if mins else None
 
-    def starts(self, pid: int, latest: int) -> int:
-        """His starts over his latest ``latest`` games played (all with fewer)."""
-        return sum(1 for p in self._played_rows(pid)[-latest:] if p.starter)
+    def starts(self, pid: int, latest: int, alongside: int | None = None) -> int:
+        """His starts over his latest ``latest`` games played (all with fewer); with
+        ``alongside``, only games that one played too."""
+        return sum(1 for p in self._played_rows(pid, alongside)[-latest:] if p.starter)
 
     def games_played(self, pid: int) -> int:
         return sum(1 for i in range(len(self)) if self.played(pid, i))
@@ -766,8 +775,9 @@ def _backups(
     """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who have
     played ``min_games`` for the team this season, at his position, who come off its bench:
     ``backup_min_minutes`` per game this season and under ``regular_minutes``, and over his
-    latest ``backup_recent_games`` played for it at most ``backup_recent_starts`` starts and
-    under ``backup_recent_minutes`` a game (a role that grew shows there first). Those whose
+    latest ``backup_recent_games`` played for it alongside the regular at most
+    ``backup_recent_starts`` starts and under ``backup_recent_minutes`` a game (a role that
+    grew shows there first; what he did in the regular's absence is the gain). Those whose
     position matches his by minutes, then those with no position by minutes. With no
     position of his own he has none: no teammate is known to be at it."""
     (now, mine), (past, theirs) = seasons
@@ -784,10 +794,12 @@ def _backups(
             continue
         if now.games_played(q) < s.min_games:
             continue
-        recent = now.minutes_per_game(q, s.backup_recent_games) or 0.0
+        # Lately means the games he played alongside the regular: a start or a big night in
+        # the regular's absence is the gain itself, not a role that grew.
+        recent = now.minutes_per_game(q, s.backup_recent_games, alongside=pid) or 0.0
         if recent >= s.backup_recent_minutes:
             continue
-        if now.starts(q, s.backup_recent_games) > s.backup_recent_starts:
+        if now.starts(q, s.backup_recent_games, alongside=pid) > s.backup_recent_starts:
             continue
         their = _families(positions.get(q))
         if their and not his & their:
