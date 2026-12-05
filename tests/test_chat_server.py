@@ -433,3 +433,16 @@ def test_status_keeps_a_failing_source_a_partial_pass_did_not_read():
         ("Reddit", now - timedelta(hours=1)),
     ]
     assert datetime.fromisoformat(sources["at"]) == now
+
+
+def test_status_keeps_bbms_last_real_read_over_a_pass_without_an_add_call():
+    now = datetime.now(UTC)
+    idle = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+    ok = {"source": "BBM", "status": "ok", "count": 2, "reason": "", "unit": "player"}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [idle]}, now - timedelta(hours=2))
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [ok]}, now - timedelta(hours=1))
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [idle]}, now)
+    st.close()
+    (line,) = cs.status()["adds"]["sources"]["lines"]
+    assert line["status"] == "ok" and datetime.fromisoformat(line["at"]) == now - timedelta(hours=1)

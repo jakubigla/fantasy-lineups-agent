@@ -27,6 +27,7 @@ from typing import Any
 from lineups_agent.bbm import source
 from lineups_agent.browser.session import NeedsLogin
 from lineups_agent.models import AnalystTag, BbmLine, BbmProjections, BbmRow, BbmScope
+from lineups_agent.signals import health as _health
 from lineups_agent.state import StateStore
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "PAGE_EVERY",
     "BbmOpener",
     "BbmReader",
+    "health",
     "projections_from",
 ]
 
@@ -50,6 +52,7 @@ LOGIN_ALERT = "login:bbm"
 OK = "ok"
 NOT_CONFIGURED = "not configured: set [adds] bbm_league_id"
 NEEDS_LOGIN = "needs login: run `lineups login bbm`"
+NAME = "BBM"  # its source health line's name
 SCOPES: tuple[BbmScope, ...] = ("day", "ros")
 
 Sent = list[tuple[str, str, str]]  # (method, URL, "sent" or "blocked: <reason>")
@@ -216,3 +219,23 @@ class BbmReader:
             **outcome,
         }
         self._store.set_value(CACHE_KEY.format(scope=scope), json.dumps(entry))
+
+
+def health(
+    status: str | None, league: str | None, projections: BbmProjections | None
+) -> _health.SourceHealth:
+    """Basketball Monster's line in a watch pass's source health (#74), from the reader's
+    ``status``: the players of the daily page when it read them, ``off`` when it needs a
+    login, ``failed`` with why it could not read, ``not configured`` without ``[adds]
+    bbm_league_id``, else ``not read`` (no add call in this pass asked for it)."""
+    if status == OK:
+        count = len(projections.today) if projections else 0
+        return _health.SourceHealth(NAME, _health.OK, count, unit="player")
+    if status == NEEDS_LOGIN:
+        return _health.SourceHealth(NAME, _health.OFF, reason=NEEDS_LOGIN)
+    if status == NOT_CONFIGURED or league is None:
+        return _health.SourceHealth(NAME, _health.NOT_CONFIGURED)
+    if status is None:
+        return _health.SourceHealth(NAME, _health.NOT_READ, reason="no add call")
+    failed = status.removeprefix("could not read BBM: ")
+    return _health.SourceHealth(NAME, _health.FAILED, reason=_health.first_line(failed))

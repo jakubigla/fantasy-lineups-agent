@@ -613,7 +613,8 @@ def _night(events: Sequence[dict]) -> Night:
 def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHealthView, ...]:
     """Each source's latest line on the later of ``night`` and the newest night a pass read
     them (tonight's passes read the sources before tonight's first decision), the most
-    recently read first, with its failing lines before that. A source tonight's passes have
+    recently read first, with its failing lines before that; a ``not read`` line stands only
+    when tonight read the source no other way. A source tonight's passes have
     not read yet (the first one stopped before it) shows its latest line of the night
     before, marked ``carried``."""
     passes = [e for e in events if e["kind"] == health.EVENT]
@@ -623,9 +624,12 @@ def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHe
     lines = _health_lines(passes, fdate)
     views = []
     for seen in lines.values():
-        at, latest = seen[-1]
+        at, latest = seen[0]
+        for when, h in seen[1:]:  # a "not read" never hides tonight's real read (BBM)
+            if health.supersedes(h.status, latest.status):
+                at, latest = when, h
         failed: dict[str, list[datetime]] = defaultdict(list)
-        for when, h in seen[:-1]:
+        for when, h in seen:
             if h.failing and h.line != latest.line:
                 failed[h.line].append(when)
         earlier = sorted(

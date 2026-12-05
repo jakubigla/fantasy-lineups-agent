@@ -980,3 +980,34 @@ def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store)
     reddit = cp.source_health[1]
     assert reddit.at == (NOW - timedelta(hours=2)).astimezone(TZ) and reddit.earlier == ()
     assert cp.source_health[0].earlier == ()
+
+
+BBM_OK = {"source": "BBM", "status": "ok", "count": 2, "reason": "", "unit": "player"}
+BBM_IDLE = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+BBM_LOGIN = {"source": "BBM", "status": "off", "count": 0, "reason": "needs login"}
+
+
+def test_a_later_pass_without_an_add_call_never_hides_tonights_bbm_read(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [X_OK, BBM_IDLE], minutes=0)
+    health_lines(store, FD, [X_OK, BBM_OK], minutes=10)
+    health_lines(store, FD, [X_OK, BBM_IDLE], minutes=20)
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["BBM"].health.line == "BBM: 2 players"
+    assert got["BBM"].at == (NOW - timedelta(hours=2, minutes=-10)).astimezone(TZ)
+
+
+def test_bbm_needing_login_stays_failing_after_a_pass_without_an_add_call(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_LOGIN], minutes=0)
+    health_lines(store, FD, [BBM_IDLE], minutes=10)
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: off: needs login" and bbm.earlier == ()
+
+
+def test_bbm_not_read_all_night_says_so(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_IDLE], minutes=0)
+    health_lines(store, FD, [BBM_IDLE], minutes=10)
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: not read: no add call" and not bbm.health.failing

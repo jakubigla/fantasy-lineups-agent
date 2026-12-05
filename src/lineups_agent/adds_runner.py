@@ -76,6 +76,7 @@ from lineups_agent.adds_once import adds_counter
 from lineups_agent.adds_writer import UNCONFIRMED, Written
 from lineups_agent.adviser.adds import AddDecision, Yielded, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
+from lineups_agent.bbm import reader as bbm_reader
 from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from
 from lineups_agent.browser.session import (
     BrowserBusy,
@@ -1076,7 +1077,7 @@ class AddsWatcher:
             requests=tuple(requests),
             backfill_left=backfill_left,
             added=tuple(d.league.league_id for d in outcome.decisions if d.saved),
-            source_health=signals.health,
+            source_health=_with_bbm(signals.health, outcome, cfg.adds.bbm_league_id),
         )
         self._finish(cfg, outcome, result)
         return result
@@ -1655,6 +1656,15 @@ class AddsWatcher:
 
     def _log(self, kind: str, payload: dict, now: datetime) -> None:
         self._store.log(kind, {"account": "roto", **payload}, now)
+
+
+def _with_bbm(
+    lines: tuple[SourceHealth, ...], outcome: "_Outcome", league: str | None
+) -> tuple[SourceHealth, ...]:
+    """The post sources' lines and Basketball Monster's; none when no source was read."""
+    if not lines:
+        return ()
+    return (*lines, bbm_reader.health(outcome.bbm, league, outcome.inputs.projections))
 
 
 def _offers_trends(inputs: PassInputs, leagues: Sequence[LeagueInfo]) -> bool:

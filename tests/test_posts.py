@@ -10,7 +10,7 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.events import link_posts
 from lineups_agent.models import SocialPost
 from lineups_agent.signals.bluesky import Bluesky
-from lineups_agent.signals.health import SourceHealth, first_line, report
+from lineups_agent.signals.health import SourceHealth, first_line, report, supersedes
 from lineups_agent.signals.posts import X_SOURCES, PostSource, collect, x_source
 from lineups_agent.signals.social import Social, SocialSettings
 from lineups_agent.signals.x_api import XApi, XSettings
@@ -157,6 +157,9 @@ def test_collect_stops_before_a_source_once_asked(store, tmp_path):
         (SourceHealth("Reddit", "off", 0, "no API key"), "Reddit: off: no API key"),
         (SourceHealth("X", "failed", 2, "HTTP 503"), "X: 2 posts, failed: HTTP 503"),
         (SourceHealth("Bluesky", "not configured"), "Bluesky: not configured"),
+        (SourceHealth("BBM", "ok", 2, unit="player"), "BBM: 2 players"),
+        (SourceHealth("BBM", "ok", 1, unit="player"), "BBM: 1 player"),
+        (SourceHealth("BBM", "not read", reason="no add call"), "BBM: not read: no add call"),
     ],
 )
 def test_a_health_line_reads_as_the_owner_reads_it(health, line):
@@ -184,3 +187,24 @@ def test_a_failure_wins_over_an_off_whatever_came_first():
     assert report("Reddit", 3, problems) == SourceHealth("Reddit", "failed", 3, "HTTP 500")
     assert report("Reddit", 3, [("off", "daily cap")]).status == "off"
     assert report("Reddit", 3, []) == SourceHealth("Reddit", "ok", 3)
+
+
+def test_a_line_recorded_before_units_counts_posts():
+    raw = {"source": "X", "status": "ok", "count": 3, "reason": ""}
+    assert SourceHealth.from_json(raw) == SourceHealth("X", "ok", 3, unit="post")
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "takes_its_place"),
+    [
+        ("ok", "failed", True),
+        ("failed", "ok", True),
+        ("not read", "ok", False),
+        ("not read", "failed", False),
+        ("not read", "not read", True),
+        ("ok", "not read", True),
+        ("not read", None, False),
+    ],
+)
+def test_a_not_read_line_never_takes_the_place_of_a_real_read(new, old, takes_its_place):
+    assert supersedes(new, old) is takes_its_place
