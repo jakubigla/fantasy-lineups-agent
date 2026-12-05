@@ -1,6 +1,7 @@
 """The cockpit's read model, from a state DB built in the test (synthetic leagues only)."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -11,7 +12,7 @@ from lineups_agent.dashboard.model import add_key, lineup_key
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.hints import Hint
 from lineups_agent.gains_map import MapRow
-from lineups_agent.models import Beneficiaries, Gain, Verdict, WhoGains
+from lineups_agent.models import Backup, Beneficiaries, Gain, Verdict, WhoGains
 from lineups_agent.state import StateStore
 
 TZ = ZoneInfo("Europe/Warsaw")
@@ -1075,3 +1076,265 @@ def test_a_map_not_built_or_unreadable_and_unreadable_hints_say_so():
     broken = model.who_gains(None, {}, None, TZ)
     assert not broken.built and broken.unreadable and broken.hints_unreadable
     assert broken.teams == () and broken.unplaced == ()
+
+
+def at(minutes: int) -> datetime:
+    return (NOW - timedelta(hours=2, minutes=-minutes)).astimezone(TZ)
+
+
+def test_a_failing_source_says_since_when_after_its_last_ok_line(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF], minutes=0)
+    health_lines(store, FD, [X_OK, REDDIT_OFF], minutes=10)
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF], minutes=20)
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF], minutes=30)
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["X"].since == at(20)  # the failure before its ok line is over
+    assert got["Reddit"].since == at(0)  # failing all night
+
+
+def test_a_source_that_reads_again_or_never_failed_has_no_since(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [X_DOWN, BLUESKY_NONE], minutes=0)
+    health_lines(store, FD, [X_OK, BLUESKY_NONE], minutes=10)
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["X"].since is None and got["Bluesky"].since is None
+
+
+def test_bbm_failing_then_not_read_is_failing_since_its_failure(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_OK], minutes=0)
+    health_lines(store, FD, [BBM_LOGIN], minutes=10)
+    health_lines(store, FD, [BBM_IDLE], minutes=20)
+    (bbm,) = build(store).source_health
+    assert bbm.health.failing and bbm.since == at(10)
+
+
+def test_a_source_carried_from_the_night_before_is_failing_since_its_line_or_not_at_all(store):
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    log(store, "adds_decision", {"league": "2001", "fdate": yesterday, "reason": "x"}, 0, "roto")
+    health_lines(store, yesterday, [REDDIT_OFF, BLUESKY_NONE], minutes=0)
+    health_lines(store, tonight, [X_OK], minutes=30)
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["Reddit"].carried and got["Reddit"].since == at(0)
+    assert got["Bluesky"].carried and got["Bluesky"].since is None
+
+
+# -- out tonight ---------------------------------------------------------------------------
+
+
+def absent(kind: str, player: str, team: str = "AAA", key: str = "k") -> dict:
+    return {"key": key, "kind": kind, "player": player, "team": team, "reason": f"{kind} reason"}
+
+
+def test_out_tonight_lists_the_nights_starter_outs_and_the_owners_rostered_outs_once(store):
+    first = {"events": [absent("starter_out", "Player J"), absent("trending", "Player H")]}
+    second = {
+        "events": [
+            absent("rostered_out", "player  j"),  # the same player, as the owner's: his
+            absent("starter_out", "Player K", "BBB"),
+            absent("rostered_out", "Player M", "CCC"),
+            absent("starter_out", ""),  # no player: left out
+            "not an event",
+        ]
+    }
+    decision(store, "2001", "x", inputs=first, minutes=0)
+    decision(store, "2002", "x", inputs=second, minutes=5)
+    decision(
+        store,
+        "2003",
+        "x",
+        inputs={"events": [absent("starter_out", "Player Z")]},
+        fdate="2026-12-01",
+    )
+    decision(store, "2004", "x", inputs="not a dict", minutes=6)
+    cp = build(store)
+    assert cp.night.fdate == date.fromisoformat(NIGHT)
+    assert [(a.player, a.team, a.yours) for a in cp.out_tonight] == [
+        ("player  j", "AAA", True),  # the owner's first
+        ("Player M", "CCC", True),
+        ("Player K", "BBB", False),
+    ]
+    assert cp.out_tonight[0].reason == "rostered_out reason"
+
+
+def test_a_starter_out_after_the_owners_rostered_out_keeps_him_the_owners(store):
+    decision(store, "2001", "x", inputs={"events": [absent("rostered_out", "Player J")]})
+    decision(store, "2002", "x", inputs={"events": [absent("starter_out", "Player J")]}, minutes=5)
+    decision(
+        store,
+        "2002",
+        "x",
+        inputs={"events": [{"kind": "starter_out", "player": "Player Q"}]},
+        minutes=6,
+    )
+    (j, q) = build(store).out_tonight
+    assert (j.player, j.yours, j.reason) == ("Player J", True, "starter_out reason")
+    assert (q.team, q.yours, q.reason) == ("", False, "")
+
+
+def test_no_decided_night_is_no_one_out(store):
+    log(store, "adds_pass", {"fdate": NIGHT, "result": "ok"}, 0, "roto")
+    assert build(store).out_tonight == ()
+
+
+# -- the pages' choices ----------------------------------------------------------------------
+
+
+def league_view(account="roto", league="2001", **over) -> model.LeagueView:
+    v = model.LeagueView(
+        account=account, league=league, name=f"League {league}", scoring=account, teams=12,
+        rate=model.Rate(account, league, "", 0, 0, 0), adds=(), no_adds=(), adds_used=0,
+        lineup=(), last_pass=None, history=(), supervised=(), saves=(), droppable=(),
+    )  # fmt: skip
+
+    return replace(v, **over)
+
+
+def to_judge(n: int, account="roto", league="2001") -> model.Rate:
+    return model.Rate(account, league, "", 0, 0, n)
+
+
+def test_a_league_is_quiet_with_no_add_no_unread_page_no_lineup_and_nothing_to_judge(store):
+    log(store, "plan_detail", detail([SIT, START]))
+    decision(store, "2001", NO_GAIN)
+    decision(store, "2002", "no add: could not read Yahoo's team page", minutes=1)
+    decision(store, "2003", None, add=ADD, minutes=2)
+    settings(store, "2004", "League D")
+    cp = build(store)
+    quiet = {v.league: v.quiet for v in cp.leagues}
+    assert quiet == {"1001": False, "2001": True, "2002": False, "2003": False, "2004": True}
+    judged = next(v for v in cp.leagues if v.league == "2001")
+
+    assert not replace(judged, rate=to_judge(1)).quiet
+
+
+@pytest.mark.parametrize(
+    ("account", "raw", "tab"),
+    [
+        ("roto", None, "tonight"),
+        ("roto", "", "tonight"),
+        ("roto", "history", "history"),
+        ("roto", "droppable", "droppable"),
+        ("roto", "HISTORY", "tonight"),
+        ("h2h", "droppable", "tonight"),
+        ("h2h", "history", "history"),
+    ],
+)
+def test_a_league_page_picks_the_tab_it_has_and_anything_else_is_tonight(account, raw, tab):
+    v = league_view(account)
+    assert v.tab(raw) == tab
+    assert v.tabs == (
+        ("tonight", "history", "droppable") if account == "roto" else ("tonight", "history")
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "show"),
+    [
+        (None, "all"),
+        ("", "all"),
+        ("roto", "roto"),
+        ("h2h", "h2h"),
+        ("judge", "judge"),
+        ("x", "all"),
+    ],
+)
+def test_tonight_picks_its_filter_and_anything_else_shows_all(raw, show):
+    assert model.pick_show(raw) == show
+
+
+def cockpit_of(leagues, cards=(), today=date(2026, 12, 6)) -> model.Cockpit:
+    return model.Cockpit(
+        header=None, cards=tuple(cards), leagues=tuple(leagues),  # type: ignore[arg-type]
+        night=model.Night(None, 0, None, None, None), adds_cap=2, now=NOW, today=today,
+    )  # fmt: skip
+
+
+def test_each_filter_shows_what_it_says():
+    roto, judged = league_view(), league_view(league="2002", rate=to_judge(1, league="2002"))
+    h2h = league_view("h2h", "1001", rate=to_judge(2, "h2h", "1001"))
+    cp = cockpit_of([roto, judged, h2h])
+    assert cp.shown("all") == (roto, judged, h2h)
+    assert cp.shown("roto") == (roto, judged)
+    assert cp.shown("h2h") == (h2h,)
+    assert cp.shown("judge") == (judged, h2h)
+
+
+def test_what_is_left_to_judge_splits_into_adds_and_lineups_and_the_first_league_to_judge(store):
+    settings(store, "2001", "League A")
+    settings(store, "2002", "League B")
+    decision(store, "2002", None, add=ADD, fdate=FD)
+    decision(store, "2002", None, add=DROP, fdate=FD, minutes=1)
+    log(store, "plan_detail", detail([SIT, START]))
+    log(store, "plan_detail", detail([SIT, START], league="1002", name="League C"))
+    log(store, "plan_detail", detail([SIT, START], league="1003", name="League D"))
+    judge(store, lineup_key("h2h", "1003", FD, [SIT, START]), league="1003")
+    log(store, "plan_detail", detail([SIT, START], fdate="2026-12-01", league="1004"))  # past
+    cp = build(store)
+    assert cp.judge_split() == (2, 2, 3)
+    assert cp.first_to_judge().league == "2002"  # roto first, then by name; League A has none
+    assert cockpit_of([league_view()]).first_to_judge() is None
+    assert cockpit_of([]).judge_split() == (0, 0, 0)
+
+
+# -- who gains: the night's absences, the team and the search ---------------------------------
+
+
+def test_regulars_come_most_games_missed_first_then_last_season_then_by_name():
+    rows = [
+        MapRow(replace(regular("Few Missed", "ORL"), missed=1), BUILT),
+        MapRow(replace(regular("Bee Same", "ORL"), missed=5, past_missed=1), BUILT),
+        MapRow(replace(regular("Ace Same", "ORL"), missed=5, past_missed=1), BUILT),
+        MapRow(replace(regular("More Last", "ORL"), missed=5, past_missed=9), BUILT),
+    ]
+    (orl,) = model.who_gains(rows, {}, [], TZ).teams
+    assert [r.entry.player for r in orl.regulars] == [
+        "More Last",
+        "Ace Same",
+        "Bee Same",
+        "Few Missed",
+    ]
+
+
+def test_each_absence_comes_with_his_map_entry_by_name_and_team():
+    rows = [MapRow(regular("Zed Zulu", "ORL"), BUILT), MapRow(regular("Zed Zulu", "MIA"), BUILT)]
+    absences = (
+        model.Absence("zed  ZULU", "ORL", True, "out"),
+        model.Absence("Zed Zulu", "BOS", False, "out"),  # traded: no entry on that team
+        model.Absence("Nobody", "ORL", False, "out"),
+    )
+    g = model.who_gains(rows, {}, [], TZ, absences)
+    assert [o.absence for o in g.out_tonight] == list(absences)
+    assert g.out_tonight[0].regular is not None and g.out_tonight[0].regular.entry.team == "ORL"
+    assert g.out_tonight[1].regular is None and g.out_tonight[2].regular is None
+    assert model.who_gains(rows, {}, [], TZ).out_tonight == ()
+
+
+def test_the_team_is_the_one_asked_for_else_the_first_absent_players_else_the_first():
+    rows = [MapRow(regular("A", t), BUILT) for t in ("ATL", "BOS", "CHI")]
+    out = (model.Absence("X", "ZZZ", False, ""), model.Absence("Y", "CHI", False, ""))
+    g = model.who_gains(rows, {}, [], TZ, out)
+    assert g.team("BOS").team == "BOS"
+    assert g.team("bos").team == "CHI" and g.team(None).team == "CHI"  # unknown: the default
+    plain = model.who_gains(rows, {}, [], TZ)
+    assert plain.team("XXX").team == "ATL" and plain.team("").team == "ATL"
+    assert model.who_gains([], {}, [], TZ).team("ATL") is None
+
+
+def test_the_search_matches_a_regular_a_gainer_or_a_backup_on_any_team():
+    found = Beneficiaries(
+        ("Zed Zulu",), "learned", (gain("Gain Guy"),), "x", (Backup(9, "Back Up", "C", 9.0, 0, 0),)
+    )
+    rows = [
+        MapRow(replace(regular("Zed Zulu", "ORL"), found=found), BUILT),
+        MapRow(regular("Ãmy Other", "BOS"), BUILT),
+    ]
+    g = model.who_gains(rows, {}, [], TZ)
+    assert [(t, r.entry.player) for t, r in g.search("ZULU")] == [("ORL", "Zed Zulu")]
+    assert [t for t, _ in g.search("gain guy")] == ["ORL"]
+    assert [t for t, _ in g.search("back")] == ["ORL"]
+    assert [t for t, _ in g.search("amy")] == ["BOS"]  # accents folded
+    assert [t for t, _ in g.search("teammate")] == ["BOS"]  # his gainer, not Zed's
+    assert g.search("   ") == () and g.search("nobody") == ()
+    assert g.teams[1].regulars[0].names == ("Zed Zulu", "Gain Guy", "Back Up")

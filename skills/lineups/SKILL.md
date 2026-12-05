@@ -107,12 +107,13 @@ estimate and stays one; the owner's hints are never cut.
   none runs, opens it in the user's browser and returns the URL. Give the URL in one line, e.g.
   "Opened the cockpit: <url>", so they can open it again; if `opened` is false, say the browser
   did not open and to use the link.
-- The cockpit shows every league as a tile, roto first, and a page per league: the roto adds and
-  drops with what Claude decided them on, the droppable list, the lineup changes with a reason per
-  move and the roster before and after, and the history. Each is the action the agent took,
+- The cockpit's Tonight page shows what needs the user and every league as a row, roto first, and
+  a page per league with Tonight, History and (roto) Droppable tabs: the roto adds and drops with
+  what Claude decided them on, the lineup changes with a reason per move and the roster before
+  and after, earlier actions, and the droppable list. Each is the action the agent took,
   tagged "Dry run" in shadow, for the user to mark Agree or "I'd do it differently". Their verdicts and agreement rate stay in the cockpit: they change nothing the
-  agent does, and this chat does not read or set them. Its "Who gains" page shows the who-gains
-  map by NBA team (each learned gain with its value, then the position backups as `who_gains`
+  agent does, and this chat does not read or set them. Its "Who gains" page shows tonight's absences, then the
+  who-gains map one NBA team at a time, with a player search (each learned gain with its value, then the position backups as `who_gains`
   lines them), with the user's hints marked as theirs, read only.
 - If the result has `error`, say so plainly; `uv run lineups dashboard` in a terminal does the
   same and prints the URL.
