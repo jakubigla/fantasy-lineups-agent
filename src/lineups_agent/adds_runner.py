@@ -1243,7 +1243,7 @@ class AddsWatcher:
                         out.inputs = replace(out.inputs, projections=projections.value)
                 reads = list(out.inputs.leagues)
                 out.read = len(reads) - len(reused)
-                self._known(reads, reused, out.events)
+                self._known(reads, out.events)
                 if len(decided) < len(reads):
                     out.inputs = replace(out.inputs, decide_first=len(decided))
                     out.unread += [(r.league.league_id, YIELDED) for r in reads[len(decided) :]]
@@ -1328,22 +1328,16 @@ class AddsWatcher:
         self._count_failures(ours, failed, base.at, base.fdate)
         return reads, reused
 
-    def _known(
-        self,
-        reads: Sequence[LeagueRead],
-        reused: Mapping[str, tuple[bool, bool]],
-        events: Sequence[Event],
-    ) -> None:
-        """Each free-agent list read in this pass is kept with the marks of every event the
-        pass decided on, a ``rostered_out`` among them (it is raised from the team pages,
-        after the marks the lists were read under), so the ``starter_out`` the same absence
-        becomes later in the night, with the same who gains, reads no list again."""
+    def _known(self, reads: Sequence[LeagueRead], events: Sequence[Event]) -> None:
+        """Each league's kept read gets the marks of every event the pass decided on it, a
+        ``rostered_out`` among them (raised from the team page after the list's marks were
+        taken; a team page is never read without its list), so the ``starter_out`` the same
+        absence becomes later in the night, with the same who gains, reads no list again."""
         seen = _marks(events)
         for r in reads:
-            lid = r.league.league_id
-            kept = self._reads.get(lid)
-            if kept is not None and not reused.get(lid, (False, False))[1]:
-                self._reads[lid] = replace(kept, marks=kept.marks | seen)
+            kept = self._reads.get(r.league.league_id)
+            if kept is not None:
+                self._reads[r.league.league_id] = replace(kept, marks=kept.marks | seen)
 
     def _night_reads(self, fdate: date) -> None:
         """A new fantasy date starts with no kept read and no failure."""
