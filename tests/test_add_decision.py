@@ -815,6 +815,8 @@ def test_an_unestimated_candidate_says_why_and_no_estimate_leaves_the_note_out()
     (backup,) = adviser.packets[0]["candidates"]
     assert backup["while_out"][0]["why"] == "no line of his this season to rank"
     assert backup["while_out"][0]["basis"] == "unestimated"
+    (sample,) = adviser.packets[0]["events"][0]["gains"]["samples"]
+    assert sample["combined"] == 4 and "last_season" not in sample  # this season's alone
     decide(adviser, league=sized(1), events=(TURNER,), free_agents=(BACKUP,))
     assert "while_out" not in adviser.packets[1]["candidates"][0]
     assert "while_out_note" not in adviser.packets[1]
