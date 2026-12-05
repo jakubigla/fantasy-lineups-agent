@@ -1312,6 +1312,37 @@ def test_a_backup_has_not_moved_into_the_lineup_over_his_latest_five_games():
     ]
 
 
+def test_a_backups_latest_five_are_his_own_games_played_not_the_teams():
+    """Star (C) plays all 10 games; Other and Starter sit out (coach's decision) the team's
+    latest 3. Their latest 5 games played are days 2-6: Other's at 35, 35, 35, 10, 10 (25.0;
+    19.3 for the season), Starter's with starts on days 3 and 4. Over the team's latest 5,
+    days 5-6 alone, both would pass. Neither is a backup: only Center (11) is."""
+
+    def sits(pid: int, d: int, row: NbaPlayerLine) -> NbaPlayerLine:
+        return line(pid, status="ACTIVE", reason="DNP_COACH") if d >= 7 else row
+
+    def other(d: int) -> NbaPlayerLine:
+        minutes = 5 if d < 2 else 35 if d < 5 else 10
+        return started(OTHER, "C", minutes) if d == 0 else line(OTHER, minutes)
+
+    def starter(d: int) -> NbaPlayerLine:
+        return started(STARTER, "C", 12) if d in (0, 3, 4) else line(STARTER, 12)
+
+    this = [
+        game(
+            d,
+            started(STAR, "C", 32),
+            started(CENTER, "C", 11) if d == 0 else line(CENTER, 11),
+            sits(OTHER, d, other(d)),
+            sits(STARTER, d, starter(d)),
+        )
+        for d in range(10)
+    ]
+    (star_, *_), _ = standing_map(this, settings=FLAT)
+    assert star_.player == "Star"
+    assert [b.name for b in star_.found.backups] == ["Center"]
+
+
 def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
     this = [game(d, *backups_season(d)) for d in range(6)]
     this = [
