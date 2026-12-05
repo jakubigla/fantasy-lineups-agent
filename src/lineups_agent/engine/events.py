@@ -230,11 +230,7 @@ def detect(
     for box in games:
         g = box.game
         # Every team's games before this one, for the two seasons' current rosters.
-        earlier = (
-            [b for b in history if b.game.tip < g.tip and b.game.game_id != g.game_id]
-            if previous
-            else []
-        )
+        earlier = [b for b in history if b.game.tip < g.tip] if previous else []
 
         def position_of(p: NbaPlayerLine, g: NbaGame = g) -> set[str]:
             given = known.get(normalize_name(p.name))
@@ -458,7 +454,6 @@ def rostered_out(
         entry = by_name.get((normalize_name(row.name), row.nba_team.upper()))
         if entry is None or entry.person_id in seen:
             continue
-        seen.add(entry.person_id)
         found = entry.found
         gained = tuple(g for g in found.gains if g.minutes > 0)[: t.max_beneficiaries]
         if found.gains and not gained:

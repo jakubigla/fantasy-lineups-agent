@@ -213,6 +213,8 @@ def test_no_line_is_no_estimate_and_a_category_alike_for_all_ranks_nobody():
     assert estimated_rank(alike, 1, gain()) == 1  # everyone ties, no division by 0
     # No attempt: no share to add a gain to, and no weight; level with a 50% shooter.
     assert estimated_rank({1: line(10, 0, 0), 2: line(10)}, 1, gain(fg_pct=0.5)) == 1
+    nobody_shot = {1: line(10, 0, 0), 2: line(12, 0, 0)}  # no league share to compare with
+    assert estimated_rank(nobody_shot, 1, gain()) == 2
 
 
 def final(n: int, *rows: NbaPlayerLine, status: int = 3) -> NbaBoxScore:

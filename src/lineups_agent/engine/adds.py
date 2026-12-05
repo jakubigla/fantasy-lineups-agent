@@ -213,7 +213,7 @@ def estimated_rank(lines: Mapping[int, SeasonLine], person_id: int, gain: Gain) 
         return None
     values = _values({**lines, person_id: _with_gain(mine, gain)})
     me = values[person_id]
-    return 1 + sum(1 for k, v in values.items() if k != person_id and v > me)
+    return 1 + sum(1 for v in values.values() if v > me)
 
 
 def league_pool(league: LeagueInfo) -> int | None:
@@ -313,9 +313,12 @@ def screen(
 
 def _cut(agent: FreeAgent, event: Event, e: Estimate | None) -> Cut | None:
     """The cut of a learned backup ranked outside the league's pool; None for any other."""
-    if e is None or e.basis != "learned" or e.rank is None or e.pool is None:
+    if e is None or e.basis != "learned" or e.pool is None:
         return None
-    return Cut(agent, event, e.rank, e.pool) if e.rank > e.pool else None
+    # A learned estimate always has a rank; the check narrows its type.
+    if e.rank is None or e.rank <= e.pool:
+        return None
+    return Cut(agent, event, e.rank, e.pool)
 
 
 def candidates(
