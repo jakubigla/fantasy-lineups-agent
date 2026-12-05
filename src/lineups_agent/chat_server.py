@@ -246,9 +246,9 @@ def who_gains(player: str) -> dict:
     by 9-cat value shrunk by sample, each as a "(learned)" line (the value, minutes, the 9
     categories, usage, over how many games without him this season and last, confidence),
     and up to 2 "(position)" lines: bench teammates at his position (under 20 minutes a game
-    this season and over his latest 5, fewer than half his games started) with no learned
-    gain, by minutes, with either no games without him yet or too few to learn from (the
-    line says which); none for a regular with no known position. The position lines
+    this season; at most 1 start and under 25 minutes a game over his latest 5) with no
+    learned gain, by minutes, with either no games without him yet or too few to learn from
+    (the line says which); none for a regular with no known position. The position lines
     come after the learned ones, or first when every learned line is of low confidence (one
     of no known position stays last). His own position, sample and confidence, and the
     owner's hints marked as the owner's. Says so for a player who is not a regular or has no

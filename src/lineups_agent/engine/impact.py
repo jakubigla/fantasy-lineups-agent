@@ -44,10 +44,11 @@ turnovers negative), shrunk by its
 sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that. Without spreads (the
 box-score event's split of this season alone) they rank by minutes. After the learned gains
 come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
-``backup_min_minutes`` a game and less than ``regular_minutes``, this season and over his latest
-``backup_recent_games``, and started fewer than half his games, by minutes this season
-(``Backup``): those who joined since his absences, or saw too few of them. A teammate who
-plays a regular's minutes or starts is no backup, and a regular of no known position has none.
+``backup_min_minutes`` a game and less than ``regular_minutes`` this season, and over his latest
+``backup_recent_games`` at most ``backup_recent_starts`` starts and under
+``backup_recent_minutes`` a game, by minutes this season (``Backup``): those who joined since
+his absences, or saw too few of them. A teammate who plays a regular's minutes or has moved
+into the lineup lately is no backup, and a regular of no known position has none.
 A player's position is the one NBA.com lists most often over his starts in either season
 (``start_positions``), compared by family: G, F or C, a G-F or F-C listing in two.
 """
@@ -119,10 +120,14 @@ class ImpactSettings:
     # A gain's value is shrunk by its sample n (``Gain.sample``) as n / (n + shrink_games):
     # half at that many games. Positive.
     shrink_games: float = 5.0
-    # A position backup plays at least this many minutes per game played this season, and
-    # under regular_minutes both over the season and over his latest this many games played.
+    # A position backup plays at least this many minutes per game played this season (and
+    # under regular_minutes). Over his latest backup_recent_games played for the team he
+    # started at most backup_recent_starts and averaged under backup_recent_minutes: one who
+    # has moved into the lineup lately is no backup.
     backup_min_minutes: float = 8.0
     backup_recent_games: int = 5
+    backup_recent_starts: int = 1
+    backup_recent_minutes: float = 25.0
     # A player's own make rate this season is pulled toward the league's as if he had taken
     # this many more shots at it: (made + k x league) / (attempts + k). Positive.
     fg_shrink_attempts: float = 50.0
@@ -194,9 +199,9 @@ class _Team:
         mins = mins[-latest:] if latest else mins
         return sum(mins) / len(mins) if mins else None
 
-    def starts(self, pid: int) -> int:
-        """His games played that he started."""
-        return sum(1 for p in self._played_rows(pid) if p.starter)
+    def starts(self, pid: int, latest: int) -> int:
+        """His starts over his latest ``latest`` games played (all with fewer)."""
+        return sum(1 for p in self._played_rows(pid)[-latest:] if p.starter)
 
     def games_played(self, pid: int) -> int:
         return sum(1 for i in range(len(self)) if self.played(pid, i))
@@ -760,11 +765,11 @@ def _backups(
 ) -> tuple[Backup, ...]:
     """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who have
     played ``min_games`` for the team this season, at his position, who come off its bench:
-    ``backup_min_minutes`` per game this season, under ``regular_minutes`` both this season
-    and over his latest ``backup_recent_games`` played (a role that grew shows there first),
-    and a start in fewer than half his games played for it. Those whose position matches
-    his by minutes, then those with no position by minutes. With no position of his own he
-    has none: no teammate is known to be at it."""
+    ``backup_min_minutes`` per game this season and under ``regular_minutes``, and over his
+    latest ``backup_recent_games`` played for it at most ``backup_recent_starts`` starts and
+    under ``backup_recent_minutes`` a game (a role that grew shows there first). Those whose
+    position matches his by minutes, then those with no position by minutes. With no
+    position of his own he has none: no teammate is known to be at it."""
     (now, mine), (past, theirs) = seasons
     his = _families(positions.get(pid))
     if not his:
@@ -777,9 +782,12 @@ def _backups(
             continue
         if not s.backup_min_minutes <= minutes < s.regular_minutes:
             continue
+        if now.games_played(q) < s.min_games:
+            continue
         recent = now.minutes_per_game(q, s.backup_recent_games) or 0.0
-        played = now.games_played(q)
-        if recent >= s.regular_minutes or played < s.min_games or 2 * now.starts(q) >= played:
+        if recent >= s.backup_recent_minutes:
+            continue
+        if now.starts(q, s.backup_recent_games) > s.backup_recent_starts:
             continue
         their = _families(positions.get(q))
         if their and not his & their:

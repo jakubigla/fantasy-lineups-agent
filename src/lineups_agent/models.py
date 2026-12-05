@@ -444,9 +444,9 @@ class Gain:
 @dataclass(frozen=True)
 class Backup:
     """A teammate on the team now at the out player's position with no learned gain, off
-    the bench (under a regular's minutes this season and lately, fewer than half his games
-    started): no games without him yet, or not enough on each side of him to learn from.
-    Ranked by his minutes this season."""
+    the bench (under a regular's minutes this season, and lately no more than a start and
+    under 25 minutes a game): no games without him yet, or not enough on each side of him
+    to learn from. Ranked by his minutes this season."""
 
     person_id: int
     name: str

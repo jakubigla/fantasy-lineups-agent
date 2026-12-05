@@ -156,7 +156,7 @@ touch only local files, never Yahoo.
 | `last_night` | The latest nightly summary |
 | `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 | `open_dashboard` | Open the cockpit in your browser (starting its local server if needed) and return its URL |
-| `who_gains` | Who gained when a regular was out, best first by 9-cat value shrunk by sample, from this season's box scores and last season's at half weight, then up to 2 bench teammates at his position (under 20 minutes a game this season and over their latest 5, fewer than half their games started) with no learned gain (no games without him yet, or too few to learn from), with his sample, its confidence, and your hints |
+| `who_gains` | Who gained when a regular was out, best first by 9-cat value shrunk by sample, from this season's box scores and last season's at half weight, then up to 2 bench teammates at his position (under 20 minutes a game this season; at most 1 start and under 25 minutes a game over their latest 5) with no learned gain (no games without him yet, or too few to learn from), with his sample, its confidence, and your hints |
 | `add_hint`, `list_hints`, `remove_hint` | Your own "X out, Y gains", shown beside the learned ones until either player leaves the team |
 
 Notes work from the terminal too:
@@ -332,8 +332,8 @@ more field goals and 20 more free throws at it; turnovers against), shrunk by th
 n / (n + 5), so 4 games count for less than 25. A teammate shows only once he has played 3 games for
 the team this season (one hurt all season gains nothing now) and only with a value above 0. After
 them come up to 2 position backups, by minutes: teammates off the bench with no learned gain who
-play 8 minutes a game or more but under a regular's 20 both this season and over their latest 5
-games, and started fewer than half their games, at his position (the one NBA.com lists most often
+play 8 minutes a game or more but under a regular's 20 this season, and over their latest 5 games
+started at most 1 and averaged under 25 minutes, at his position (the one NBA.com lists most often
 over his starts) first, then those with no start to place them. A backup has either no games without
 him yet, such as one who joined since, or too few on a side to learn from; his line says which. A
 regular with no start of his own has no backups. When every gain listed is of low confidence, the

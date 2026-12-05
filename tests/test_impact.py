@@ -1270,39 +1270,46 @@ def test_a_regular_of_no_known_position_gets_no_backups():
     assert [b.name for b in center.found.backups] == ["Center", "Rookie"]
 
 
-def test_a_backup_comes_off_the_bench_lately_and_started_fewer_than_half_his_games():
-    """Star (C) plays all 10 games. At center: Center (12 min, 4 starts) and Rookie (18, no
-    start) are backups. Starter (15 min) started 5 of 10: no backup. Other averages 19 for
-    the season but 30 over his latest 5 (8 before), and Big 15 but 20 over his latest 5 (30,
-    then 17.5 four times; 10 before): each plays a regular's minutes now, so neither is a
-    backup."""
+def test_a_backup_has_not_moved_into_the_lineup_over_his_latest_five_games():
+    """Star (C) plays all 10 games; every other center started his first. Over the latest 5:
+    Big played 20 a game with no start (15 for the season, as a backup who covers more
+    lately) and Center 12 with 1 start: both backups. Other has started each at 30 a game
+    (19 for the season); Starter (15) started 2; Newcomer averaged 25.0 (17.5 for the
+    season): none is a backup."""
 
-    def row(pid: int, d: int, minutes: float, starts: int = 1) -> NbaPlayerLine:
-        return started(pid, "C", minutes) if d < starts else line(pid, minutes)
+    def row(pid: int, d: int, minutes: float, starts: tuple[int, ...] = ()) -> NbaPlayerLine:
+        return started(pid, "C", minutes) if d == 0 or d in starts else line(pid, minutes)
 
+    lately = range(5, 10)
     this = [
         game(
             d,
             started(STAR, "C", 32),
-            row(CENTER, d, 12, starts=4),
-            row(STARTER, d, 15, starts=5),
-            row(OTHER, d, 8 if d < 5 else 30),
-            row(BIG, d, 10 if d < 5 else 30 if d == 5 else 17.5),
-            line(ROOKIE, 18),
+            row(BIG, d, 10 if d < 5 else 20),
+            row(CENTER, d, 12, starts=(9,)),
+            row(OTHER, d, 8 if d < 5 else 30, starts=tuple(lately)),
+            row(STARTER, d, 15, starts=(8, 9)),
+            row(5, d, 10 if d < 5 else 25),
         )
         for d in range(10)
     ]
     (star_, *_), _ = standing_map(this, settings=FLAT)
     assert star_.player == "Star"
-    assert [(b.name, b.minutes) for b in star_.found.backups] == [
-        ("Center", 12.0),
-        ("Rookie", 18.0),
-    ]
-    assert ImpactSettings().backup_recent_games == 5
-    # Over more games than he has played, his latest are all of them: the season's 19 and 15.
+    assert [(b.name, b.minutes) for b in star_.found.backups] == [("Big", 15.0), ("Center", 12.0)]
+    defaults = ImpactSettings()
+    assert (
+        defaults.backup_recent_games,
+        defaults.backup_recent_starts,
+        defaults.backup_recent_minutes,
+    ) == (5, 1, 25.0)
+    # Over more games than he has played, his latest are all of them: Newcomer's 17.5 and
+    # Other's 6 starts in 10.
     every = replace(FLAT, backup_recent_games=20)
     (star_, *_), _ = standing_map(this, settings=every)
-    assert [(b.name, b.minutes) for b in star_.found.backups] == [("Other", 19.0), ("Big", 15.0)]
+    assert [(b.name, b.minutes) for b in star_.found.backups] == [
+        ("Newcomer", 17.5),
+        ("Big", 15.0),
+    ]
 
 
 def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
