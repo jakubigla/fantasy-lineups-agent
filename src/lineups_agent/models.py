@@ -19,12 +19,14 @@ __all__ = [
     "BbmProjections",
     "BbmRow",
     "BbmScope",
+    "Backup",
     "Beneficiaries",
     "Confidence",
     "DropOption",
     "FreeAgent",
     "Gain",
     "GainBasis",
+    "PAST_WEIGHT",
     "ChoiceKind",
     "ChoicePoint",
     "Event",
@@ -401,6 +403,7 @@ class AddAnswer:
 # out); "summed": each out player's split added up; "position": no usable split, so backups
 # by position and minutes.
 GainBasis = Literal["learned", "summed", "position"]
+PAST_WEIGHT = 0.5  # last season's games, against this season's
 
 
 @dataclass(frozen=True)
@@ -428,6 +431,38 @@ class Gain:
     # ``games_with`` are then this season's alone); 0 when only this season counted.
     past_without: int = 0
     past_with: int = 0
+    # Shots attempted, per-game deltas like the categories above: the value counts FG% and
+    # FT% by this volume, at his own make rate this season (``engine.impact.fantasy_value``).
+    fga: float = 0.0
+    fta: float = 0.0
+    # The 9-cat value of the deltas (each category over its spread across the league's
+    # regulars), and that value shrunk by the sample (``engine.impact``), which ranks the
+    # gains. None when ranked by minutes: the box-score event's split of this season alone.
+    value: float | None = None
+    shrunk: float | None = None
+
+    def sample(self) -> float:
+        """The games behind it: the smaller side this season, plus last season's at half
+        weight. What its confidence and the value's shrink count."""
+        this = min(self.games_without, self.games_with)
+        return this + PAST_WEIGHT * min(self.past_without, self.past_with)
+
+
+@dataclass(frozen=True)
+class Backup:
+    """A teammate on the team now at the out player's position with no learned gain, off the
+    bench (under a regular's minutes this season, and lately, in games the out player played, no
+    more than a start and under 25 minutes a game): no games without him yet, or not enough on
+    each side of him to learn from. Ranked by his minutes this season."""
+
+    person_id: int
+    name: str
+    # The position NBA.com lists most often over his starts in either season ("PG", "C", ...);
+    # None with no start, which ranks him after every one whose position matches.
+    position: str | None
+    minutes: float  # per game played for the team this season
+    games_without: int  # games the out player missed that he was there for, this season
+    past_without: int  # and last season, for this team
 
 
 @dataclass(frozen=True)
@@ -439,12 +474,22 @@ class Beneficiaries:
     basis: GainBasis
     gains: tuple[Gain, ...]  # best first; empty for "position"
     note: str  # one line: the games it was learned from, or why it fell back
+    # The map's teammates at his position with no learned gain, after the learned ones.
+    backups: tuple[Backup, ...] = ()
+    # The backups at his position come before the learned gains: the map's choice when every
+    # learned gain listed is of low confidence. One of no known position stays after them.
+    backups_first: bool = False
 
     def lines(self) -> tuple[str, ...]:
-        """One line per teammate, for Claude and the summary."""
+        """One line per teammate, for Claude and the summary: the learned gains, then the
+        position backups; with ``backups_first``, those of a known position first."""
         joined = " and ".join(self.out)
         without = f"{joined}, each one's added up" if self.basis == "summed" else joined
-        return tuple(_gain_line(g, without) for g in self.gains)
+        learned = tuple(_gain_line(g, without) for g in self.gains)
+        first = tuple(b for b in self.backups if self.backups_first and b.position)
+        after = tuple(b for b in self.backups if b not in first)
+        lead = tuple(_backup_line(b, joined) for b in first)
+        return lead + learned + tuple(_backup_line(b, joined) for b in after)
 
 
 @dataclass(frozen=True)
@@ -461,6 +506,8 @@ class WhoGains:
     past_missed: int  # last season's, for this team
     past_played: int
     confidence: Confidence  # from the seasons that counted, last season's games at half
+    # The position NBA.com lists most often over his starts in either season; None with none.
+    position: str | None = None
 
 
 def _signed(value: float | None, unit: str, digits: int = 1) -> str | None:
@@ -482,18 +529,37 @@ def _gain_line(g: Gain, without: str) -> str:
         _signed(g.usage, "usage/min", 2),
     ]
     stats = ", ".join(p for p in parts if p is not None)
+    head = g.name
+    if g.value is not None and g.shrunk is not None:
+        sample = g.sample()
+        head = (
+            f"{g.name} (learned): value {g.shrunk:+.2f} (9-cat {g.value:+.2f}, shooting by "
+            f"volume, shrunk for {sample:g} {'game' if sample == 1 else 'games'})"
+        )
     if not (g.past_without or g.past_with):
         return (
-            f"{g.name}: {stats} per game over {g.games_without} games without {without} "
+            f"{head}: {stats} per game over {g.games_without} games without {without} "
             f"(vs {g.games_with} with), {g.confidence} confidence"
         )
     seasons = [f"{g.past_without} (vs {g.past_with} with) last season, at half weight"]
     if g.games_without or g.games_with:
         seasons.insert(0, f"{g.games_without} (vs {g.games_with} with) this season")
     return (
-        f"{g.name}: {stats} per game over games without {without}: {' and '.join(seasons)}, "
+        f"{head}: {stats} per game over games without {without}: {' and '.join(seasons)}, "
         f"{g.confidence} confidence"
     )
+
+
+def _backup_line(b: Backup, without: str) -> str:
+    position = b.position or "no start in either season"
+    if not (b.games_without or b.past_without):
+        games = f"no games without {without} yet"
+    else:
+        games = (
+            f"no split to learn from: {b.games_without} games without {without} this season, "
+            f"{b.past_without} last season"
+        )
+    return f"{b.name} (position, {position}): {b.minutes:.1f} min per game this season, {games}"
 
 
 @dataclass(frozen=True)

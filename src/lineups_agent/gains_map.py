@@ -1,5 +1,7 @@
 """The who-gains map: for each NBA regular, the teammates who gained most when he was out,
-learned from this season's and last season's box scores (``engine.impact.standing_map``).
+learned from this season's and last season's box scores and ranked by their 9-cat value shrunk
+by sample, then the teammates at his position with no games without him yet
+(``engine.impact.standing_map``).
 
 It lives in the history store's SQLite file (``nba_history.sqlite3``), in its own tables:
 one row per regular, and each team's current roster (``impact.current_rosters``: the team
@@ -20,14 +22,15 @@ from datetime import datetime
 from pathlib import Path
 
 from lineups_agent.engine.impact import ImpactSettings, Roster, standing_map
-from lineups_agent.models import Beneficiaries, Gain, WhoGains
+from lineups_agent.models import Backup, Beneficiaries, Gain, WhoGains
 from lineups_agent.names import normalize_name
 from lineups_agent.signals.nba_history import BoxScoreStore, history_db, this_and_last
 
 __all__ = ["GainsMap", "MapRow", "entry_from", "rebuild"]
 
 _LAYOUT = json.dumps(
-    [[f.name for f in fields(c)] for c in (WhoGains, Beneficiaries, Gain)], separators=(",", ":")
+    [[f.name for f in fields(c)] for c in (WhoGains, Beneficiaries, Gain, Backup)],
+    separators=(",", ":"),
 )
 
 
@@ -133,6 +136,8 @@ def entry_from(raw: dict) -> WhoGains:
                 basis=found["basis"],
                 gains=tuple(Gain(**g) for g in found["gains"]),
                 note=found["note"],
+                backups=tuple(Backup(**b) for b in found["backups"]),
+                backups_first=found["backups_first"],
             ),
         }
     )

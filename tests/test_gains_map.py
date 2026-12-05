@@ -1,8 +1,9 @@
 """The who-gains map in the history store's file: built from two seasons, replaced whole, and
 left as it was by a rebuild that fails."""
 
+import json
 import sqlite3
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,6 +21,7 @@ from helpers import (
 from lineups_agent import gains_map
 from lineups_agent.engine.hints import HintStore
 from lineups_agent.gains_map import GainsMap, rebuild
+from lineups_agent.models import Backup
 from lineups_agent.signals.nba_history import BoxScoreStore
 
 AT = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
@@ -61,14 +63,21 @@ def test_the_map_is_built_from_both_seasons_and_read_by_name(stores):
         "Goga Bitadze",
         "Nikola Vučević",
         "Franz Wagner",
-        "Jonathan Isaac",
-    ]  # Moritz Wagner has left: not in the map
+    ]  # Moritz Wagner has left; Jonathan Isaac gained nothing (value 0): neither is listed
     bitadze, vucevic = e.found.gains[:2]
     assert (bitadze.past_without, bitadze.past_with) == (3, 7)
     # Vučević joined this season: no last-season sample.
     assert (vucevic.games_without, vucevic.past_without, vucevic.past_with) == (4, 0, 0)
-    assert e.found.lines()[0].startswith("Goga Bitadze: +")
+    assert e.found.lines()[0].startswith("Goga Bitadze (learned): value +")
+    assert (bitadze.shrunk, bitadze.value) == pytest.approx(
+        (bitadze.value * 5.5 / 10.5, bitadze.value)
+    )  # 4 + 0.5 x 3 games
+    assert e.found.backups == ()  # every teammate has a learned gain
     assert built.rosters()["goga bitadze"] == {"ORL"}
+    # Franz Wagner never missed a game, and no one started in this history: with no position
+    # of his own, no teammate is known to be at it.
+    (franz,) = built.find("Franz Wagner")
+    assert (franz.entry.position, franz.entry.found.backups) == (None, ())
     assert built.find("Moritz Wagner") == [] and built.find("Goga Bitadze") == []
 
 
@@ -95,12 +104,10 @@ def test_a_rebuild_after_new_finals_replaces_the_map_whole(stores):
     assert built.find("Nikola Vucevic") == []
     (row,) = built.find("Wendell Carter Jr.")
     assert row.computed_at == later
-    # Isaac has no row in the newest final either, but his latest row is still Orlando's.
-    assert [g.name for g in row.entry.found.gains] == [
-        "Goga Bitadze",
-        "Franz Wagner",
-        "Jonathan Isaac",
-    ]
+    # Isaac has no row in the newest final either, but his latest row is still Orlando's: he
+    # stays on the roster, though, gaining nothing, he is not listed.
+    assert [g.name for g in row.entry.found.gains] == ["Goga Bitadze", "Franz Wagner"]
+    assert built.rosters()["jonathan isaac"] == {"ORL"}
     assert built.rosters()["nikola vucevic"] == {"CHI"}
 
 
@@ -137,6 +144,10 @@ def test_rows_of_another_layout_or_unreadable_read_as_absent(stores, monkeypatch
     assert built.find("Wendell Carter Jr.") == []
     assert built.find("Franz Wagner")
     assert [r.entry.player for r in built.all()] == ["Franz Wagner", "Nikola Vučević"]
+    # The stamp names every stored field, the value's and the position backups' among them,
+    # so a map written before them reads as absent and is rebuilt.
+    assert all(f'"{f}"' in gains_map._LAYOUT for f in ("shrunk", "backups", "position"))
+    assert json.dumps([f.name for f in fields(Backup)], separators=(",", ":")) in gains_map._LAYOUT
     monkeypatch.setattr(gains_map, "_LAYOUT", "an older layout")
     assert built.empty() and built.find("Franz Wagner") == [] and built.all() == []
 
@@ -218,3 +229,15 @@ def test_a_hint_naming_a_player_waived_since_is_retired(stores, tmp_path):
     assert hints.retire(built.rosters()) == [hint]
     (row,) = built.find("Wendell Carter Jr.")
     assert "Jonathan Isaac" not in [g.name for g in row.entry.found.gains]
+
+
+def test_the_order_of_backups_and_learned_gains_is_kept_in_the_store(stores):
+    history, built = stores
+    fill(history, *orlando_seasons())
+    rebuild(history, built, AT)
+    (row,) = built.find("Wendell Carter Jr.")
+    assert not row.entry.found.backups_first
+    flipped = replace(row.entry, found=replace(row.entry.found, backups_first=True))
+    built.replace([flipped], {"ORL": {WCJ: "Wendell Carter Jr."}}, AT)
+    (row,) = built.find("Wendell Carter Jr.")
+    assert row.entry == flipped
