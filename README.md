@@ -352,7 +352,9 @@ backups computed on the spot (several out at once together) and ranked and kept 
 and keeps them: by value shrunk by sample, teammates with 3 games this season and a value above 0,
 the best 3 available tonight. A regular on your own roto roster whom Yahoo shows out (`O`, `INJ`,
 `NA`) raises a `rostered_out` once a night, with his map entry as it stands (the learned gains,
-then the position backups, in its order) and your hints. Each learned backup then gets an
+then the position backups, in its order) and your hints. It is the same absence as the
+`starter_out` his game's box score raises later: an add made for one is named on the other, and
+the switch reads no free-agent list again. Each learned backup then gets an
 estimated rank while the player is out: his per-game line this season plus the gain shrunk by its
 sample, n / (n + 5), as the map shrinks it, so a 4-game split can't lift him far, valued the
 standard 9-cat way among this season's players with 3 games (FG% and FT% at his season make rate

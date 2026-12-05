@@ -3388,6 +3388,75 @@ def test_a_replay_of_a_night_with_a_rostered_out_decides_the_same_and_sends_noth
     assert (len(w.transport.requests), w.yahoo.log) == (sent, read)  # nothing sent
 
 
+TURNER = 1626167
+
+
+def turner_rostered_out() -> tuple[WhoGains, str]:
+    """Myles Turner (MIL) a regular of the map shown out on the recorded team page, whose
+    backup is Mitchell Robinson; and that page."""
+    found = ROLLINS_ENTRY.found
+    entry = replace(
+        ROLLINS_ENTRY,
+        person_id=TURNER,
+        player="Myles Turner",
+        found=replace(
+            found, out=("Myles Turner",), gains=(replace(found.gains[0], name="Mitchell Robinson"),)
+        ),
+    )
+    team = (ROTO / "live" / "team_2902.html").read_text()
+    return entry, team.replace(
+        ">Ryan Rollins</a>", ROLLINS_O.replace("Ryan Rollins", "Myles Turner"), 1
+    )
+
+
+def test_an_add_made_for_a_rostered_out_is_named_on_the_starter_out_the_absence_becomes(home):
+    """One absence is one event for the night: Yahoo's O raised it before his game's box
+    score did, and the add made for it then stays named once the box score shows him out."""
+    entry, team = turner_rostered_out()
+    players = backups(Yahoo()).pages[urls.free_agents(LID)]
+    early = f"rostered_out:{TURNER}:{FDATE.isoformat()}"
+
+    def decide(games, added_for):
+        inputs = PassInputs(
+            at=NOW,
+            fdate=FDATE,
+            games=games,
+            posts=(),
+            droppable=(Droppable(1, LID, "Aaron Nesmith", "owner", None),),
+            leagues=(LeagueRead(LEAGUE, team, players, len(added_for), added_for=added_for),),
+            adds_tonight=len(added_for),
+            adds_per_league_day=2,
+            adds_per_night=None,
+            who_gains=(entry,),
+        )
+        adviser = Adviser()
+        events, _ = decide_pass(inputs, (), adviser, timeout_s=1)
+        (packet,) = adviser.packets
+        return [e.key for e in events if e.person_id == TURNER], packet
+
+    keys, packet = decide((), ())
+    assert keys == [early] and "added_tonight" not in packet["events"][0]
+    keys, packet = decide((parse_boxscore(BACKUPS_BOX),), (AddedFor(early, "Mitchell Robinson"),))
+    assert keys == [TURNER_OUT]  # the box score now has him: the same absence, its own key
+    assert turner_in(packet)["added_tonight"] == ["Mitchell Robinson"]
+
+
+def test_the_starter_out_a_rostered_out_becomes_reads_no_free_agent_list_again(home, nba):
+    w = World(home, adviser=Adviser(WAIT))  # no add: the league stays open
+    w.run(yahoo=rollins_out(w))  # Turner's event opens Yahoo; Rollins is shown out
+    assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    rollins = Event(
+        "starter_out", "Ryan Rollins", ROLLINS, "MIL", MIL_GAME, "inactive", ("Kyle Kuzma",)
+    )
+    nba["now"] = (turner_out(), rollins)  # his box score has him now, the same who gains
+    later = w.run(counted(w), now=NOW + MIN17)
+    assert [e.key for e in later.events if e.person_id == ROLLINS] == [rollins.key]
+    assert w.yahoo.log == []  # the same absence: nothing new to read for
+    nba["now"] = (turner_out(), replace(rollins, beneficiaries=("AJ Green",)))
+    w.run(counted(w), now=NOW + 2 * MIN17)  # who gains changed: read again
+    assert w.yahoo.log == [("GET", FA_LIST)]
+
+
 def test_a_pass_decides_with_both_seasons_and_a_replay_with_the_games_the_pass_had(
     home, monkeypatch
 ):

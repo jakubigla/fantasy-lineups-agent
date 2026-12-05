@@ -24,7 +24,9 @@ last one only once a pass decided on it (result ``ok``). A watcher built with ``
 reads no trends.
 
 A league's pages are read again only when due (``_Kept.due``): its free-agent list after a new
-or changed event (``_marks``: its key and who gains as a set, never its reason), a newly
+or changed event (``_marks``: its ``night_key`` and who gains as a set, never its reason;
+a ``rostered_out`` decided on a list counts as read for, so the ``starter_out`` the same
+absence becomes is no new event, and an add made for either is named on the other), a newly
 trending player, or once ``[adds] reread_minutes`` old; its team page at ``TEAM_EVERY`` times
 that age and after a save that left. Otherwise the pass decides on the last read (kept in memory for the fantasy
 date), and records it as read. An add decided on a page not read in its pass has that page read
@@ -93,7 +95,7 @@ from lineups_agent.config import AddsConfig, Config
 from lineups_agent.engine.adds import Candidate, league_pool, screen, season_lines
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.eligibility import OUT_STATUSES
-from lineups_agent.engine.events import detect, rostered_out, with_hints
+from lineups_agent.engine.events import detect, night_key, rostered_out, with_hints
 from lineups_agent.engine.hints import Hint, HintStore
 from lineups_agent.engine.impact import ImpactSettings
 from lineups_agent.engine.trends import Trend, TrendRule
@@ -426,14 +428,19 @@ def decide_pass(
         read, page, agents = item
         lid = read.league.league_id
         dropped = {normalize_name(n) for n in read.dropped}
-        added_tonight: dict[str, list[str]] = {}
+        # By ``night_key``: an add made for a rostered_out is named on the starter_out the
+        # same absence becomes once his game's box score shows it, and the other way round.
+        added_for: dict[str, list[str]] = {}
         for key, player in read.added_for:
-            added_tonight.setdefault(key, []).append(player)
+            added_for.setdefault(night_key(key), []).append(player)
         free = [a for a in agents if a.yahoo_id not in read.added]
         pending = inputs.trend_rule.pending(trends, lid, asked) if inputs.trend_rule else ()
         own = rostered_out(page, inputs.who_gains, inputs.hints, inputs.fdate, events)
         rostered |= {e.key: e for e in own}
         here = events + own + trend_events(pending)
+        added_tonight = {
+            e.key: added_for[night_key(e.key)] for e in here if night_key(e.key) in added_for
+        }
         found = screen(
             here, free, inputs.games, lines=lines, pool=league_pool(read.league)
         ).candidates
@@ -1236,6 +1243,7 @@ class AddsWatcher:
                         out.inputs = replace(out.inputs, projections=projections.value)
                 reads = list(out.inputs.leagues)
                 out.read = len(reads) - len(reused)
+                self._known(reads, reused, out.events)
                 if len(decided) < len(reads):
                     out.inputs = replace(out.inputs, decide_first=len(decided))
                     out.unread += [(r.league.league_id, YIELDED) for r in reads[len(decided) :]]
@@ -1319,6 +1327,23 @@ class AddsWatcher:
                 reused[lid] = (not team, not players)
         self._count_failures(ours, failed, base.at, base.fdate)
         return reads, reused
+
+    def _known(
+        self,
+        reads: Sequence[LeagueRead],
+        reused: Mapping[str, tuple[bool, bool]],
+        events: Sequence[Event],
+    ) -> None:
+        """Each free-agent list read in this pass is kept with the marks of every event the
+        pass decided on, a ``rostered_out`` among them (it is raised from the team pages,
+        after the marks the lists were read under), so the ``starter_out`` the same absence
+        becomes later in the night, with the same who gains, reads no list again."""
+        seen = _marks(events)
+        for r in reads:
+            lid = r.league.league_id
+            kept = self._reads.get(lid)
+            if kept is not None and not reused.get(lid, (False, False))[1]:
+                self._reads[lid] = replace(kept, marks=kept.marks | seen)
 
     def _night_reads(self, fdate: date) -> None:
         """A new fantasy date starts with no kept read and no failure."""
@@ -1875,10 +1900,11 @@ class _Kept:
 
 
 def _marks(events: Iterable[Event]) -> frozenset[tuple[str, ...]]:
-    """What a new or changed event is told by: its key and who gains, as a set. Neither its
-    reason (a live game's clock in it changes every pass) nor the order of who gains (the
-    position rule ranks backups by tonight's minutes) is a change."""
-    return frozenset((e.key, *sorted(set(e.beneficiaries))) for e in events)
+    """What a new or changed event is told by: its ``night_key`` (one absence is one event
+    for the night, whichever kind raised it) and who gains, as a set. Neither its reason (a
+    live game's clock in it changes every pass) nor the order of who gains (the position
+    rule ranks backups by tonight's minutes) is a change."""
+    return frozenset((night_key(e.key), *sorted(set(e.beneficiaries))) for e in events)
 
 
 def _trend_marks(inputs: PassInputs) -> frozenset[tuple[str, ...]]:

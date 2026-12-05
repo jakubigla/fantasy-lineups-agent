@@ -74,9 +74,29 @@ from lineups_agent.models import (
 )
 from lineups_agent.names import normalize_name
 
-__all__ = ["ABSENCES", "EventThresholds", "detect", "link_posts", "rostered_out", "with_hints"]
+__all__ = [
+    "ABSENCES",
+    "EventThresholds",
+    "detect",
+    "link_posts",
+    "night_key",
+    "rostered_out",
+    "with_hints",
+]
 
 ABSENCES = frozenset({"starter_out", "rostered_out"})  # the kinds whose backups gain
+
+
+def night_key(key: str) -> str:
+    """What an event key (``Event.key``) stands for over one fantasy date: for an absence,
+    the player's (``absence:<person id>``), the same whether Yahoo's status raised it
+    (``rostered_out``, keyed by the date) or his game's box score (``starter_out``, keyed by
+    the game), so one absence is one event for the night; any other key as it is."""
+    kind, _, rest = key.partition(":")
+    if kind not in ABSENCES:
+        return key
+    return f"absence:{rest.partition(':')[0]}"
+
 
 FINAL = 3
 LIVE = 2
