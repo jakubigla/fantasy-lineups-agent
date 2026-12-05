@@ -2,6 +2,7 @@
 left as it was by a rebuild that fails."""
 
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -17,6 +18,7 @@ from helpers import (
 )
 
 from lineups_agent import gains_map
+from lineups_agent.engine.hints import HintStore
 from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.signals.nba_history import BoxScoreStore
 
@@ -168,12 +170,31 @@ def test_the_map_lives_in_the_history_file_by_default(tmp_path, monkeypatch):
 
 
 def test_a_regular_left_out_of_the_latest_box_scores_keeps_his_entry(stores):
-    """His games out have no row of his (a final read later can leave the inactive out)."""
+    """Inactive in his games out, and no row at all in the latest, read late without the
+    inactive players."""
     history, built = stores
-    fill(history, *orlando_seasons(rows_when_out=False))
+    fill(history, *orlando_seasons(late_read=True))
     rebuild(history, built, AT)
     (row,) = built.find("Wendell Carter Jr.")
     assert (row.entry.team, row.entry.missed, row.entry.played) == ("ORL", 4, 6)
     bitadze = row.entry.found.gains[0]
     assert (bitadze.name, bitadze.games_without, bitadze.past_without) == ("Goga Bitadze", 4, 3)
     assert built.rosters()["wendell carter jr"] == {"ORL"}
+
+
+def test_a_hint_naming_a_player_waived_since_is_retired(stores, tmp_path):
+    """Isaac's rows stop after game 5 (waived): the map's rosters no longer have him."""
+    history, built = stores
+    this, last = orlando_seasons()
+    fill(history, this, last)
+    rebuild(history, built, AT)
+    hints = HintStore(tmp_path / "hints.json")
+    hint = hints.add("Wendell Carter Jr.", "Jonathan Isaac", AT.date(), built.rosters())
+    assert hint.team == "ORL"
+    for box in this[6:]:
+        history.add(replace(box, players=tuple(p for p in box.players if p.person_id != ISAAC)))
+    rebuild(history, built, AT)
+    assert "jonathan isaac" not in built.rosters()
+    assert hints.retire(built.rosters()) == [hint]
+    (row,) = built.find("Wendell Carter Jr.")
+    assert "Jonathan Isaac" not in [g.name for g in row.entry.found.gains]

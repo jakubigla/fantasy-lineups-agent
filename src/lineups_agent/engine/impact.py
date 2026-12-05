@@ -24,9 +24,11 @@ within itself, and a teammate's per-season gains are combined as a mean weighted
 season's sample (the smaller of his two sides), last season's at half weight
 (``PAST_WEIGHT``). Only the team's current roster counts, as the out players and as the
 teammates: a player is on a team now when his latest row this season, in any team's box score
-by tip, played or not, is for that team. So a trade moves him to his new team, and a player
-left out of his team's latest box scores (out for weeks, or read days later without the
-inactive players) stays on it, and has missed each of its games since his last row. Last
+by tip, played or not, is for that team, and he has a row of any status (inactive included)
+in one of its latest ``roster_boxes`` final box scores. So a trade moves him to his new team;
+a player out for weeks, whom NBA.com lists as inactive in each box score, stays on it, and so
+does one a late read left out of a box score or two, who has missed each of its games since
+his last row; a waived or released player, who has no row any more, has left it. Last
 season adds only the games both of them were on this team for, and a season counts for a
 teammate when he has ``min_games`` on each side of it. An out player is a regular when he
 averages ``regular_minutes`` this season over at least ``min_games`` played. Confidence comes
@@ -85,6 +87,9 @@ class ImpactSettings:
     half_life_days: float = 21.0
     medium_games: int = 5  # the smaller of a teammate's two samples, for "medium"
     high_games: int = 10
+    # A player is on his team now only with a row (any status) in one of its latest this many
+    # final box scores: a waived or released player gets none.
+    roster_boxes: int = 3
 
 
 class _Team:
@@ -300,7 +305,7 @@ def beneficiaries(
     season is the team's baseline already, so leaving him out changes nothing."""
     s = settings or ImpactSettings()
     if previous:
-        roster = current_rosters(games).get(team, {})
+        roster = current_rosters(games, s).get(team, {})
         now = _Team(games, team, s.half_life_days, roster)
         return _two_seasons(now, _Team(previous, team, s.half_life_days), team, roster, out, s)
     t = _Team(games, team, s.half_life_days)
@@ -512,17 +517,29 @@ def _by_team(games: Sequence[NbaBoxScore]) -> dict[str, list[NbaBoxScore]]:
 Roster = dict[int, str]  # person id -> name
 
 
-def current_rosters(games: Sequence[NbaBoxScore]) -> dict[str, Roster]:
+def current_rosters(
+    games: Sequence[NbaBoxScore], settings: ImpactSettings | None = None
+) -> dict[str, Roster]:
     """Each team's players now, from this season's final ``games``: a player is on the team
-    his latest row is for (by tip, in any team's box score, played or not)."""
+    his latest row is for (by tip, in any team's box score, played or not), when he has a row
+    in one of its latest ``roster_boxes`` final box scores."""
+    s = settings or ImpactSettings()
     latest: dict[int, NbaPlayerLine] = {}
+    boxes: dict[str, list[set[int]]] = {}  # team: the players of each of its games, in order
+    seen: set[str] = set()
     for box in sorted(games, key=lambda b: (b.game.tip, b.game.game_id)):
-        if box.game.status == FINAL:
-            for p in box.players:
-                latest[p.person_id] = p
+        if box.game.status != FINAL or box.game.game_id in seen:
+            continue
+        seen.add(box.game.game_id)
+        for p in box.players:
+            latest[p.person_id] = p
+        for team in (box.game.home, box.game.away):
+            boxes.setdefault(team, []).append({p.person_id for p in box.players if p.team == team})
+    recent = {team: set().union(*rows[-s.roster_boxes :]) for team, rows in boxes.items()}
     rosters: dict[str, Roster] = {}
     for pid, p in latest.items():
-        rosters.setdefault(p.team, {})[pid] = p.name
+        if pid in recent.get(p.team, set()):
+            rosters.setdefault(p.team, {})[pid] = p.name
     return rosters
 
 
@@ -539,7 +556,7 @@ def standing_map(
     (``current_rosters``)."""
     s = settings or ImpactSettings()
     pasts = _by_team(last)
-    rosters = current_rosters(this)
+    rosters = current_rosters(this, s)
     entries: list[WhoGains] = []
     for team, games in sorted(_by_team(this).items()):
         roster = rosters.get(team, {})

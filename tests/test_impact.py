@@ -830,12 +830,13 @@ def elsewhere(d: int, *rows: NbaPlayerLine) -> NbaBoxScore:
     return replace(box, game=replace(box.game, game_id=f"00226{d + 100:05d}"))
 
 
-def test_a_regular_missing_from_his_teams_latest_box_scores_stays_in_the_map():
-    # Star played days 0-4; the box scores of days 5-7 have no row of his at all.
+def test_a_regular_out_for_weeks_stays_in_the_map_through_a_late_read():
+    # Star played days 0-4, is inactive on days 5 and 6, and day 7's box score, read late,
+    # has no row of his at all.
     this = [
         game(
             d,
-            *((star(d, False),) if d < 5 else ()),
+            *((star(d, d >= 5),) if d < 7 else ()),
             line(BACKUP, 25 if d >= 5 else 10, points=12 if d >= 5 else 4),
             line(WING, 30, points=10),
         )
@@ -851,7 +852,45 @@ def test_a_regular_missing_from_his_teams_latest_box_scores_stays_in_the_map():
     result = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
     assert result.note.startswith("learned from 3 games without Star (vs 5 with) this season")
     # This season alone keeps today's rule: no row after his last one is not a missed game.
-    assert beneficiaries(this, "AAA", {STAR: "Star"}).basis == "position"
+    alone = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT)
+    assert alone.note == "Star: 2 games missed, 5 played (needs 3 of each)"
+
+
+GONE = 6
+
+
+def waived() -> list[NbaBoxScore]:
+    """Gone plays days 0-7, 30 minutes while Star is out on days 2-4, then is waived: AAA's
+    box scores of days 8-13 have no row of his, and no other team's has one."""
+    return [
+        game(
+            d,
+            star(d, d in (2, 3, 4)),
+            line(BACKUP, 10, points=4),
+            line(WING, 30, points=10),
+            *((line(GONE, 30 if d in (2, 3, 4) else 8, points=9),) if d <= 7 else ()),
+        )
+        for d in range(14)
+    ]
+
+
+def test_a_player_waived_mid_season_is_no_teammate_who_gains():
+    this, last = waived(), last_season(season(range(6, 10), 10))
+    entries, rosters = standing_map(this, last, settings=FLAT)
+    assert rosters["AAA"] == {STAR: "Star", BACKUP: "Backup", WING: "Wing"}
+    star_ = next(e for e in entries if e.player == "Star")
+    assert "Gone" not in by_name(star_.found)
+    two = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
+    assert two.basis == "learned" and "Gone" not in by_name(two)
+
+
+def test_a_player_is_on_the_roster_while_he_has_a_row_in_its_latest_few_box_scores():
+    this = waived()[:11]  # Gone's last row, day 7, is in AAA's latest 3 (days 8-10)
+    assert GONE not in current_rosters(this)["AAA"]
+    assert GONE in current_rosters(this, ImpactSettings(roster_boxes=4))["AAA"]
+    assert GONE in current_rosters(waived()[:10])["AAA"]
+    twice = [*waived()[:10], waived()[9]]  # a game listed twice is one game
+    assert GONE in current_rosters(twice)["AAA"]
 
 
 def test_a_player_traded_mid_season_shows_only_on_his_new_team():
