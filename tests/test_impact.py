@@ -800,3 +800,21 @@ def test_with_no_last_season_the_map_says_what_this_season_alone_does():
 
 def test_a_team_with_no_final_yet_has_no_entry_or_roster():
     assert standing_map([game(0, star(0, False), line(WING, 30), status=2)]) == ((), {})
+
+
+def test_the_maps_confidence_counts_last_seasons_games_half_and_only_a_season_with_a_split():
+    s = ImpactSettings(half_life_days=1e9, medium_games=3, high_games=6)
+    this = season(range(5, 8), 8)  # 3 missed, 5 played
+    (star_, _), _ = standing_map(this, last_season(season(range(6, 10), 10)), settings=s)
+    assert star_.confidence == "medium"  # 3 + 0.5 x 4 = 5, not 3 + 4
+    few = season(range(6, 8), 8)  # 2 missed: no split this season
+    (star_, _), _ = standing_map(few, last_season(season(range(6, 10), 10)), settings=s)
+    assert (star_.missed, star_.confidence) == (2, "low")  # 0.5 x 4 = 2, not 2 + 2
+
+
+def test_two_seasons_name_others_out_only_when_they_are_regulars():
+    last = last_season(season(range(4, 8)))
+    result = beneficiaries(
+        season(range(5, 8)), "AAA", {STAR: "Star", BACKUP: "Backup"}, previous=last
+    )
+    assert result.out == ("Star",) and "Backup" not in result.note

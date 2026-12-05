@@ -552,7 +552,8 @@ def test_who_gains_before_the_map_is_built_still_shows_the_owners_hints():
     assert [h["gains"] for h in r["hints"]] == ["Andrew Nembhard"]
 
 
-def test_a_hint_whose_teammate_has_left_no_longer_shows(monkeypatch):
+@pytest.mark.parametrize("first", ["who_gains", "list_hints"])
+def test_a_hint_whose_teammate_has_left_no_longer_shows(monkeypatch, first):
     monkeypatch.setattr(cs, "_now", lambda: WHEN)
     built_map()
     cs.add_hint("Wendell Carter Jr.", "Nikola Vucevic")
@@ -561,8 +562,12 @@ def test_a_hint_whose_teammate_has_left_no_longer_shows(monkeypatch):
     history = BoxScoreStore()
     history.add(nba_game("26", 10, nba_line(WCJ, 30), nba_line(ISAAC, 8)))
     rebuild(history, GainsMap(), WHEN)
-    assert cs.who_gains("Wendell Carter Jr.")["hints"] == []
-    assert cs.list_hints()["hints"] == []
+    reads = {
+        "who_gains": lambda: cs.who_gains("Wendell Carter Jr.")["hints"],
+        "list_hints": lambda: cs.list_hints()["hints"],
+    }
+    assert reads[first]() == []  # either tool retires it
+    assert [read() for read in reads.values()] == [[], []]
 
 
 def test_hint_tools_add_list_remove_and_refuse(monkeypatch):
