@@ -127,6 +127,10 @@ uv run lineups dashboard             # opens your browser; --no-open prints the 
   raised (rank floor, games-played pace), then the history of earlier actions. Press **Agree**
   or **I'd do it differently**, with an optional note, on any action. A lineup the agent changes
   after you judged it comes back as a new card.
+- **Who gains** (linked from home): the who-gains map by NBA team. For each regular, the
+  teammates who gained most per game when he was out (minutes and the 9 categories), the games
+  without and with him this season and last, and the confidence, with your hints beside them,
+  marked as yours. Read only; a map not built yet says so.
 
 At the top: the mode, the daemon, both logins, Claude calls and Yahoo pages used today, and only
 the alerts you must act on. The page is served from your Mac only (127.0.0.1, opened by a private

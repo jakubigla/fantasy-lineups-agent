@@ -36,8 +36,9 @@ the default browser.
 - **Server-side pages**, Python's standard library only (`http.server`), every value escaped,
   one inline stylesheet and a few lines of script under a per-response CSP nonce, nothing fetched
   from the network.
-- **Local state only.** It reads the state DB (events, cached league settings, counters), status
-  and the droppable file, and writes one thing: the owner's verdicts (the `verdicts` table). It never imports the browser package and
+- **Local state only.** It reads the state DB (events, cached league settings, counters), status,
+  the droppable file, the who-gains map (in the history store's file) and the owner's hints, and
+  writes one thing: the owner's verdicts (the `verdicts` table). It never imports the browser package and
   never touches Yahoo. The verdicts change nothing the agent does.
 
 ## Consequences

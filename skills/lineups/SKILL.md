@@ -100,7 +100,8 @@ a gain is worth an add depends on the league's size.
   drops with what Claude decided them on, the droppable list, the lineup changes with a reason per
   move and the roster before and after, and the history. Each is the action the agent took,
   tagged "Dry run" in shadow, for the user to mark Agree or "I'd do it differently". Their verdicts and agreement rate stay in the cockpit: they change nothing the
-  agent does, and this chat does not read or set them.
+  agent does, and this chat does not read or set them. Its "Who gains" page shows the who-gains
+  map by NBA team, with the user's hints marked as theirs, read only.
 - If the result has `error`, say so plainly; `uv run lineups dashboard` in a terminal does the
   same and prints the URL.
 

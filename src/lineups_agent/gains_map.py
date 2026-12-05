@@ -91,12 +91,16 @@ class GainsMap:
                 " ORDER BY team",
                 (normalize_name(player), _LAYOUT),
             ).fetchall()
-        found = []
-        for at, body in rows:
-            entry = _entry(body)
-            if entry is not None:
-                found.append(MapRow(entry, datetime.fromisoformat(at)))
-        return found
+        return _rows(rows)
+
+    def all(self) -> list[MapRow]:
+        """Every regular's entry, by team, then name."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT computed_at, body FROM who_gains WHERE layout = ? ORDER BY team, player_key",
+                (_LAYOUT,),
+            ).fetchall()
+        return _rows(rows)
 
     def rosters(self) -> dict[str, set[str]]:
         """Each player's teams now, by ``normalize_name``; empty before the first build."""
@@ -106,6 +110,15 @@ class GainsMap:
         for team, player in rows:
             teams.setdefault(normalize_name(player), set()).add(team)
         return teams
+
+
+def _rows(rows: Sequence[tuple[str, str]]) -> list[MapRow]:
+    found = []
+    for at, body in rows:
+        entry = _entry(body)
+        if entry is not None:
+            found.append(MapRow(entry, datetime.fromisoformat(at)))
+    return found
 
 
 def _entry(body: str) -> WhoGains | None:

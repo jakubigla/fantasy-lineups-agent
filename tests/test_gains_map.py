@@ -136,8 +136,28 @@ def test_rows_of_another_layout_or_unreadable_read_as_absent(stores, monkeypatch
         db.execute("UPDATE who_gains SET body = '{}' WHERE person_id = ?", (WCJ,))
     assert built.find("Wendell Carter Jr.") == []
     assert built.find("Franz Wagner")
+    assert [r.entry.player for r in built.all()] == ["Franz Wagner", "Nikola Vučević"]
     monkeypatch.setattr(gains_map, "_LAYOUT", "an older layout")
-    assert built.empty() and built.find("Franz Wagner") == []
+    assert built.empty() and built.find("Franz Wagner") == [] and built.all() == []
+
+
+def test_the_whole_map_reads_by_team_then_name(stores):
+    history, built = stores
+    fill(history, *orlando_seasons())
+    rebuild(history, built, AT)
+    chicago = replace(
+        built.find("Franz Wagner")[0].entry, person_id=1, player="Aaron Zed", team="CHI"
+    )
+    later = AT + timedelta(hours=1)
+    built.replace([*(r.entry for r in built.all()), chicago], {}, later)
+    rows = built.all()
+    assert [(r.entry.team, r.entry.player) for r in rows] == [
+        ("CHI", "Aaron Zed"),
+        ("ORL", "Franz Wagner"),
+        ("ORL", "Nikola Vučević"),
+        ("ORL", "Wendell Carter Jr."),
+    ]
+    assert {r.computed_at for r in rows} == {later}
 
 
 def test_only_the_season_before_counts_as_last_season(stores):
