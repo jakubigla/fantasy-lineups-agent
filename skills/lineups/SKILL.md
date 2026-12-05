@@ -63,12 +63,13 @@ a gain is worth an add depends on the league's size.
   its value (the 9 categories against the league's spread, shooting by volume at his season
   percentage pulled toward the league's by his attempts, shrunk for a small sample); the raw
   fg%/ft% deltas on the line are not valued. A `(position)` line is not a learned gain: a teammate
-  at his position under 20 minutes a game, by minutes, with either no games without him yet or too
-  few to learn from (the line says which). A regular with no known position has none. Position
-  lines come first when every learned line is of low confidence, but one of no known position
-  stays last; keep the order given. Then any `hints`, saying they are the owner's, not learned. If
-  an entry has `message` (no sample), or `map` is empty (not a regular) or null (not built yet),
-  say so plainly, and still give the owner's hints.
+  at his position off the bench (under 20 minutes a game this season and over his latest 5, fewer
+  than half his games started), by minutes, with either no games without him yet or too few to
+  learn from (the line says which). A regular with no known position has none. Position lines come
+  first when every learned line is of low confidence, but one of no known position stays last;
+  keep the order given. Then any `hints`, saying they are the owner's, not learned. If an entry
+  has `message` (no sample), or `map` is empty (not a regular) or null (not built yet), say so
+  plainly, and still give the owner's hints.
 - "when X is out, Y gains", "if X sits, Y plays more" -> `add_hint(out=..., gains=..., note=...)`
   with full names; `until` works as for notes, omitted it stays until removed. A hint goes once
   either player leaves the team. Confirm in one line with the id, e.g. "Hint (#2): Tyrese
