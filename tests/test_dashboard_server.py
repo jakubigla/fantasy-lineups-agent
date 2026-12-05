@@ -243,6 +243,22 @@ def test_who_gains_shows_the_map_by_team_with_the_owners_hints(live):
     assert "Your other hints" in body and "When Far Away is out, Near By gains" in body
 
 
+def test_who_gains_keeps_a_hint_through_its_last_fantasy_date():
+    late = datetime(2026, 12, 5, 5, 0, tzinfo=UTC)  # 4 Dec, 21:00 on Yahoo's fantasy day
+    HintStore(paths.hints_file()).add(
+        "Bench Guy", "Wing W", date(2026, 12, 4), {}, until=date(2026, 12, 4)
+    )
+    httpd = CockpitServer(TOKEN, now=lambda: late)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.start()
+    try:
+        assert "When Bench Guy is out, Wing W gains" in request(httpd, path="/gains")[2]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
+
+
 def test_who_gains_says_when_the_map_is_not_built_or_unreadable(live, monkeypatch):
     status, _, body = request(live, path="/gains")
     assert status == 200 and render.NOT_BUILT in body

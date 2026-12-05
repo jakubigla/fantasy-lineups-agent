@@ -939,7 +939,7 @@ def _regular(r: RegularView) -> str:
     if e.past_missed or e.past_played:
         seasons.append(f"missed {e.past_missed}, played {e.past_played} last season")
     meta = "".join(f"<span>{_e(x)}</span>" for x in seasons)
-    if e.found.basis == "position" or not e.found.gains:
+    if not e.found.gains:  # basis "position": no sample
         body = f'<p class="note">No sample to learn from: {_e(e.found.note)}</p>'
     else:
         head = "".join(f'<th class="num">{c}</th>' for c, _, _ in GAIN_COLUMNS)

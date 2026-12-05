@@ -870,7 +870,8 @@ def test_a_regular_shows_his_teammates_gains_games_and_confidence():
         "–",
     ]
     assert cells[10:12] == ["4 vs 6", "2 vs 5"]
-    assert "medium confidence" in row and "high confidence" in body
+    assert 'class="tag t-live">medium confidence' in row
+    assert 'class="tag t-saved">high confidence' in body
     one = regular(gains=(gain(games_without=0, games_with=0),))
     one_season = gains_page(gains_view([team(regulars=[model.RegularView(one, ())])]))
     meta = one_season.split('<p class="meta">')[1].split("</p>")[0]
