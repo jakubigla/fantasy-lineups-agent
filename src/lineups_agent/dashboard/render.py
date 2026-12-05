@@ -1589,7 +1589,7 @@ details > summary { cursor: pointer; }
 .post blockquote { margin: 4px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
 .roster summary { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); font-size: 14px; }
 .roster[open] summary { margin-bottom: 8px; }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-weight: 600; color: var(--muted); font-size: 12px; padding: 6px 8px; }
 td, tbody th { padding: 6px 8px; border-top: 1px solid var(--line); }
@@ -1685,6 +1685,15 @@ tr.changed td, tr.changed th { background: var(--changed); font-weight: 600; }
   .reg summary { grid-template-columns: 1fr; }
   .card-in { padding-left: 16px; padding-right: 16px; }
   .judge-bar { margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
+  .league-table { min-width: 0; }
+  .league-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .league-table tbody tr { display: grid; grid-template-columns: 1fr auto auto; column-gap: 8px; border-top: 1px solid var(--line); padding: 10px 0; }
+  .league-table tbody th, .league-table tbody td { border-top: 0; padding: 2px 12px; }
+  .league-table tbody th[scope=row] { grid-column: 1; grid-row: 1; padding-left: 16px; }
+  .league-table tbody td.num { grid-column: 2; grid-row: 1; }
+  .league-table tbody td.go { grid-column: 3; grid-row: 1; padding-right: 16px; }
+  .league-table tbody td:nth-child(2), .league-table tbody td:nth-child(3) { grid-column: 1 / -1; padding-left: 16px; }
+  .league-table tbody td[colspan] { grid-column: 1 / -1; padding-left: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 """ + "".join(f".w-{n} {{ width: {n}%; }}" for n in range(0, 101, 5))
