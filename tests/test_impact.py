@@ -1262,6 +1262,7 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
     assert star_.found.lines()[-2] == (
         "Center (position, C): 14.0 min per game this season, no games without Star yet"
     )
+    assert ImpactSettings().backup_min_minutes == 8.0
     fewer = ImpactSettings(half_life_days=1e9, backup_min_minutes=8.5)
     entries, _ = standing_map(this, last, settings=fewer)
     star_ = next(e for e in entries if e.player == "Star")
