@@ -3512,6 +3512,33 @@ def test_a_league_that_never_decided_the_absence_reads_its_list_for_its_starter_
     assert later.log == [("GET", FA_777)]
 
 
+THOMPSON_O = (
+    '>Amen Thompson</a><span class="ysf-player-status Nowrap F-injury Fz-xxs">'
+    '<span class="Pstart-sm" title="Out" alt="Out">O</span></span>'
+)
+
+
+def test_a_league_keeps_only_its_own_rostered_out_marks_not_another_leagues(home, nba):
+    """2902 shows Ryan Rollins out and 777 shows Amen Thompson out: each decides only its
+    own rostered_out. When Rollins' box score makes him a starter_out, 777 meets his absence
+    for the first time and reads its list; 2902 does not."""
+    w = World(home, adviser=Adviser(WAIT))
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    yahoo = rollins_out(w)
+    plain = Yahoo().pages[TEAM_PAGE]
+    yahoo.pages[urls.team("777", "5", FDATE)] = plain.replace(">Amen Thompson</a>", THOMPSON_O, 1)
+    yahoo.pages[FA_777] = yahoo.pages[FA_LIST]
+    leagues = (LEAGUE, OTHER)
+    first = w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    own = {d.league.league_id: sorted(e.player for e in d.rostered) for d in first.decisions}
+    assert own == {LID: ["Ryan Rollins"], "777": ["Amen Thompson"]}
+    nba["now"] = (turner_out(), rollins_starter_out())
+    later = two_leagues(counted(w), "777")
+    later.pages[urls.team("777", "5", FDATE)] = yahoo.pages[urls.team("777", "5", FDATE)]
+    w.run(later, now=NOW + MIN17, opener=Opener(later, leagues=leagues))
+    assert later.log == [("GET", FA_777)]
+
+
 def turner_seasons(box: dict = BOX, gain: tuple[str, ...] = ("Pete Nance",)) -> list:
     """Myles Turner plays 3 games of ``box`` this season; last season he missed 3, in which
     each of ``gain`` scored 10 more, and played 3."""
