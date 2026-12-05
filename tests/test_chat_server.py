@@ -314,7 +314,13 @@ def test_status_shows_the_last_watch_pass_and_the_add_calls():
         "claude_used_today": 0,
         "claude_cap": 10,
         "last_watch_pass": None,
-        "pages": {"watch_today": 0, "roto_today": 0, "cap": 400, "reserve": 120},
+        "pages": {
+            "watch_today": 0,
+            "roto_today": 0,
+            "cap": 400,
+            "reserve": 120,
+            "watch_shut_out": False,
+        },
         "sources": None,
     }
     st = StateStore(paths.state_db())

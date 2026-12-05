@@ -155,25 +155,33 @@ def test_lineup_pages_are_the_pages_less_the_watch_passes(store):
     assert watch_pages("roto") == "pages:roto:watch" and store.lineup_pages("h2h", D1) == 0
 
 
+# 28 Nov to 4 Dec 2026, the roto lineups' pages a day, 4 Dec (yesterday on 5 Dec) first: the
+# restarts and live checks of 4 Dec read 569, and the reserve (then the busiest day + 40 = 609)
+# went over the cap of 600, so the watch passes read nothing for a week (#88).
+WEEK_TO_4_DEC = {1: 569, 2: 100, 3: 180, 4: 286, 5: 137, 6: 221, 7: 308}
+
+
 @pytest.mark.parametrize(
-    ("days_ago", "pages", "reserve"),
+    ("week", "reserve"),
     [
-        (None, 0, 120),  # no use yet: the floor
-        (1, 70, 120),  # 70 + 40 is under the floor
-        (1, 81, 121),  # yesterday's 81 + 40
-        (7, 308, 348),  # the week's last day still counts
-        (8, 308, 120),  # older days do not
-        (0, 308, 120),  # nor does today, still under way
+        ({}, 120),  # no use yet: the floor
+        ({1: 70, 3: 60}, 120),  # the second busiest, 60 + 40, is under the floor
+        ({1: 90, 3: 81}, 121),  # 81 + 40
+        ({1: 600, 2: 100, 3: 100, 4: 100, 5: 100, 6: 100, 7: 100}, 140),  # one day at the cap
+        ({1: 569, 2: 500, 3: 100}, 540),  # two heavy days: the second still counts
+        (WEEK_TO_4_DEC, 348),  # 308 + 40, not 569 + 40
+        ({1: 308, 7: 308}, 348),  # the week's last day still counts
+        ({1: 308, 8: 308}, 120),  # older days do not
+        ({0: 308, 1: 308}, 120),  # nor does today, still under way
     ],
 )
-def test_the_lineups_reserve_is_their_most_in_a_day_this_week_plus_a_margin(
-    store, days_ago, pages, reserve
+def test_the_lineups_reserve_is_their_second_busiest_day_this_week_plus_a_margin(
+    store, week, reserve
 ):
     today = date(2026, 12, 10)
-    if days_ago is not None:
+    for days_ago, pages in week.items():
         store.bump("pages:roto", today - timedelta(days=days_ago), pages + 50)
-        store.bump(watch_pages("roto"), today - timedelta(days=days_ago), 50)
-    store.bump("pages:roto", today - timedelta(days=3), 60)  # a quieter day
+        store.bump(watch_pages("roto"), today - timedelta(days=days_ago), 50)  # not the lineups'
     assert store.lineup_reserve("roto", today, floor=120, margin=40) == reserve
     assert store.lineup_reserve("h2h", today, floor=120, margin=40) == 120  # per account
 

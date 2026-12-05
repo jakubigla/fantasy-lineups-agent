@@ -458,9 +458,10 @@ def _status() -> int:
     else:
         print("adds watch: no pass yet")
     p = a["pages"]
+    shut = ": the watch passes can read no Yahoo page today" if p.get("watch_shut_out") else ""
     print(
         f"adds pages: {p['watch_today']} Yahoo pages read by watch passes today; roto "
-        f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups"
+        f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups{shut}"
     )
     _sources_line(a.get("sources"))
     c = r["chrome"]
