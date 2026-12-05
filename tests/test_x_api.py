@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from lineups_agent.config import AddsConfig
+from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import SourceError, get_json
 from lineups_agent.signals.x_api import (
     HOST,
@@ -610,4 +611,100 @@ def test_the_x_host_is_pinned(url):
     t = Transport(b"{}")
     with pytest.raises(SourceError, match="refused"):
         get_json(url, host=HOST, timeout_s=1, transport=t)
+    assert t.requests == []
+
+
+# --- health (#74) ------------------------------------------------------------------------
+
+
+def test_x_reports_its_posts_as_an_ok_health_line(store, token_file):
+    source = x_api(store, token_file, Transport(USERS_BY, TIMELINE),
+                   timeline_accounts=("UnderdogNBA",))  # fmt: skip
+    assert source.health is None
+    source.latest(SINCE)
+    assert source.health == SourceHealth("X", "ok", 5)
+    assert source.health.line == "X: 5 posts"
+
+
+def test_x_without_accounts_or_a_token_file_is_not_configured(store, token_file, tmp_path):
+    t = Transport()
+    nobody = x_api(store, token_file, t)
+    nobody.latest(SINCE)
+    assert nobody.health == SourceHealth("X", "not configured")
+    no_file = x_api(store, tmp_path / "none.txt", t, timeline_accounts=("UnderdogNBA",))
+    no_file.latest(SINCE)
+    assert no_file.health == SourceHealth("X", "not configured")
+    unset = x_api(store, None, t, timeline_accounts=("UnderdogNBA",))
+    unset.latest(SINCE)
+    assert unset.health == SourceHealth("X", "not configured")
+    assert t.requests == []
+
+
+def test_x_with_a_token_file_but_no_token_is_off(store, tmp_path):
+    empty = tmp_path / "x-token.txt"
+    empty.write_text("# no token yet\n")
+    source = x_api(store, empty, Transport(), timeline_accounts=("UnderdogNBA",))
+    source.latest(SINCE)
+    assert source.health == SourceHealth("X", "off", reason="no bearer token")
+    assert source.health.line == "X: off: no bearer token"
+
+
+def test_x_with_its_budget_reached_is_off_in_the_poll_and_after(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    store.bump(POSTS, DEC, by=3998)
+    source = x_api(store, token_file, Transport(), timeline_accounts=("UnderdogNBA",))
+    source.latest(SINCE)
+    assert source.health == SourceHealth("X", "off", reason="monthly budget reached")
+    later = x_api(store, token_file, Transport(), timeline_accounts=("UnderdogNBA",))
+    later.latest(SINCE)  # the month's stored stop, before any call
+    assert later.health == SourceHealth("X", "off", reason="monthly budget reached")
+
+
+def test_x_reports_its_first_failure_with_the_posts_it_still_read(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG, redrock_bball="2148717062")
+    t = Transport(http_error(503), TIMELINE)
+    source = x_api(store, token_file, t, timeline_accounts=("redrock_bball", "UnderdogNBA"))
+    assert len(source.latest(SINCE)) == 5
+    assert source.health == SourceHealth(
+        "X", "failed", 5, "could not read @redrock_bball: HTTP 503"
+    )
+    assert source.health.line == "X: 5 posts, failed: could not read @redrock_bball: HTTP 503"
+
+
+def test_x_with_no_account_it_knows_is_not_ok(store, token_file):
+    """V1-3: every configured account unknown to X (renamed, suspended, a typo)."""
+    body = json.dumps({"errors": [{"value": "nobody_here", "title": "Not Found Error"}]})
+    source = x_api(store, token_file, Transport(body.encode()), timeline_accounts=("nobody_here",))
+    assert source.latest(SINCE) == ()
+    assert source.health == SourceHealth("X", "failed", 0, "no user id for nobody_here")
+
+
+def test_x_names_an_unknown_account_beside_the_posts_of_the_others(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    body = json.dumps({"errors": [{"value": "nobody_here", "title": "Not Found Error"}]})
+    t = Transport(body.encode(), TIMELINE)
+    source = x_api(store, token_file, t, timeline_accounts=("UnderdogNBA", "nobody_here"))
+    assert len(source.latest(SINCE)) == 5
+    assert source.health.line == "X: 5 posts, failed: no user id for nobody_here"
+
+
+def test_x_accounts_that_are_not_handles_say_so_rather_than_not_configured(store, token_file):
+    t = Transport()
+    bad = x_api(store, token_file, t, timeline_accounts=("not a handle",))
+    assert bad.latest(SINCE) == ()
+    assert bad.health == SourceHealth("X", "failed", 0, "not an X handle: 'not a handle'")
+    assert t.requests == []
+    known(store, UnderdogNBA=UNDERDOG)
+    some = x_api(store, token_file, Transport(TIMELINE),
+                 timeline_accounts=("UnderdogNBA", "@bad"))  # fmt: skip
+    assert len(some.latest(SINCE)) == 5
+    assert some.health.line == "X: 5 posts, failed: not an X handle: '@bad'"
+
+
+def test_x_news_accounts_that_are_not_handles_say_so_rather_than_not_configured(store, token_file):
+    """V2-1: every news account mistyped (with the @), and no timeline accounts."""
+    t = Transport()
+    news = x_api(store, token_file, t, filtered_accounts=("@ShamsCharania",))
+    assert news.latest(SINCE) == ()
+    assert news.health.line == "X: failed: not an X handle: '@ShamsCharania'"
     assert t.requests == []

@@ -879,3 +879,135 @@ def test_a_save_a_live_card_already_tags_is_not_listed_twice(store):
     assert cp.league("h2h", "1001").lineup[0].outcome == "on_yahoo"
     assert [[m.name for m in s.moves] for s in cp.league("h2h", "1001").saves] == [["Player C"]]
     assert len(cp.league("h2h", "1002").saves) == 1
+
+
+# --- the night's sources (#74) -----------------------------------------------------------
+
+X_OK = {"source": "X", "status": "ok", "count": 35, "reason": ""}
+X_DOWN = {"source": "X", "status": "failed", "count": 0, "reason": "could not read @a: HTTP 503"}
+REDDIT_OFF = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"}
+BLUESKY_NONE = {"source": "Bluesky", "status": "not configured", "count": 0, "reason": ""}
+
+
+def health_lines(store, fdate, lines, minutes):
+    log(store, "adds_sources", {"fdate": fdate, "sources": lines}, minutes, "roto")
+
+
+def test_the_nights_sources_show_each_latest_line_and_any_failure_earlier_that_night(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
+    health_lines(store, "2026-12-05", [X_DOWN], minutes=-60)  # another night: not this one's
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=0)
+    health_lines(store, FD, [X_DOWN, REDDIT_OFF, BLUESKY_NONE], minutes=15)
+    health_lines(store, FD, [X_OK, REDDIT_OFF, BLUESKY_NONE, {"source": "BBM"}], minutes=30)
+    cp = build(store)
+    got = {v.health.source: v for v in cp.source_health}
+    assert [v.health.line for v in cp.source_health] == [
+        "X: 35 posts",
+        "Reddit: off: no API key",
+        "Bluesky: not configured",
+    ]
+    x = got["X"]
+    assert x.at == (NOW - timedelta(hours=2, minutes=-30)).astimezone(TZ)
+    assert [(f.line, f.passes) for f in x.earlier] == [
+        ("X: failed: could not read @a: HTTP 503", 2)
+    ]
+    assert x.earlier[0].last == (NOW - timedelta(hours=2, minutes=-15)).astimezone(TZ)
+    assert got["Reddit"].health.failing and got["Reddit"].earlier == ()  # the same line all night
+
+
+def test_earlier_lines_name_only_failures_latest_first_and_a_source_read_last_goes_last(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
+    x_few = {**X_OK, "count": 3}
+    x_cap = {**X_DOWN, "status": "off", "reason": "monthly budget reached"}
+    health_lines(store, FD, [x_few, BLUESKY_NONE], minutes=0)  # an ok line: never "earlier"
+    health_lines(store, FD, [X_DOWN], minutes=10)
+    health_lines(store, FD, [x_cap], minutes=20)
+    health_lines(store, FD, [X_OK], minutes=30)
+    cp = build(store)
+    assert [v.health.source for v in cp.source_health] == ["X", "Bluesky"]  # Bluesky read at 0 only
+    assert [f.line for f in cp.source_health[0].earlier] == [
+        "X: off: monthly budget reached",
+        "X: failed: could not read @a: HTTP 503",
+    ]
+
+
+def test_without_a_decided_night_the_sources_are_the_latest_nights(store):
+    health_lines(store, "2026-12-05", [X_DOWN], minutes=0)
+    health_lines(store, FD, [X_OK], minutes=10)
+    assert [v.health.line for v in build(store).source_health] == ["X: 35 posts"]
+
+
+def test_no_source_line_means_no_sources(store):
+    assert build(store).source_health == ()
+
+
+def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
+    """V1-1: tonight's passes read the sources before any of them decides."""
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    log(
+        store,
+        "adds_decision",
+        {"league": "2001", "fdate": yesterday, "reason": "no add"},
+        0,
+        "roto",
+    )
+    reddit = {"source": "Reddit", "status": "ok", "count": 4, "reason": ""}
+    health_lines(store, yesterday, [reddit], minutes=0)
+    health_lines(store, tonight, [REDDIT_OFF], minutes=30)
+    cp = build(store)
+    assert cp.night.fdate == date.fromisoformat(yesterday)
+    assert [v.health.line for v in cp.source_health] == ["Reddit: off: no API key"]
+
+
+def test_a_decided_night_newer_than_every_source_read_shows_no_older_sources(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
+    health_lines(store, "2026-12-05", [X_OK], minutes=0)
+    assert build(store).source_health == ()
+
+
+def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store):
+    """V2-2: last night every pass read Reddit as off; tonight's first pass stopped after X."""
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    log(store, "adds_decision", {"league": "2001", "fdate": yesterday, "reason": "x"}, 0, "roto")
+    health_lines(store, "2026-12-04", [BLUESKY_NONE], minutes=-60)  # two nights ago: never carried
+    health_lines(store, yesterday, [X_DOWN, REDDIT_OFF], minutes=0)
+    health_lines(store, tonight, [X_OK], minutes=30)  # stopped after X
+    cp = build(store)
+    assert [(v.health.line, v.carried) for v in cp.source_health] == [
+        ("X: 35 posts", False),  # read tonight: last night's failure is not carried
+        ("Reddit: off: no API key", True),
+    ]
+    reddit = cp.source_health[1]
+    assert reddit.at == (NOW - timedelta(hours=2)).astimezone(TZ) and reddit.earlier == ()
+    assert cp.source_health[0].earlier == ()
+
+
+BBM_OK = {"source": "BBM", "status": "ok", "count": 2, "reason": "", "unit": "player"}
+BBM_IDLE = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+BBM_LOGIN = {"source": "BBM", "status": "off", "count": 0, "reason": "needs login"}
+
+
+def test_a_later_pass_without_an_add_call_never_hides_tonights_bbm_read(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [X_OK, BBM_IDLE], minutes=0)
+    health_lines(store, FD, [X_OK, BBM_OK], minutes=10)
+    health_lines(store, FD, [X_OK, BBM_IDLE], minutes=20)
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["BBM"].health.line == "BBM: 2 players"
+    assert got["BBM"].at == (NOW - timedelta(hours=2, minutes=-10)).astimezone(TZ)
+
+
+def test_bbm_needing_login_stays_failing_after_a_pass_without_an_add_call(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_LOGIN], minutes=0)
+    health_lines(store, FD, [BBM_IDLE], minutes=10)
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: off: needs login" and bbm.earlier == ()
+
+
+def test_bbm_not_read_all_night_says_so(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_IDLE], minutes=0)
+    health_lines(store, FD, [BBM_IDLE], minutes=10)
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: not read: no add call" and not bbm.health.failing

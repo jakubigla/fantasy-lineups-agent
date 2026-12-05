@@ -68,6 +68,7 @@ from lineups_agent.models import (
     WebRead,
 )
 from lineups_agent.scheduler import Slate
+from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore, watch_pages
@@ -3025,3 +3026,74 @@ def test_without_a_bbm_league_bbm_is_never_opened(home, monkeypatch):
     w.run(bbm=bbm)
     assert bbm.opened == 0
     assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == bbm_reader.NOT_CONFIGURED
+
+
+# --- source health (#74) -----------------------------------------------------------------
+
+
+def test_a_key_file_without_the_key_is_recorded_as_reddit_off(home):
+    """3 Dec: every pass logged `scrapecreators: no API key in the configured key file`."""
+    key_file = home / "scrapecreators.env"
+    key_file.write_text("OTHER=1\n")
+    adds = replace(SHADOW.adds, subreddits=["fantasybball"], scrapecreators_key_file=str(key_file))
+    w = World(home, posts=(post(30),))
+    result = w.run(cfg=replace(SHADOW, adds=adds))
+    lines = ["Bluesky: 20 posts", "Reddit: off: no API key", "BBM: not configured"]
+    assert [h.line for h in result.source_health] == lines  # the X stub reports no line
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    out = json.loads((folder / "result.json").read_text())
+    assert [h["line"] for h in out["source_health"]] == lines
+    (event,) = w.store.events(NOW - timedelta(hours=1), [health.EVENT])
+    assert event["payload"]["fdate"] == FDATE.isoformat()
+    assert event["payload"]["account"] == "roto"
+    assert [h["line"] for h in event["payload"]["sources"]] == lines
+
+
+def test_a_source_that_raises_is_recorded_as_failed(home):
+    class Broken:
+        name = "X"
+
+        def latest(self, since):
+            raise RuntimeError("broke its promise")
+
+    w = World(home, x_sources={"api": lambda adds, store, transport=None: Broken()})
+    lines = [h.line for h in w.run().source_health]
+    assert lines[0] == "X: failed: broke its promise"
+
+
+def test_a_pass_that_yields_before_its_sources_logs_no_source_line(home):
+    w = World(home)
+    result = w.run(must_yield=lambda: True)
+    assert result.result == "yielded" and result.source_health == ()
+    assert w.store.events(NOW - timedelta(hours=1), [health.EVENT]) == []
+    out = json.loads(next((home / "nights").glob("*/*/result.json")).read_text())
+    assert out["source_health"] == []
+
+
+@pytest.mark.parametrize(
+    ("fail", "line"),
+    [
+        (None, "BBM: 2 players"),
+        (NeedsLogin("bbm", "logged out"), "BBM: off: needs login: run `lineups login bbm`"),
+        (BbmParseError("page", "no player table"), "BBM: failed: "),
+    ],
+)
+def test_bbm_gets_its_own_line_in_the_nights_source_health(home, monkeypatch, fail, line):
+    bbm = BbmOpener(monkeypatch, fail=fail)
+    w = World(home)
+    got = w.run(cfg=BBM_CFG, bbm=bbm).source_health[-1].line
+    assert got.startswith(line)
+    (event,) = w.store.events(NOW - timedelta(hours=1), [health.EVENT])
+    assert event["payload"]["sources"][-1]["line"] == got
+    if fail is not None and not isinstance(fail, NeedsLogin):
+        assert "no player table" in got and "could not read BBM" not in got
+
+
+def test_bbm_not_asked_by_any_add_call_is_not_read_and_unset_is_not_configured(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch)
+    w = World(home)
+    busy = w.run(cfg=BBM_CFG, opener=Opener(Yahoo(), enter=BrowserBusy()), bbm=bbm)
+    assert busy.source_health[-1] == health.SourceHealth("BBM", "not read", reason="no add call")
+    unset = World(home / "unset").run(opener=Opener(Yahoo(), enter=BrowserBusy()), bbm=bbm)
+    assert unset.source_health[-1].line == "BBM: not configured"
+    assert bbm.opened == 0

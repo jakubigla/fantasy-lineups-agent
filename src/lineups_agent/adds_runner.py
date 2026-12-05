@@ -50,7 +50,9 @@ record); one that never left does not. A kept save's league is named in the resu
 
 Each pass saves its inputs under ``<data>/nights/<fantasy date>/<HHMMSS>/`` (Yahoo pages
 sanitized, as fixtures are; kept ``NIGHTS_KEPT_DAYS``) with what it decided and its request
-log, so ``replay`` re-runs the decision on a recorded night.
+log, so ``replay`` re-runs the decision on a recorded night. What each post source gave the
+pass (``signals/health.py``) goes in the recording (``source_health``) and in an
+``adds_sources`` state event, for ``lineups status`` and the cockpit.
 """
 
 import contextlib
@@ -74,6 +76,7 @@ from lineups_agent.adds_once import adds_counter
 from lineups_agent.adds_writer import UNCONFIRMED, Written
 from lineups_agent.adviser.adds import AddDecision, Yielded, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
+from lineups_agent.bbm import reader as bbm_reader
 from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from
 from lineups_agent.browser.session import (
     BrowserBusy,
@@ -107,10 +110,12 @@ from lineups_agent.models import (
 from lineups_agent.names import normalize_name
 from lineups_agent.sanitize import sanitize
 from lineups_agent.scheduler import WATCH_LEAD, Slate, fantasy_date
+from lineups_agent.signals import health
+from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import Transport, recording
 from lineups_agent.signals.nba_history import BackfillResult, BoxScoreStore, backfill
 from lineups_agent.signals.nba_live import NbaLive
-from lineups_agent.signals.posts import X_SOURCES, XFactory, post_sources
+from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
 from lineups_agent.state import StateStore, watch_pages
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
@@ -268,6 +273,7 @@ class WatchResult:
     backfill_left: bool = False
     # Leagues where a live save was kept: the daemon runs their lineup pass next.
     added: tuple[str, ...] = ()
+    source_health: tuple[SourceHealth, ...] = ()  # what each post source read gave the pass
 
 
 @dataclass(frozen=True)
@@ -651,6 +657,7 @@ def _record(
         ],
         "answers": {lid: _answer_json(a) for lid, a in answers.items()},
         "unread": [list(u) for u in result.unread],
+        "source_health": [h.to_json() for h in result.source_health],
     }
     (folder / _OUT).write_text(json.dumps(out, indent=1), encoding="utf-8")
     (folder / _REQUESTS).write_text(
@@ -794,6 +801,8 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
             continue
         if e["kind"] == CRASH:
             skips.setdefault(("watch pass", f"crashed: {p['error']}"), []).append(at)
+            continue
+        if e["kind"] != DECISION:  # another kind of the night's (the sources): not a line
             continue
         if p.get("add") or p.get("problems"):
             lines.append(decision_line(at, p))
@@ -1068,6 +1077,7 @@ class AddsWatcher:
             requests=tuple(requests),
             backfill_left=backfill_left,
             added=tuple(d.league.league_id for d in outcome.decisions if d.saved),
+            source_health=_with_bbm(signals.health, outcome, cfg.adds.bbm_league_id),
         )
         self._finish(cfg, outcome, result)
         return result
@@ -1555,7 +1565,9 @@ class AddsWatcher:
         if out.yielded:
             out.posts = self._kept(now, fdate)
         else:
-            out.posts, out.yielded = self._posts(adds, now, fdate, transport, must_yield)
+            out.posts, out.yielded, out.health = self._posts(
+                adds, now, fdate, transport, must_yield
+            )
         return out
 
     def _posts(
@@ -1565,22 +1577,18 @@ class AddsWatcher:
         fdate: date,
         transport: Transport,
         must_yield: Callable[[], bool],
-    ) -> tuple[tuple[SocialPost, ...], bool]:
+    ) -> tuple[tuple[SocialPost, ...], bool, tuple[SourceHealth, ...]]:
         """The night's posts: those kept from earlier passes of ``fdate`` and the new ones,
-        within ``POSTS_WINDOW``, and whether a check fell due before a source was read.
-        Sources poll from their own cursors, so a post read once is not read again: it is
-        kept here and in the night's recording."""
+        within ``POSTS_WINDOW``, whether a check fell due before a source was read, and what
+        each source read gave. Sources poll from their own cursors, so a post read once is
+        not read again: it is kept here and in the night's recording."""
         self._kept(now, fdate)  # the night's posts so far, after a restart too
         since = now - POSTS_WINDOW
-        yielded = False
-        for source in post_sources(adds, self._store, transport, self._x_sources):
-            if must_yield():
-                yielded = True
-                break
-            with contextlib.suppress(Exception):  # a source broke its promise not to raise
-                for p in source.latest(since):
-                    self._night.posts[(p.source, p.post_id)] = p
-        return self._kept(now, fdate), yielded
+        sources = post_sources(adds, self._store, transport, self._x_sources)
+        got = collect(sources, since, must_yield)
+        for p in got.posts:
+            self._night.posts[(p.source, p.post_id)] = p
+        return self._kept(now, fdate), got.stopped, got.health
 
     def _kept(self, now: datetime, fdate: date) -> tuple[SocialPost, ...]:
         """The posts of ``fdate`` kept so far within ``POSTS_WINDOW``, newest first; after a
@@ -1635,12 +1643,28 @@ class AddsWatcher:
         }
         self._log(PASS, summary, now)
         self._status(now, {"mode": cfg.adds.mode, **summary})
+        self._log_health(fdate, result.source_health, now)
+
+    def _log_health(self, fdate: date, lines: Sequence[SourceHealth], now: datetime) -> None:
+        """The pass's source lines as a state event; none when no source was read."""
+        if lines:
+            payload = {"fdate": fdate.isoformat(), "sources": [h.to_json() for h in lines]}
+            self._log(health.EVENT, payload, now)
 
     def _status(self, now: datetime, payload: dict) -> None:
         self._store.set_value(LAST_PASS, json.dumps({"at": now.isoformat(), **payload}))
 
     def _log(self, kind: str, payload: dict, now: datetime) -> None:
         self._store.log(kind, {"account": "roto", **payload}, now)
+
+
+def _with_bbm(
+    lines: tuple[SourceHealth, ...], outcome: "_Outcome", league: str | None
+) -> tuple[SourceHealth, ...]:
+    """The post sources' lines and Basketball Monster's; none when no source was read."""
+    if not lines:
+        return ()
+    return (*lines, bbm_reader.health(outcome.bbm, league, outcome.inputs.projections))
 
 
 def _offers_trends(inputs: PassInputs, leagues: Sequence[LeagueInfo]) -> bool:
@@ -1760,6 +1784,7 @@ class _Signals:
     games: tuple[NbaBoxScore, ...] = ()
     posts: tuple[SocialPost, ...] = ()
     yielded: bool = False
+    health: tuple[SourceHealth, ...] = ()  # what each post source read gave
 
 
 @dataclass

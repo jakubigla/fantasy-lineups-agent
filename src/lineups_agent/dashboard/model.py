@@ -17,6 +17,8 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   writer logged it. A verified lineup save no plan card covers (``lineup_write`` before
   ``plan_detail`` existed, or one whose detail failed) and the owner's supervised add/drops
   (``add_drop``) show beside them.
+- The night's sources (``adds_sources``, ``signals/health.py``): each post source's latest
+  line that night, with its failures earlier that night.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ from lineups_agent.engine.droppable import Droppable
 from lineups_agent.models import BENCH, IL_SLOTS, Verdict
 from lineups_agent.names import normalize_name
 from lineups_agent.notify import NOTIFY_KEYS
+from lineups_agent.signals import health
+from lineups_agent.signals.health import SourceHealth
 from lineups_agent.state import StateStore
 
 # ponytail: two weeks of events per page view; a date picker over older nights if wanted
@@ -50,6 +54,7 @@ KINDS = (
     "lineup_write",
     "lineup_write_confirmed",
     "add_drop",
+    health.EVENT,
 )
 ACCOUNTS = ("h2h", "roto")
 # Alerts shown in full: the ones the owner must act on (design.md, Quiet by default).
@@ -389,6 +394,26 @@ class Night:
 
 
 @dataclass(frozen=True)
+class SourceFailure:
+    """One failing line a source gave earlier in the night, and how often."""
+
+    line: str
+    passes: int
+    last: datetime
+
+
+@dataclass(frozen=True)
+class SourceHealthView:
+    """One post source on the night: its latest line, and the failures before it."""
+
+    health: SourceHealth
+    at: datetime  # the pass the line is from
+    earlier: tuple[SourceFailure, ...]  # latest first; never the latest line itself
+    # Not read yet tonight (tonight's first pass stopped before it): the night before's line.
+    carried: bool = False
+
+
+@dataclass(frozen=True)
 class Login:
     account: str
     result: str | None  # the last pass's result: ok, needs_login, …; None: no pass yet
@@ -431,6 +456,9 @@ class Cockpit:
     adds_cap: int
     now: datetime  # local
     today: date  # the fantasy date now: older plans can no longer happen
+    source_health: tuple[
+        SourceHealthView, ...
+    ] = ()  # the night's post sources, as the last pass read them
 
     def card(self, key: str) -> Card | None:
         return next((c for c in self.cards if c.key == key), None)
@@ -538,6 +566,7 @@ def build(snap: Snapshot) -> Cockpit:
         adds_cap=snap.adds_cap,
         now=snap.now.astimezone(tz),
         today=today,
+        source_health=_source_health(events, night.fdate),
     )
 
 
@@ -579,6 +608,55 @@ def _night(events: Sequence[dict]) -> Night:
         last_result=last["payload"].get("result") if last else None,
         last_reason=last["payload"].get("reason") if last else None,
     )
+
+
+def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHealthView, ...]:
+    """Each source's latest line on the later of ``night`` and the newest night a pass read
+    them (tonight's passes read the sources before tonight's first decision), the most
+    recently read first, with its failing lines before that; a ``not read`` line stands only
+    when tonight read the source no other way. A source tonight's passes have
+    not read yet (the first one stopped before it) shows its latest line of the night
+    before, marked ``carried``."""
+    passes = [e for e in events if e["kind"] == health.EVENT]
+    newest = max((e["payload"].get("fdate") or "" for e in passes), default="")
+    fdate = max(night.isoformat() if night else "", newest)
+    before = max((f for e in passes if (f := e["payload"].get("fdate") or "") < fdate), default="")
+    lines = _health_lines(passes, fdate)
+    views = []
+    for seen in lines.values():
+        at, latest = seen[0]
+        for when, h in seen[1:]:  # a "not read" never hides tonight's real read (BBM)
+            if health.supersedes(h.status, latest.status):
+                at, latest = when, h
+        failed: dict[str, list[datetime]] = defaultdict(list)
+        for when, h in seen:
+            if h.failing and h.line != latest.line:
+                failed[h.line].append(when)
+        earlier = sorted(
+            (SourceFailure(line, len(ats), max(ats)) for line, ats in failed.items()),
+            key=lambda f: f.last,
+            reverse=True,
+        )
+        views.append(SourceHealthView(latest, at, tuple(earlier)))
+    if lines:  # tonight has begun: a source not read yet keeps the night before's line
+        for source, seen in _health_lines(passes, before).items():
+            if source not in lines:
+                views.append(SourceHealthView(seen[-1][1], seen[-1][0], (), carried=True))
+    return tuple(sorted(views, key=lambda v: v.at, reverse=True))
+
+
+def _health_lines(
+    passes: Sequence[dict], fdate: str
+) -> dict[str, list[tuple[datetime, SourceHealth]]]:
+    """Each source's lines on ``fdate``, oldest first, in the order the passes read them."""
+    lines: dict[str, list[tuple[datetime, SourceHealth]]] = defaultdict(list)
+    for e in passes:
+        if e["payload"].get("fdate") != fdate:
+            continue
+        for raw in e["payload"].get("sources") or ():
+            if (h := SourceHealth.from_json(raw)) is not None:
+                lines[h.source].append((e["at"], h))
+    return lines
 
 
 def _groups(decisions: Sequence[dict]) -> tuple[ReasonGroup, ...]:

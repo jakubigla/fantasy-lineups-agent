@@ -5,7 +5,8 @@ which Bluesky documents as public (no auth) and served best from ``public.api.bs
 Checked against the lexicon and recorded responses (``tests/fixtures/bluesky/``). Reposts and
 replies are skipped, so each post is the account's own. Its time is ``indexedAt``, the
 AppView's clock, since ``createdAt`` is whatever the posting client wrote. Any failure logs one
-line per account and gives no posts.
+line per account and gives no posts. ``health`` says what the last ``latest`` gave: ``not
+configured`` without accounts, else the posts, or the first account's failure.
 """
 
 import logging
@@ -16,6 +17,14 @@ from typing import Any
 from urllib.parse import urlencode
 
 from lineups_agent.models import SocialPost
+from lineups_agent.signals.health import (
+    FAILED,
+    NOT_CONFIGURED,
+    HealthStatus,
+    SourceHealth,
+    first_line,
+    report,
+)
 from lineups_agent.signals.http import SourceError, Transport, get_json
 
 __all__ = ["HOST", "PATH", "Bluesky", "parse_author_feed"]
@@ -32,6 +41,8 @@ _HANDLE = re.compile(rf"{_LABEL}(?:\.{_LABEL})+")
 
 
 class Bluesky:
+    name = "Bluesky"
+
     def __init__(
         self,
         accounts: Iterable[str],
@@ -42,10 +53,15 @@ class Bluesky:
         self._accounts = tuple(accounts)
         self._timeout_s = timeout_s
         self._transport = transport
+        self.health: SourceHealth | None = None  # the last ``latest``'s
 
     def latest(self, since: datetime) -> tuple[SocialPost, ...]:
         """The accounts' own posts at or after ``since``, newest first."""
+        if not self._accounts:
+            self.health = SourceHealth(self.name, NOT_CONFIGURED)
+            return ()
         posts: list[SocialPost] = []
+        problems: list[tuple[HealthStatus, str]] = []
         for actor in self._accounts:
             try:
                 if not _HANDLE.fullmatch(actor):
@@ -60,7 +76,9 @@ class Bluesky:
                 posts += parse_author_feed(data)
             except SourceError as e:
                 log.warning("bluesky: could not read %r: %s", actor, e)
+                problems.append((FAILED, first_line(f"could not read {actor!r}: {e}")))
         fresh = [p for p in posts if p.posted_at >= since]
+        self.health = report(self.name, len(fresh), problems)
         return tuple(sorted(fresh, key=lambda p: p.posted_at, reverse=True))
 
 

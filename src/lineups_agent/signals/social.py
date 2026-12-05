@@ -8,7 +8,9 @@ ScrapeCreators' X endpoints run hours to days behind (#24), so X comes from ``x_
 The key is read from ``scrapecreators_key_file`` (a bare key, or a ``SCRAPECREATORS_API_KEY=``
 line as in a ``.env`` file) and is never logged. Calls are capped per day by the ``scrapecreators``
 counter in the state DB, which counts successful calls only. Any failure logs one line and
-gives no posts: this source never raises and never alerts.
+gives no posts: this source never raises and never alerts. ``health`` says what the last
+``latest`` gave: ``not configured`` without subreddits or a key file, ``off`` with no key in
+the file or the daily cap reached, else the posts, or the first subreddit's failure.
 """
 
 import logging
@@ -22,6 +24,15 @@ from urllib.parse import urlencode
 
 from lineups_agent.config import AddsConfig
 from lineups_agent.models import SocialPost
+from lineups_agent.signals.health import (
+    FAILED,
+    NOT_CONFIGURED,
+    OFF,
+    HealthStatus,
+    SourceHealth,
+    first_line,
+    report,
+)
 from lineups_agent.signals.http import SourceError, Transport, get_json
 from lineups_agent.state import StateStore
 
@@ -69,6 +80,8 @@ class _Capped(Exception):
 
 
 class Social:
+    name = "Reddit"
+
     def __init__(
         self,
         settings: SocialSettings,
@@ -83,6 +96,7 @@ class Social:
         self._timeout_s = timeout_s
         self._transport = transport
         self._today = today  # the day the credit cap counts against
+        self.health: SourceHealth | None = None  # the last ``latest``'s
 
     @classmethod
     def from_config(
@@ -93,24 +107,35 @@ class Social:
     def latest(self, since: datetime) -> tuple[SocialPost, ...]:
         """Posts in the configured subreddits at or after ``since``, newest first."""
         if not self._settings.subreddits:
+            self.health = SourceHealth(self.name, NOT_CONFIGURED)
             return ()
-        key = read_key(self._settings.scrapecreators_key_file)
+        key_file = self._settings.scrapecreators_key_file
+        key = read_key(key_file)
         if key is None:
             log.warning("scrapecreators: no API key in the configured key file")
+            # A key file named and no key in it is off; no key file at all, never set up.
+            self.health = (
+                SourceHealth(self.name, OFF, reason="no API key")
+                if key_file
+                else SourceHealth(self.name, NOT_CONFIGURED)
+            )
             return ()
         today = self._today()
         posts: list[SocialPost] = []
+        problems: list[tuple[HealthStatus, str]] = []
         try:
             for name in self._settings.subreddits:
                 try:
                     posts += self._reddit(name, key, today)
                 except SourceError as e:
                     log.warning("scrapecreators: could not read r/%s: %s", name, e)
+                    problems.append((FAILED, first_line(f"could not read r/{name}: {e}")))
         except _Capped:
-            log.warning(
-                "scrapecreators: daily cap of %d calls reached", self._settings.social_daily_calls
-            )
+            cap = self._settings.social_daily_calls
+            log.warning("scrapecreators: daily cap of %d calls reached", cap)
+            problems.append((OFF, f"daily cap of {cap} calls reached"))
         fresh = [p for p in posts if p.posted_at >= since]
+        self.health = report(self.name, len(fresh), problems)
         return tuple(sorted(fresh, key=lambda p: p.posted_at, reverse=True))
 
     def _reddit(self, name: str, key: str, today: date) -> list[SocialPost]:

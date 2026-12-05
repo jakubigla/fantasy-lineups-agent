@@ -10,6 +10,7 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.events import link_posts
 from lineups_agent.models import SocialPost
 from lineups_agent.signals.bluesky import Bluesky
+from lineups_agent.signals.health import SourceHealth, first_line, report, supersedes
 from lineups_agent.signals.posts import X_SOURCES, PostSource, collect, x_source
 from lineups_agent.signals.social import Social, SocialSettings
 from lineups_agent.signals.x_api import XApi, XSettings
@@ -91,8 +92,119 @@ def test_collect_reads_every_kind_of_source_newest_first(store, tmp_path):
         transport=Replay((FIX / "bluesky" / "author_feed_bbmalerts.json").read_bytes()),
     )
     sources: list[PostSource] = [recorded_x(store, tmp_path), bluesky, reddit]
-    posts = collect(sources, SINCE)
+    posts, health, stopped = collect(sources, SINCE)
     assert {p.source for p in posts} == {"x", "bluesky", "reddit"}
+    assert [(h.source, h.status) for h in health] == [
+        ("X", "ok"),
+        ("Bluesky", "ok"),
+        ("Reddit", "ok"),
+    ]
+    assert sum(h.count for h in health) == len(posts) and not stopped
     assert [p.posted_at for p in posts] == sorted((p.posted_at for p in posts), reverse=True)
     linked = link_posts(posts, PLAYERS)
     assert {lp.post.source for lp in linked} == {"x", "bluesky", "reddit"}
+
+
+# --- health (#74) ------------------------------------------------------------------------
+
+
+class Raising:
+    name = "Bluesky"
+
+    def latest(self, since: datetime) -> tuple[SocialPost, ...]:
+        raise RuntimeError("broke its promise\nwith a traceback below")
+
+
+def test_collect_returns_each_sources_health_with_the_posts(store, tmp_path):
+    no_key = tmp_path / ".env"
+    no_key.write_text("OTHER=1\n")
+    reddit = Social(SocialSettings(("fantasybball",), no_key, 50), store)
+    posts, health, stopped = collect([recorded_x(store, tmp_path), reddit, Raising()], SINCE)
+    assert len(posts) == 5 and {p.source for p in posts} == {"x"}
+    assert [h.line for h in health] == [
+        "X: 5 posts",
+        "Reddit: off: no API key",
+        "Bluesky: failed: broke its promise",
+    ]
+    assert not stopped
+
+
+def test_a_source_without_health_gives_posts_and_no_line(store, tmp_path):
+    api_posts = recorded_x(store, tmp_path).latest(SINCE)
+    got = collect([Stub(api_posts), Raising()], SINCE)
+    assert got.posts == api_posts
+    assert got.health == (SourceHealth("Bluesky", "failed", reason="broke its promise"),)
+    nameless = collect([type("Nameless", (), {"latest": Raising.latest})()], SINCE)
+    assert nameless.health == (SourceHealth("Nameless", "failed", reason="broke its promise"),)
+
+
+def test_collect_stops_before_a_source_once_asked(store, tmp_path):
+    asked = []
+
+    def stop() -> bool:
+        asked.append(1)
+        return len(asked) > 1
+
+    got = collect([recorded_x(store, tmp_path), Raising()], SINCE, stop)
+    assert got.stopped and [h.source for h in got.health] == ["X"] and len(got.posts) == 5
+
+
+@pytest.mark.parametrize(
+    ("health", "line"),
+    [
+        (SourceHealth("X", "ok", 35), "X: 35 posts"),
+        (SourceHealth("X", "ok", 1), "X: 1 post"),
+        (SourceHealth("Reddit", "off", 0, "no API key"), "Reddit: off: no API key"),
+        (SourceHealth("X", "failed", 2, "HTTP 503"), "X: 2 posts, failed: HTTP 503"),
+        (SourceHealth("Bluesky", "not configured"), "Bluesky: not configured"),
+        (SourceHealth("BBM", "ok", 2, unit="player"), "BBM: 2 players"),
+        (SourceHealth("BBM", "ok", 1, unit="player"), "BBM: 1 player"),
+        (SourceHealth("BBM", "not read", reason="no add call"), "BBM: not read: no add call"),
+    ],
+)
+def test_a_health_line_reads_as_the_owner_reads_it(health, line):
+    assert health.line == line
+    assert health.failing == (health.status in ("off", "failed"))
+    assert SourceHealth.from_json(health.to_json()) == health
+
+
+@pytest.mark.parametrize(
+    "raw", [None, [], {"status": "ok"}, {"source": "X", "status": "broken", "reason": ""},
+            {"source": "X", "status": "ok", "count": "many", "reason": ""}],
+)  # fmt: skip
+def test_a_recorded_line_of_another_shape_reads_as_none(raw):
+    assert SourceHealth.from_json(raw) is None
+
+
+def test_an_errors_first_line_is_short_and_never_empty():
+    assert first_line(ValueError("")) == "ValueError"
+    assert first_line("a\nb") == "a"
+    assert len(first_line("x" * 500)) == 200
+
+
+def test_a_failure_wins_over_an_off_whatever_came_first():
+    problems = [("off", "daily cap"), ("failed", "HTTP 500"), ("failed", "HTTP 404")]
+    assert report("Reddit", 3, problems) == SourceHealth("Reddit", "failed", 3, "HTTP 500")
+    assert report("Reddit", 3, [("off", "daily cap")]).status == "off"
+    assert report("Reddit", 3, []) == SourceHealth("Reddit", "ok", 3)
+
+
+def test_a_line_recorded_before_units_counts_posts():
+    raw = {"source": "X", "status": "ok", "count": 3, "reason": ""}
+    assert SourceHealth.from_json(raw) == SourceHealth("X", "ok", 3, unit="post")
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "takes_its_place"),
+    [
+        ("ok", "failed", True),
+        ("failed", "ok", True),
+        ("not read", "ok", False),
+        ("not read", "failed", False),
+        ("not read", "not read", True),
+        ("ok", "not read", True),
+        ("not read", None, False),
+    ],
+)
+def test_a_not_read_line_never_takes_the_place_of_a_real_read(new, old, takes_its_place):
+    assert supersedes(new, old) is takes_its_place

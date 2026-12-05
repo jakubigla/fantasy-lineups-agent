@@ -62,7 +62,7 @@ def _posts(
     """Posts naming ``names`` (name -> NBA team); none when a source breaks its promise not
     to raise."""
     with contextlib.suppress(Exception):
-        return link_posts(collect(sources, since), names)
+        return link_posts(collect(sources, since).posts, names)
     return ()
 
 

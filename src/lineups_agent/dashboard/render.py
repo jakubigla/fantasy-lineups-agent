@@ -30,6 +30,7 @@ from lineups_agent.dashboard.model import (
     PostView,
     RowView,
     Side,
+    SourceHealthView,
     SourceView,
     Supervised,
 )
@@ -639,8 +640,42 @@ def _league_grid(cp: Cockpit) -> str:
 
 
 def home(cp: Cockpit, *, nonce: str) -> str:
-    """Home: the status strip, the night's digest and every league as a tile."""
-    return _shell(cp, "Lineups cockpit", _digest(cp) + _league_grid(cp), nonce)
+    """Home: the status strip, the night's digest, its sources once a pass read them, and
+    every league as a tile."""
+    sources = _health_section(cp) if cp.source_health else ""
+    return _shell(cp, "Lineups cockpit", _digest(cp) + sources + _league_grid(cp), nonce)
+
+
+# -- the night's sources --------------------------------------------------------------------
+
+
+def _health_source(v: SourceHealthView, now: datetime) -> str:
+    h = v.health
+    lamp = "on" if h.status == "ok" else "off" if h.failing else "none"
+    tone = " bad" if h.failing else ""
+    said = h.line.removeprefix(f"{h.source}: ")
+    carried = ", an earlier night: not read yet tonight" if v.carried else ""
+    earlier = "".join(
+        f'<span class="dim">Earlier: {_e(f.line)}, {_e(_passes(f.passes))}, the last at '
+        f"{_e(_when(f.last, now))}</span>"
+        for f in v.earlier
+    )
+    return (
+        f'<li class="src{tone}"><span class="who"><span class="lamp {lamp}" aria-hidden="true">'
+        f"</span>{_e(h.source)}</span><span>{_e(said)}</span>"
+        f'<span class="dim">read at {_e(_when(v.at, now))}{carried}</span>{earlier}</li>'
+    )
+
+
+def _health_section(cp: Cockpit) -> str:
+    """What each post source gave the night's watch passes: the latest line, a failing one
+    in red, and the failures earlier that night."""
+    if not cp.source_health:
+        body = '<p class="note">No watch pass has read the post sources on this night.</p>'
+    else:
+        body = f'<ul class="src-health">{"".join(_health_source(v, cp.now) for v in cp.source_health)}</ul>'
+    failing = sum(1 for v in cp.source_health if v.health.failing)
+    return _section("sources", "Sources", body, f"{failing} failing" if failing else "")
 
 
 # -- one league --------------------------------------------------------------------------
@@ -800,6 +835,7 @@ def league(cp: Cockpit, v: LeagueView, *, back: str, nonce: str) -> str:
                 "adds", "Adds &amp; drops", adds + _meter(v, cp.adds_cap, night), _long_day(night)
             )
         )
+        parts.append(_health_section(cp))
         parts.append(_section("droppable", "Droppable list", _droppable(v)))
     lineup = _problems(v, now) + (
         _cards(v.lineup, back, now)
@@ -1017,6 +1053,13 @@ main > section > h2::after, .part > h2::after { content: ""; flex: 1; height: 1p
 .pip { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-2); }
 .pip.on { background: var(--agree); border-color: var(--agree); }
 .meter.full .pip.on { background: var(--warn); border-color: var(--warn); }
+.src-health { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.src-health li { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.src-health .who { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.src-health .lamp.none { background: var(--line-2); }
+.src-health li.bad { border-color: color-mix(in srgb, var(--disagree) 45%, transparent); }
+.src-health li.bad > span:nth-child(2) { color: var(--disagree); }
+.src-health .dim { font-size: 12.5px; }
 .drops { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
 .drops li { display: flex; flex-direction: column; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .drops .who { font-weight: 600; }

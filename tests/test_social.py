@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from lineups_agent.config import AddsConfig
+from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import SourceError, get_json
 from lineups_agent.signals.social import (
     COUNTER,
@@ -299,3 +300,42 @@ def test_the_social_host_is_pinned(url):
     with pytest.raises(SourceError, match="refused"):
         get_json(url, host=HOST, timeout_s=1, transport=t)
     assert t.requests == []
+
+
+# --- health (#74) ------------------------------------------------------------------------
+
+
+def test_reddit_reports_its_posts_as_an_ok_health_line(store, key_file):
+    source = social(store, key_file, Transport(REDDIT))
+    assert source.health is None
+    source.latest(SINCE)
+    assert source.health == SourceHealth("Reddit", "ok", 24)
+
+
+def test_a_key_file_without_the_key_is_off_no_api_key(store, tmp_path):
+    """3 Dec: the key file setting named a file without the key, all night."""
+    path = tmp_path / ".env"
+    path.write_text("OTHER=1\n")
+    source = social(store, path, Transport())
+    source.latest(SINCE)
+    assert source.health == SourceHealth("Reddit", "off", reason="no API key")
+    assert source.health.line == "Reddit: off: no API key"
+
+
+@pytest.mark.parametrize("settings", [{"subreddits": ()}, {"scrapecreators_key_file": None}])
+def test_reddit_without_subreddits_or_a_key_file_is_not_configured(store, key_file, settings):
+    source = social(store, key_file, Transport(), **settings)
+    source.latest(SINCE)
+    assert source.health == SourceHealth("Reddit", "not configured")
+
+
+def test_the_daily_cap_is_off_and_a_failing_subreddit_wins_over_it(store, key_file):
+    store.bump(COUNTER, TODAY)
+    capped = social(store, key_file, Transport(), social_daily_calls=1)
+    capped.latest(SINCE)
+    assert capped.health == SourceHealth("Reddit", "off", reason="daily cap of 1 calls reached")
+    # r/nba fails, r/fantasybball reads (the second call), then the cap stops r/nbadiscussion.
+    both = social(store, key_file, Transport(http_error(500), REDDIT), social_daily_calls=2,
+                  subreddits=("nba", "fantasybball", "nbadiscussion"))  # fmt: skip
+    both.latest(SINCE)
+    assert both.health == SourceHealth("Reddit", "failed", 24, "could not read r/nba: HTTP 500")

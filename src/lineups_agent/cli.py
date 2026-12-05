@@ -408,6 +408,26 @@ def _droppable(args: argparse.Namespace) -> int:
     return 0 if r["removed"] else 1
 
 
+def _sources_line(sources: dict | None) -> None:
+    """Each post source's latest line, a failing one first with its reason, and when it was
+    read if an earlier pass than the last read it."""
+    from lineups_agent.signals.health import SourceHealth
+
+    if not sources:
+        print("adds sources: no watch pass has read them yet")
+        return
+    lines = [
+        (h, raw.get("at"))
+        for raw in sources["lines"]
+        if (h := SourceHealth.from_json(raw)) is not None
+    ]
+    lines.sort(key=lambda line: not line[0].failing)
+    failing = sum(1 for h, _ in lines if h.failing)
+    head = f"{failing} failing, " if failing else ""
+    said = [h.line if at == sources["at"] else f"{h.line} (read {at})" for h, at in lines]
+    print(f"adds sources: {head}last read {sources['at']}: " + "; ".join(said))
+
+
 def _status() -> int:
     from lineups_agent import chat_server as cs
 
@@ -442,6 +462,7 @@ def _status() -> int:
         f"adds pages: {p['watch_today']} Yahoo pages read by watch passes today; roto "
         f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups"
     )
+    _sources_line(a.get("sources"))
     c = r["chrome"]
     tested = f"the browser tests last passed on Chrome {c['tested_major']}"
     if not c["version"]:

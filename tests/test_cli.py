@@ -4,6 +4,7 @@ import sys
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -525,3 +526,61 @@ def test_dashboard_prints_an_error_and_fails(monkeypatch, capsys):
     monkeypatch.setattr(launch, "open_dashboard", lambda open_browser: {"error": "no server"})
     assert cli.main(["dashboard", "--no-open"]) == 1
     assert capsys.readouterr().out == "error: no server\n"
+
+
+def test_status_names_a_failing_source_first_with_its_reason(capsys):
+    from lineups_agent.state import StateStore
+
+    assert cli.main(["status"]) == 0
+    assert "adds sources: no watch pass has read them yet" in capsys.readouterr().out
+    at = datetime.now(UTC).replace(microsecond=0)
+    lines = [
+        {"source": "X", "status": "ok", "count": 35, "reason": ""},
+        {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"},
+        {"source": "Bluesky", "status": "not configured", "count": 0, "reason": ""},
+        {"source": "BBM", "status": "someday"},  # a shape this version can't read: skipped
+    ]
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-03", "sources": lines}, at)
+    st.close()
+    assert cli.main(["status"]) == 0
+    local = at.astimezone(ZoneInfo(load_config().local_tz)).isoformat()
+    assert (
+        f"adds sources: 1 failing, last read {local}: Reddit: off: no API key; X: 35 posts; "
+        "Bluesky: not configured"
+    ) in capsys.readouterr().out
+
+
+def test_status_with_every_source_fine_says_none_is_failing(capsys):
+    from lineups_agent.state import StateStore
+
+    at = datetime.now(UTC).replace(microsecond=0)
+    ok = {"source": "X", "status": "ok", "count": 1, "reason": ""}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-03", "sources": [ok]}, at)
+    st.close()
+    assert cli.main(["status"]) == 0
+    local = at.astimezone(ZoneInfo(load_config().local_tz)).isoformat()
+    assert f"adds sources: last read {local}: X: 1 post\n" in capsys.readouterr().out
+
+
+def test_status_says_when_an_earlier_pass_read_a_source_the_last_did_not(capsys):
+    from lineups_agent.state import StateStore
+
+    at = datetime.now(UTC).replace(microsecond=0)
+    x = {"source": "X", "status": "ok", "count": 2, "reason": ""}
+    off = {"source": "Reddit", "status": "off", "count": 0, "reason": "no API key"}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [x, off]}, at - timedelta(hours=1))
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [x]}, at)  # stopped after X
+    st.close()
+    assert cli.main(["status"]) == 0
+    tz = ZoneInfo(load_config().local_tz)
+    last, before = (
+        at.astimezone(tz).isoformat(),
+        (at - timedelta(hours=1)).astimezone(tz).isoformat(),
+    )
+    assert (
+        f"adds sources: 1 failing, last read {last}: Reddit: off: no API key (read {before}); "
+        "X: 2 posts\n"
+    ) in capsys.readouterr().out

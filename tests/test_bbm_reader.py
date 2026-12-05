@@ -250,3 +250,28 @@ def test_a_read_that_fails_now_reports_its_own_status_over_a_remembered_one(stor
     bbm.enter, bbm.fail = BrowserBusy(), {}
     read = reader(store, bbm, now=NOW + timedelta(minutes=10))
     assert read() is None and read.status == "could not read BBM: browser busy in another session"
+
+
+# --- its source health line (#74) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "league", "line"),
+    [
+        (OK, "30101", "BBM: 1 player"),
+        (NEEDS_LOGIN, "30101", "BBM: off: needs login: run `lineups login bbm`"),
+        ("could not read BBM: page did not load\nmore", "30101", "BBM: failed: page did not load"),
+        (NOT_CONFIGURED, "30101", "BBM: not configured"),
+        (None, None, "BBM: not configured"),
+        (None, "30101", "BBM: not read: no add call"),
+    ],
+)
+def test_bbm_health_line_follows_the_readers_status(status, league, line):
+    projections = BbmProjections(today=DAILY.rows[:1])
+    got = bbm_reader.health(status, league, projections)
+    assert got.line == line
+    assert got.failing == (line.startswith(("BBM: off", "BBM: failed")))
+
+
+def test_bbm_health_without_projections_counts_no_player():
+    assert bbm_reader.health(OK, "30101", None).line == "BBM: 0 players"
