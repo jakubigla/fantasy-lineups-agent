@@ -3589,6 +3589,28 @@ def test_the_owners_hint_for_a_starter_out_reaches_the_packet_and_reads_the_list
     assert turner["owner_hints"] == ["Bobby Portis", "Kyle Kuzma"]
 
 
+def test_a_pass_takes_the_owners_hints_in_force_on_its_fantasy_date_and_not_an_expired_one(
+    home,
+):
+    hints = HintStore(paths.hints_file())
+    hints.add(
+        "Myles Turner",
+        "Bobby Portis",
+        FDATE - timedelta(days=3),
+        {},
+        until=FDATE - timedelta(days=1),
+    )
+    hints.add("Myles Turner", "Kyle Kuzma", FDATE, {}, until=FDATE)  # its last day
+    w = World(home)
+    result = w.run()
+    (turner,) = [e for e in result.events if e.key == TURNER_OUT]
+    assert "Bobby Portis" not in turner.beneficiaries
+    (event,) = [e for e in w.adviser.packets[0]["events"] if e["key"] == TURNER_OUT]
+    assert event["owner_hints"] == ["Kyle Kuzma"]
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert [(h.gains, h.until) for h in recorded.inputs.hints] == [("Kyle Kuzma", FDATE)]
+
+
 def test_a_pass_detects_with_last_season_and_screens_with_the_season_lines(home, monkeypatch):
     World(home).run()
     (recorded,) = load_night(home / "nights", FDATE)
