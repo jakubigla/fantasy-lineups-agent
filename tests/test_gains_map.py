@@ -9,6 +9,7 @@ from helpers import (
     BITADZE,
     FRANZ,
     ISAAC,
+    VUCEVIC,
     WCJ,
     nba_game,
     nba_line,
@@ -76,15 +77,29 @@ def test_a_rebuild_after_new_finals_replaces_the_map_whole(stores):
     rebuild(history, built, AT)
     assert built.find("Nikola Vucevic")
 
-    # Vučević is traded: the newest final has no row of his.
-    history.add(nba_game("26", 10, nba_line(WCJ, 30), nba_line(BITADZE, 12), nba_line(FRANZ, 34)))
+    # Vučević is traded: his newest row is for Chicago.
+    history.add(
+        nba_game(
+            "26",
+            10,
+            nba_line(WCJ, 30),
+            nba_line(BITADZE, 12),
+            nba_line(FRANZ, 34),
+            nba_line(VUCEVIC, 20, "CHI"),
+        )
+    )
     later = AT + timedelta(days=1)
     assert rebuild(history, built, later) == 2
     assert built.find("Nikola Vucevic") == []
     (row,) = built.find("Wendell Carter Jr.")
     assert row.computed_at == later
-    assert [g.name for g in row.entry.found.gains] == ["Goga Bitadze", "Franz Wagner"]
-    assert "nikola vucevic" not in built.rosters()
+    # Isaac has no row in the newest final either, but his latest row is still Orlando's.
+    assert [g.name for g in row.entry.found.gains] == [
+        "Goga Bitadze",
+        "Franz Wagner",
+        "Jonathan Isaac",
+    ]
+    assert built.rosters()["nikola vucevic"] == {"CHI"}
 
 
 def test_a_rebuild_that_fails_leaves_the_old_map_readable(stores, monkeypatch):
@@ -150,3 +165,15 @@ def test_the_map_lives_in_the_history_file_by_default(tmp_path, monkeypatch):
     assert GainsMap(history.path).find("Goga Bitadze") == []  # not a regular
     assert GainsMap(history.path).find("Franz Wagner")[0].entry.person_id == FRANZ
     assert history.path.name == "nba_history.sqlite3"
+
+
+def test_a_regular_left_out_of_the_latest_box_scores_keeps_his_entry(stores):
+    """His games out have no row of his (a final read later can leave the inactive out)."""
+    history, built = stores
+    fill(history, *orlando_seasons(rows_when_out=False))
+    rebuild(history, built, AT)
+    (row,) = built.find("Wendell Carter Jr.")
+    assert (row.entry.team, row.entry.missed, row.entry.played) == ("ORL", 4, 6)
+    bitadze = row.entry.found.gains[0]
+    assert (bitadze.name, bitadze.games_without, bitadze.past_without) == ("Goga Bitadze", 4, 3)
+    assert built.rosters()["wendell carter jr"] == {"ORL"}

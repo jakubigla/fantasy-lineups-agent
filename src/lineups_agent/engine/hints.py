@@ -3,8 +3,9 @@ until the injury happens. Shown beside the learned map (``gains_map``), marked a
 
 A local JSON file beside the droppable list. Nothing here touches Yahoo. Players are matched by
 ``normalize_name``. A hint records the team the two share as the box scores' current rosters
-show it (``rosters``: each player's teams by normalized name), when they show both; one for a
-player they don't show yet waits, and takes the team once both show on it. A hint lasts until
+show it (``rosters``: each player's teams by normalized name, the team his latest row this
+season is for), when they show both; one for a player they don't show yet waits, and takes
+the team once both show on it. A hint lasts until
 the owner removes it, through its ``until`` fantasy date when one is given, or until either
 player has left that team (``retire``), so a pair split by a trade never shows again.
 

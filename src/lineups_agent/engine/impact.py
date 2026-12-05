@@ -23,7 +23,10 @@ With last season's games (``previous``), each season is split on its own, recenc
 within itself, and a teammate's per-season gains are combined as a mean weighted by each
 season's sample (the smaller of his two sides), last season's at half weight
 (``PAST_WEIGHT``). Only the team's current roster counts, as the out players and as the
-teammates: the players in its latest box score this season, inactive ones included. Last
+teammates: a player is on a team now when his latest row this season, in any team's box score
+by tip, played or not, is for that team. So a trade moves him to his new team, and a player
+left out of his team's latest box scores (out for weeks, or read days later without the
+inactive players) stays on it, and has missed each of its games since his last row. Last
 season adds only the games both of them were on this team for, and a season counts for a
 teammate when he has ``min_games`` on each side of it. An out player is a regular when he
 averages ``regular_minutes`` this season over at least ``min_games`` played. Confidence comes
@@ -51,6 +54,7 @@ __all__ = [
     "ImpactSettings",
     "Roster",
     "beneficiaries",
+    "current_rosters",
     "standing_map",
     "unavailable",
 ]
@@ -84,7 +88,15 @@ class ImpactSettings:
 
 
 class _Team:
-    def __init__(self, games: Sequence[NbaBoxScore], team: str, half_life_days: float) -> None:
+    def __init__(
+        self,
+        games: Sequence[NbaBoxScore],
+        team: str,
+        half_life_days: float,
+        current: Iterable[int] = (),
+    ) -> None:
+        """``current``: the players on the team now, whose time with it runs to its latest
+        game, so a game since his last row is one he missed."""
         seen: set[str] = set()
         boxes = []
         for box in sorted(games, key=lambda b: (b.game.tip, b.game.game_id)):
@@ -101,6 +113,9 @@ class _Team:
                 self.names[pid] = p.name
                 first = self.tenure.get(pid, (i, i))[0]
                 self.tenure[pid] = (first, i)
+        for pid in current:
+            if pid in self.tenure:
+                self.tenure[pid] = (self.tenure[pid][0], len(self.rows) - 1)
         self._roster = {pid: p.name for pid, p in self.rows[-1].items()} if self.rows else {}
         latest = boxes[-1].game.tip if boxes else None
         self.weights = [
@@ -275,16 +290,20 @@ def beneficiaries(
 ) -> Beneficiaries:
     """Teammates of ``out`` (person id -> name) on ``team``, best first, from ``games``:
     this season's box scores (others, and games not final, are ignored), and last season's
-    (``previous``; None or empty: this season alone, as before).
+    (``previous``; None or empty: this season alone, as before). With ``previous``, the
+    current roster is read from every team's games in ``games``: pass them all for a trade
+    to show.
 
     The first of ``out`` is the one asked about, the others those out with him. Each counts
     when he is a regular with ``min_games`` missed and played. The note names the first
     whatever he is, and the others only when they are regulars: a player out nearly all
     season is the team's baseline already, so leaving him out changes nothing."""
     s = settings or ImpactSettings()
-    t = _Team(games, team, s.half_life_days)
     if previous:
-        return _two_seasons(t, _Team(previous, team, s.half_life_days), team, out, s)
+        roster = current_rosters(games).get(team, {})
+        now = _Team(games, team, s.half_life_days, roster)
+        return _two_seasons(now, _Team(previous, team, s.half_life_days), team, roster, out, s)
+    t = _Team(games, team, s.half_life_days)
     counted: list[int] = []
     skipped: list[str] = []
     for n, (pid, name) in enumerate(out.items()):
@@ -357,13 +376,15 @@ def _labelled(text: str, label: str) -> str:
     return f"{text} {label}" if label else text
 
 
-def _not_regular(t: _Team, pid: int, name: str, team: str, s: ImpactSettings) -> str | None:
-    """Why he is no regular of ``team`` now; None when he is one: on its roster, with
+def _not_regular(
+    t: _Team, roster: Mapping[int, str], pid: int, name: str, team: str, s: ImpactSettings
+) -> str | None:
+    """Why he is no regular of ``team`` now; None when he is one: on its ``roster``, with
     ``regular_minutes`` per game this season over at least ``min_games`` played."""
     mpg = t.minutes_per_game(pid)
     if mpg is None:
         return f"{name} has not played for {team} this season"
-    if pid not in t.roster():
+    if pid not in roster:
         return f"{name} is no longer on {team}'s roster"
     played = t.games_played(pid)
     if played < s.min_games:
@@ -432,14 +453,20 @@ def _combine(parts: list[tuple[Gain, _Season]], s: ImpactSettings) -> Gain:
 
 
 def _two_seasons(
-    now: _Team, past: _Team, team: str, out: Mapping[int, str], s: ImpactSettings
+    now: _Team,
+    past: _Team,
+    team: str,
+    roster: Mapping[int, str],
+    out: Mapping[int, str],
+    s: ImpactSettings,
 ) -> Beneficiaries:
-    """``beneficiaries`` over this season (``now``) and last (``past``)."""
+    """``beneficiaries`` over this season (``now``) and last (``past``), for ``team``'s
+    current ``roster``."""
     seasons = _seasons(now, past)
     counted: list[int] = []
     skipped: list[str] = []
     for n, (pid, name) in enumerate(out.items()):
-        why = _not_regular(now, pid, name, team, s)
+        why = _not_regular(now, roster, pid, name, team, s)
         if why is not None:
             if n == 0:
                 skipped.append(why)
@@ -458,7 +485,6 @@ def _two_seasons(
     names = tuple(out[p] for p in counted)
     who = " and ".join(names)
     tail = f"; not counted: {not_counted}" if skipped else ""
-    roster = now.roster()
     found = [f for x in seasons if (f := _season_gains(x, counted, set(out), who, roster, s))]
     if not found:
         why = f"no teammate has {s.min_games} games on each side of {who}"
@@ -486,6 +512,20 @@ def _by_team(games: Sequence[NbaBoxScore]) -> dict[str, list[NbaBoxScore]]:
 Roster = dict[int, str]  # person id -> name
 
 
+def current_rosters(games: Sequence[NbaBoxScore]) -> dict[str, Roster]:
+    """Each team's players now, from this season's final ``games``: a player is on the team
+    his latest row is for (by tip, in any team's box score, played or not)."""
+    latest: dict[int, NbaPlayerLine] = {}
+    for box in sorted(games, key=lambda b: (b.game.tip, b.game.game_id)):
+        if box.game.status == FINAL:
+            for p in box.players:
+                latest[p.person_id] = p
+    rosters: dict[str, Roster] = {}
+    for pid, p in latest.items():
+        rosters.setdefault(p.team, {})[pid] = p.name
+    return rosters
+
+
 def standing_map(
     this: Sequence[NbaBoxScore],
     last: Sequence[NbaBoxScore] = (),
@@ -495,21 +535,20 @@ def standing_map(
 ) -> tuple[tuple[WhoGains, ...], dict[str, Roster]]:
     """The who-gains map: for each regular of every team in ``this`` season's games, his
     ``top`` teammates by gain over this season and ``last`` (as ``beneficiaries`` with
-    ``previous``), with his own sample; and each team's current roster."""
+    ``previous``), with his own sample; and each team's current roster
+    (``current_rosters``)."""
     s = settings or ImpactSettings()
     pasts = _by_team(last)
+    rosters = current_rosters(this)
     entries: list[WhoGains] = []
-    rosters: dict[str, Roster] = {}
     for team, games in sorted(_by_team(this).items()):
-        now = _Team(games, team, s.half_life_days)
-        if not len(now):
-            continue  # no final yet
+        roster = rosters.get(team, {})
+        now = _Team(games, team, s.half_life_days, roster)
         past = _Team(pasts.get(team, ()), team, s.half_life_days)
-        rosters[team] = now.roster()
-        for pid, name in now.roster().items():
-            if _not_regular(now, pid, name, team, s) is not None:
+        for pid, name in roster.items():
+            if _not_regular(now, roster, pid, name, team, s) is not None:
                 continue
-            found = _two_seasons(now, past, team, {pid: name}, s)
+            found = _two_seasons(now, past, team, roster, {pid: name}, s)
             mine, theirs = _split(now, [pid]), _split(past, [pid])
             sample = sum(
                 weight * min(len(split.without), len(split.with_))

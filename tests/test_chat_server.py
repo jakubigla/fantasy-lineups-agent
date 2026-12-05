@@ -3,7 +3,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from helpers import ISAAC, WCJ, nba_game, nba_line, orlando_seasons
+from helpers import ISAAC, VUCEVIC, WCJ, nba_game, nba_line, orlando_seasons
 
 from lineups_agent import chat_server as cs
 from lineups_agent import paths
@@ -558,9 +558,11 @@ def test_a_hint_whose_teammate_has_left_no_longer_shows(monkeypatch, first):
     built_map()
     cs.add_hint("Wendell Carter Jr.", "Nikola Vucevic")
     assert [h["gains"] for h in cs.list_hints()["hints"]] == ["Nikola Vucevic"]
-    # Vučević is traded: the newest final has no row of his, and the map is rebuilt.
+    # Vučević is traded: his newest row is for Chicago, and the map is rebuilt.
     history = BoxScoreStore()
-    history.add(nba_game("26", 10, nba_line(WCJ, 30), nba_line(ISAAC, 8)))
+    history.add(
+        nba_game("26", 10, nba_line(WCJ, 30), nba_line(ISAAC, 8), nba_line(VUCEVIC, 20, "CHI"))
+    )
     rebuild(history, GainsMap(), WHEN)
     reads = {
         "who_gains": lambda: cs.who_gains("Wendell Carter Jr.")["hints"],

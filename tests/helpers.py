@@ -160,17 +160,19 @@ def nba_game(season: str, n: int, *rows: NbaPlayerLine) -> NbaBoxScore:
     return NbaBoxScore(game=game, players=rows)
 
 
-def orlando_seasons() -> tuple[list[NbaBoxScore], list[NbaBoxScore]]:
+def orlando_seasons(rows_when_out: bool = True) -> tuple[list[NbaBoxScore], list[NbaBoxScore]]:
     """A constructed history: this season Wendell Carter Jr. plays games 0-5 and misses 6-9,
     and Goga Bitadze (+16 minutes), Nikola Vučević (+8) and Franz Wagner (+1) fill in; last season he misses
-    7-9, Bitadze gains 12 and Moritz Wagner, since gone, 20. Vučević joined this season."""
+    7-9, Bitadze gains 12 and Moritz Wagner, since gone, 20. Vučević joined this season.
+    ``rows_when_out`` False leaves Carter's row out of this season's games he missed."""
 
     def this(n: int) -> NbaBoxScore:
         out = n >= 6
+        carter = () if out and not rows_when_out else (nba_line(WCJ, 30, out=out),)
         return nba_game(
             "26",
             n,
-            nba_line(WCJ, 30, out=out),
+            *carter,
             nba_line(BITADZE, 28 if out else 12),
             nba_line(VUCEVIC, 32 if out else 24),
             nba_line(FRANZ, 35 if out else 34),

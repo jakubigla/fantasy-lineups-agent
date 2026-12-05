@@ -18,6 +18,7 @@ from lineups_agent.engine.impact import (
     MAP_TOP,
     ImpactSettings,
     beneficiaries,
+    current_rosters,
     standing_map,
     unavailable,
 )
@@ -701,8 +702,8 @@ def test_a_share_missing_in_one_season_comes_from_the_other():
         (season(range(5, 8))[:2], STAR, "Star is not a regular (2 games played, needs 3)"),
         (season(range(5, 8))[:7], 6, "Gone has not played for AAA this season"),
         (season(range(5, 8)), BACKUP, "Backup is not a regular (15.6 min per game)"),
-        (
-            [*season(range(5, 8)), game(9, line(BACKUP, 10), line(WING, 30))],
+        (  # traded: his latest row is for BBB
+            [*season(range(5, 8)), game(9, replace(line(STAR, 30), team="BBB"), team="BBB")],
             STAR,
             "Star is no longer on AAA's roster",
         ),
@@ -818,3 +819,59 @@ def test_two_seasons_name_others_out_only_when_they_are_regulars():
         season(range(5, 8)), "AAA", {STAR: "Star", BACKUP: "Backup"}, previous=last
     )
     assert result.out == ("Star",) and "Backup" not in result.note
+
+
+# --- the current roster: the team of each player's latest row this season ---------------------
+
+
+def elsewhere(d: int, *rows: NbaPlayerLine) -> NbaBoxScore:
+    """BBB's game on day ``d``, after AAA's that day."""
+    box = game(d, *(replace(r, team="BBB") for r in rows), team="BBB")
+    return replace(box, game=replace(box.game, game_id=f"00226{d + 100:05d}"))
+
+
+def test_a_regular_missing_from_his_teams_latest_box_scores_stays_in_the_map():
+    # Star played days 0-4; the box scores of days 5-7 have no row of his at all.
+    this = [
+        game(
+            d,
+            *((star(d, False),) if d < 5 else ()),
+            line(BACKUP, 25 if d >= 5 else 10, points=12 if d >= 5 else 4),
+            line(WING, 30, points=10),
+        )
+        for d in range(8)
+    ]
+    last = last_season(season(range(6, 10), 10))
+    entries, rosters = standing_map(this, last, settings=FLAT)
+    assert STAR in rosters["AAA"]
+    star_ = next(e for e in entries if e.player == "Star")
+    assert (star_.team, star_.missed, star_.played) == ("AAA", 3, 5)
+    backup = by_name(star_.found)["Backup"]
+    assert (backup.games_without, backup.minutes) == (3, pytest.approx(15.0))
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
+    assert result.note.startswith("learned from 3 games without Star (vs 5 with) this season")
+    # This season alone keeps today's rule: no row after his last one is not a missed game.
+    assert beneficiaries(this, "AAA", {STAR: "Star"}).basis == "position"
+
+
+def test_a_player_traded_mid_season_shows_only_on_his_new_team():
+    # Other plays for AAA on days 0-3, then for BBB on days 4-7; Star misses 5-7.
+    this = [
+        game(
+            d,
+            star(d, d >= 5),
+            line(BACKUP, 25 if d >= 5 else 10),
+            line(WING, 30),
+            *((line(OTHER, 30, points=15),) if d < 4 else ()),
+        )
+        for d in range(8)
+    ] + [elsewhere(d, line(OTHER, 30, points=15), line(5, 30)) for d in range(4, 8)]
+    last = last_season(season(range(6, 10), 10, lambda d: line(OTHER, 30)))
+    entries, rosters = standing_map(this, last, settings=FLAT)
+    assert OTHER in rosters["BBB"] and OTHER not in rosters["AAA"]
+    assert current_rosters(list(reversed(this))) == rosters  # by tip, not by list order
+    assert [(e.player, e.team) for e in entries if e.person_id == OTHER] == [("Other", "BBB")]
+    star_ = next(e for e in entries if e.player == "Star")
+    assert "Other" not in by_name(star_.found)
+    traded = beneficiaries(this, "AAA", {OTHER: "Other"}, previous=last)
+    assert traded.note == "Other is no longer on AAA's roster"

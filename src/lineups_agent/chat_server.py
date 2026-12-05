@@ -269,7 +269,7 @@ def who_gains(player: str) -> dict:
             "player": player,
             "map": [],
             "message": f"{player} is not a regular in the map (20+ minutes a game over 3+"
-            " games this season, on a team's latest box score), or not a name NBA.com uses",
+            " games this season, for the team he is on now), or not a name NBA.com uses",
             "hints": owner,
         }
     found = [_map_row(r) for r in rows]
