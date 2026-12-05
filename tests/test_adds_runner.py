@@ -40,6 +40,8 @@ from lineups_agent.adds_runner import (
 )
 from lineups_agent.adds_writer import LiveWriter, Written
 from lineups_agent.adviser.claude import NoAnswer
+from lineups_agent.bbm import reader as bbm_reader
+from lineups_agent.bbm.parsers import ParseError as BbmParseError
 from lineups_agent.browser.guard import AddDrop
 from lineups_agent.browser.session import (
     AddDropResult,
@@ -54,7 +56,17 @@ from lineups_agent.config import AddsConfig, Config
 from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
-from lineups_agent.models import AddAnswer, Event, SocialPost, Source, WebRead
+from lineups_agent.models import (
+    AddAnswer,
+    BbmLine,
+    BbmPage,
+    BbmProjections,
+    BbmRow,
+    Event,
+    SocialPost,
+    Source,
+    WebRead,
+)
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.signals.nba_live import parse_boxscore
@@ -2885,3 +2897,131 @@ def test_a_night_shaped_like_2026_12_03_reads_under_120_pages_and_decides_the_sa
     assert night == each_pass
     adds = [(lid, add.name) for p in night for lid, add, _, _ in p if add is not None]
     assert adds == [("2902", "Kyle Kuzma"), ("51005", "Kyle Kuzma")]
+
+
+# --- Basketball Monster's projections (#75) -------------------------------------------------
+
+BBM_LINE = BbmLine(14.2, 1.8, 4.9, 2.2, 0.7, 0.4, 1.5, 0.47, 11.0, 0.8, 2.4)
+BBM_DAY = BbmPage(
+    rows=(
+        BbmRow("Kyle Kuzma", "MIL", "11", ("SF",), 0.42, 95, 1, BBM_LINE, minutes=33.0),
+        BbmRow("Aaron Nesmith", "IND", "12", ("SF",), -0.3, 260, 1, BBM_LINE),
+    ),
+    game_date=FDATE,
+    filter_value="AllPlayers",
+    league_value="30101",
+    league_options={"30101": "League 2"},
+)
+BBM_ROS = replace(BBM_DAY, game_date=None)
+BBM_CFG = replace(SHADOW, adds=replace(SHADOW.adds, bbm_league_id="30101"))
+BBM_SENT = ("GET", "https://basketballmonster.com/dailyprojections.aspx", "sent")
+
+
+class BbmOpener:
+    """The bbm session's opener, with ``source.read`` answering from ``BBM_DAY``/``BBM_ROS``."""
+
+    def __init__(self, monkeypatch, fail: Exception | None = None) -> None:
+        self.fail = fail
+        self.opened = 0
+        self.reads: list[tuple[str, str, date | None]] = []
+        monkeypatch.setattr(bbm_reader.source, "read", self.read)
+
+    @contextlib.contextmanager
+    def __call__(self):
+        self.opened += 1
+        yield object(), [BBM_SENT]
+
+    def read(self, session, scope, league, day=None):
+        self.reads.append((scope, league, day))
+        if self.fail is not None:
+            raise self.fail
+        return BBM_DAY if scope == "day" else BBM_ROS
+
+
+def test_a_pass_about_to_ask_claude_reads_bbm_once_and_the_packet_carries_it(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch)
+    w = World(home)
+    result = w.run(cfg=BBM_CFG, bbm=bbm)
+    assert bbm.opened == 1 and bbm.reads == [("day", "30101", FDATE), ("ros", "30101", None)]
+    (packet,) = w.adviser.packets
+    (kuzma,) = packet["candidates"]
+    assert (kuzma["bbm_today"]["ref"], kuzma["bbm_today"]["minutes"]) == (f"{KUZMA}:today", 33.0)
+    assert kuzma["bbm_ros"]["read_at"] == NOW.isoformat()
+    nesmith = next(d for d in packet["droppable"] if d["id"] == NESMITH)
+    assert nesmith["bbm_today"]["ref"] == f"{NESMITH}:today"
+    assert "rank" not in nesmith["bbm_today"] and "value" not in kuzma["bbm_ros"]
+    assert BBM_SENT in result.requests  # the bbm session's requests join the pass's log
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == "ok"
+    (d,) = result.decisions
+    assert d.decision.add is not None
+    # The record keeps what was read: a replay decides on it, BBM never read again.
+    ((recorded, decided),) = replay(home / "nights", FDATE, ())
+    assert recorded.inputs.projections == BbmProjections(BBM_DAY.rows, NOW, BBM_ROS.rows, NOW)
+    again = Adviser()
+    replay(home / "nights", FDATE, (), again)
+    assert again.packets[0]["candidates"][0]["bbm_today"] == kuzma["bbm_today"]
+    assert bbm.opened == 1
+    assert adds_runner._decision_json(d)["inputs"]["candidates"][0]["bbm_ros"]["minutes"] == 33.0
+
+
+def test_a_check_due_after_the_bbm_read_stops_the_pass_before_claude(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch)
+    w = World(home)
+    result = w.run(cfg=BBM_CFG, bbm=bbm, must_yield=lambda: bbm.opened == 1)  # due once read
+    assert bbm.opened == 1 and w.adviser.packets == []
+    assert result.result == "yielded" and result.decisions == ()
+    assert result.unread == ((LID, adds_runner.YIELDED),)
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == "ok"
+    ((recorded, decided),) = replay(home / "nights", FDATE, (), Adviser())
+    assert recorded.inputs.decide_first == 0 and decided == ()
+    assert recorded.inputs.projections == BbmProjections(BBM_DAY.rows, NOW, BBM_ROS.rows, NOW)
+
+
+def test_a_failed_bbm_read_is_not_tried_again_by_the_next_pass_within_the_hour(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch, fail=NeedsLogin("bbm", "logged out of Basketball Monster"))
+    w = World(home, adviser=Adviser(NoAnswer("timeout", "no answer in 180s"), ANSWER))
+    w.run(cfg=BBM_CFG, bbm=bbm)
+    assert bbm.opened == 1 and len(w.alerts) == 1
+    bbm.fail = None
+    w.run(cfg=BBM_CFG, now=NOW + MIN17, bbm=bbm)
+    assert len(w.adviser.packets) == 2  # an add call again ...
+    assert bbm.opened == 1 and len(w.alerts) == 1  # ... with no Chrome for BBM, no alert
+    assert "bbm_today" not in json.dumps(w.adviser.packets[-1])
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == bbm_reader.NEEDS_LOGIN
+
+
+def test_a_pass_that_asks_claude_nothing_never_reads_bbm(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch)
+    w = World(home)
+    w.run(cfg=BBM_CFG, opener=Opener(Yahoo(), enter=BrowserBusy()), bbm=bbm)
+    assert bbm.opened == 0
+    assert "bbm" not in json.loads(w.store.value(adds_runner.LAST_PASS))
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.projections is None
+
+
+def test_a_pass_logged_out_of_bbm_alerts_and_decides_without_projections(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch, fail=NeedsLogin("bbm", "logged out of Basketball Monster"))
+    w = World(home)
+    result = w.run(cfg=BBM_CFG, bbm=bbm)
+    assert result.result == "ok" and result.decisions[0].decision.add is not None
+    ((key, _, body, _),) = w.alerts
+    assert key == "login:bbm" and "lineups login bbm" in body
+    assert "bbm_today" not in json.dumps(w.adviser.packets[0])
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == bbm_reader.NEEDS_LOGIN
+
+
+def test_a_page_bbm_changed_is_a_status_and_the_pass_goes_on(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch, fail=BbmParseError("page", "no player table"))
+    w = World(home)
+    assert w.run(cfg=BBM_CFG, bbm=bbm).decisions[0].decision.add is not None
+    status = json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"]
+    assert status.startswith("could not read BBM: ") and "no player table" in status
+
+
+def test_without_a_bbm_league_bbm_is_never_opened(home, monkeypatch):
+    bbm = BbmOpener(monkeypatch)
+    w = World(home)
+    w.run(bbm=bbm)
+    assert bbm.opened == 0
+    assert json.loads(w.store.value(adds_runner.LAST_PASS))["bbm"] == bbm_reader.NOT_CONFIGURED

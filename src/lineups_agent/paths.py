@@ -5,6 +5,10 @@ from pathlib import Path
 from typing import Literal
 
 Account = Literal["h2h", "roto"]
+# A Chrome profile: each Yahoo account's, and Basketball Monster's (``bbm``, #75), which
+# never holds a Yahoo session.
+Profile = Literal["h2h", "roto", "bbm"]
+BBM: Profile = "bbm"
 
 
 def home() -> Path:
@@ -20,8 +24,8 @@ def config_file() -> Path:
     return home() / ".config/fantasy-lineups-agent/config.toml"
 
 
-def profile_dir(account: Account) -> Path:
-    return data_dir() / "profiles" / account
+def profile_dir(profile: Profile) -> Path:
+    return data_dir() / "profiles" / profile
 
 
 def state_db() -> Path:

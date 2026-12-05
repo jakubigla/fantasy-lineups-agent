@@ -51,7 +51,14 @@ and the redirect checks). All traffic goes through ``fetch``, ``fetch_add_page``
 ``submit_lineup`` and ``submit_add_drop``.
 
 Logging in happens outside Playwright, in a plain Chrome on the same profile
-(``lineups login <account>``); this session only reuses the saved cookies.
+(``lineups login <profile>``); this session only reuses the saved cookies.
+
+The ``bbm`` profile (#75) is the same session on Basketball Monster: every hook above
+judges its requests by ``bbm_guard.decide`` instead (Basketball Monster's hosts only, never
+Yahoo's; reads, and the projection pages' postbacks), its adds mode is always ``off``, its
+pages count against a daily cap of their own (``daily_pages``), and ``postback`` is its one
+way to post, setting only the fields ``post_settable_fields`` names. The Yahoo profiles'
+guard never allows a Basketball Monster request, and the ``bbm`` profile's never a Yahoo one.
 
 Redirect hops skip the route hook (Playwright lets them through unrouted), and so
 does any request Playwright can't tie to a frame: one with no ``networkId`` (a
@@ -159,7 +166,7 @@ import random
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -173,6 +180,8 @@ from playwright.sync_api import sync_playwright
 from selectolax.lexbor import LexborHTMLParser
 
 from lineups_agent import paths
+from lineups_agent.browser import bbm_guard
+from lineups_agent.browser.bbm_guard import BbmRules
 from lineups_agent.browser.guard import (
     ADD_DROP_POST_PATH,
     PLAYER_ID,
@@ -180,6 +189,7 @@ from lineups_agent.browser.guard import (
     AddDrop,
     GuardRules,
     RequestInfo,
+    Verdict,
     decide,
     il_swap_problem,
     is_alarming,
@@ -187,7 +197,7 @@ from lineups_agent.browser.guard import (
 )
 from lineups_agent.config import AddsMode, Limits
 from lineups_agent.models import AddForm
-from lineups_agent.paths import Account
+from lineups_agent.paths import BBM, Profile
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import ParseError, parse_add_form, roster_ids
 
@@ -210,6 +220,9 @@ SETTLE_TIMEOUT_MS = 5000
 CAPTCHA_MARKERS = ("captcha", "verify you are human")
 LOGIN_REASON = "redirected to login"
 CAPTCHA_REASON = "captcha"
+# What a Basketball Monster page says where its numbers would be, logged out.
+BBM_LOGGED_OUT_MARKER = "available with a membership"
+BBM_LOGGED_OUT_REASON = "logged out of Basketball Monster"
 IL_SLOTS = frozenset({"IL", "IL+"})
 LINEUP_FORM = "form#roster-edit-form"
 # Playwright passes this by default; it makes Chrome encrypt cookies with a fake
@@ -382,6 +395,16 @@ DISABLE_FIELDS_JS = """([selector, names]) => {
   }
 }"""
 SUBMIT_JS = "(selector) => document.querySelector(selector).submit()"
+# Sets one Basketball Monster form field by name without dispatching any events, so an
+# AutoPostBack control can't start a page load of its own (h2h-advisor's).
+SET_POSTBACK_FIELD_JS = """([name, value]) => {
+  const el = document.getElementsByName(name)[0];
+  if (!el) throw new Error("no form field named " + name);
+  el.value = value;
+  if (el.value !== value) throw new Error("value " + value + " not accepted by " + name);
+}"""
+# WebForms' own postback: the event target, an empty argument (the guard refuses any other).
+POSTBACK_JS = "(target) => __doPostBack(target, '')"
 DIGITS = re.compile(r"[0-9]+", re.ASCII)
 ADD_FORM = "form#add-drop-players-form"
 # The add/drop form's hidden fields, as recorded (docs/discovery.md): the guard's
@@ -431,22 +454,22 @@ class BrowserBusy(Exception):
 
 
 class NeedsLogin(Exception):
-    def __init__(self, account: Account, reason: str) -> None:
+    def __init__(self, account: Profile, reason: str) -> None:
         super().__init__(f"{account} needs login: {reason}")
         self.account = account
         self.reason = reason
 
 
 class FetchFailed(Exception):
-    def __init__(self, account: Account, status_or_reason: int | str) -> None:
+    def __init__(self, account: Profile, status_or_reason: int | str) -> None:
         super().__init__(f"{account} fetch failed: {status_or_reason}")
         self.account = account
         self.status_or_reason = status_or_reason
 
 
 class PageBudgetExceeded(Exception):
-    def __init__(self, account: Account) -> None:
-        super().__init__(f"{account}: daily Yahoo page budget spent")
+    def __init__(self, account: Profile) -> None:
+        super().__init__(f"{account}: daily page budget spent")
         self.account = account
 
 
@@ -461,7 +484,7 @@ class PageResult:
 class PageCounter(Protocol):
     """Count one more page load for ``account`` today; return today's total."""
 
-    def __call__(self, account: Account) -> int: ...
+    def __call__(self, account: Profile) -> int: ...
 
 
 class InMemoryPageCounter:
@@ -471,7 +494,7 @@ class InMemoryPageCounter:
         self._today = today
         self._counts: dict[tuple[str, object], int] = {}
 
-    def __call__(self, account: Account) -> int:
+    def __call__(self, account: Profile) -> int:
         key = (account, self._today())
         self._counts[key] = self._counts.get(key, 0) + 1
         return self._counts[key]
@@ -735,7 +758,7 @@ def forget_variations_seed(profile_dir: Path) -> None:
 
 
 class PreloadingOn(RuntimeError):
-    def __init__(self, account: Account) -> None:
+    def __init__(self, account: Profile) -> None:
         super().__init__(
             "Chrome does not report its 'Preload pages' setting"
             f" (net.network_prediction_options) off in the {account} profile, so no"
@@ -745,7 +768,7 @@ class PreloadingOn(RuntimeError):
         self.account = account
 
 
-def _require_no_preloading(cdp: Any, account: Account) -> None:
+def _require_no_preloading(cdp: Any, account: Profile) -> None:
     """Raise PreloadingOn unless Chrome, asked on ``cdp``, says the profile's setting
     turned preloading off (``disable_session_restore`` writes it). Chrome reports
     the state as the Preload domain is enabled; a renamed setting or a missing
@@ -759,7 +782,7 @@ def _require_no_preloading(cdp: Any, account: Account) -> None:
 
 
 class UnguardedApisPresent(RuntimeError):
-    def __init__(self, account: Account, present: list[str]) -> None:
+    def __init__(self, account: Profile, present: list[str]) -> None:
         super().__init__(
             f"Page scripts in the {account} profile's Chrome can reach {', '.join(present)},"
             " which send what no guard sees, so no browser session starts and lineups are"
@@ -780,7 +803,7 @@ def _answer_check(route: Any) -> None:
         route.abort("blockedbyclient")
 
 
-def _require_unguarded_apis_gone(context: Any, page: Any, account: Account) -> None:
+def _require_unguarded_apis_gone(context: Any, page: Any, account: Profile) -> None:
     """Raise UnguardedApisPresent unless every API the init script removes, and every
     one that must stay absent, is gone from the first page after the init script: one
     evaluate, on a page ``_answer_check`` answers, run before the hop guard starts and
@@ -897,7 +920,7 @@ class BrowserSession:
 
     def __init__(
         self,
-        account: Account,
+        account: Profile,
         own_teams: frozenset[tuple[str, str]],
         limits: Limits,
         on_block: Callable[[str, str, str, bool], None] | None = None,
@@ -912,14 +935,22 @@ class BrowserSession:
         on_request: Callable[[str, str], None] | None = None,
         ignore_https_errors: bool = False,
         on_chrome: Callable[[str], None] | None = None,
+        daily_pages: int | None = None,
     ) -> None:
         """``adds_mode`` is handed to the guard with every request: the add/drop
         POST leaves only while it is ``live`` (``[add_drop_post]``). ``on_chrome`` is
         told the version of each Chrome the session starts: an observer, whose
-        failure never stops the session."""
-        self._account: Account = account
+        failure never stops the session. ``daily_pages`` is the profile's daily page
+        cap, ``[limits] yahoo_daily_pages`` unless given; the ``bbm`` profile must be
+        given its own (``[adds] bbm_daily_pages``), and its adds mode is ``off``."""
+        if account == BBM and (daily_pages is None or adds_mode != "off"):
+            raise ValueError("the bbm profile needs its own daily_pages and adds mode off")
+        self._account: Profile = account
         self._own_teams = own_teams
         self._limits = limits
+        self._daily_pages = limits.yahoo_daily_pages if daily_pages is None else daily_pages
+        # Basketball Monster's rules: the bbm profile's guard. None on a Yahoo profile.
+        self._bbm_rules = BbmRules.load() if account == BBM else None
         self._on_block = on_block
         self._on_request = on_request
         self._on_chrome = on_chrome
@@ -1054,6 +1085,38 @@ class BrowserSession:
     def set_own_teams(self, teams: frozenset[tuple[str, str]]) -> None:
         self._own_teams = teams
 
+    # -- the profile's guard ----------------------------------------------------
+
+    def _verdict(self, info: RequestInfo, *, top_frame: bool = False, **grants: Any) -> Verdict:
+        """The profile's guard on ``info``: ``bbm_guard.decide`` for the ``bbm`` profile
+        (which takes no grant: it never adds, drops or saves a lineup), else
+        ``guard.decide`` with the own teams and ``grants`` (the IL slots, the account and
+        the armed add page and add/drop, as each hook hands them)."""
+        if self._bbm_rules is not None:
+            return bbm_guard.decide(info, self._bbm_rules, top_frame=top_frame)
+        return decide(info, self._rules, self._own_teams, top_frame=top_frame, **grants)
+
+    def _alarming(self, info: RequestInfo, top_frame: bool) -> bool:
+        if self._bbm_rules is not None:
+            return bbm_guard.is_alarming(info, self._bbm_rules, top_frame=top_frame)
+        return is_alarming(info, self._rules, top_frame=top_frame)
+
+    def _is_login(self, url: str) -> bool:
+        if self._bbm_rules is not None:
+            return bbm_guard.is_login_url(url, self._bbm_rules)
+        return is_login_url(url, self._rules)
+
+    def _auth_problem(self, final_url: str, html: str) -> str | None:
+        """Why this page shows the profile is not (usably) logged in, or None."""
+        if self._bbm_rules is None:
+            return detect_auth_problem(final_url, html, self._rules)
+        if self._is_login(final_url):
+            return LOGIN_REASON
+        text = html.lower()
+        if any(marker in text for marker in CAPTCHA_MARKERS):
+            return CAPTCHA_REASON
+        return BBM_LOGGED_OUT_REASON if BBM_LOGGED_OUT_MARKER in text else None
+
     # -- guard hooks -----------------------------------------------------------
 
     def _on_route(self, route: Any, request: Any) -> None:
@@ -1072,13 +1135,11 @@ class BrowserSession:
                 post_data=request.post_data,
                 headers=request.headers,
             )
-            verdict = decide(
+            verdict = self._verdict(
                 info,
-                self._rules,
-                self._own_teams,
-                self._il_players,
-                account=self._account,
                 top_frame=top_frame,
+                il_players=self._il_players,
+                account=self._account,
                 armed_add_page=self._armed_add_page,
                 adds_mode=self._adds_mode,
                 armed_add_drop=self._armed_add_drop,
@@ -1090,8 +1151,8 @@ class BrowserSession:
                 self._posts_out += 1
                 self._armed_add_drop = None  # one POST per registration
             if not allowed:
-                alarming = is_alarming(info, self._rules, top_frame=top_frame)
-            if not allowed and top_frame and is_login_url(url, self._rules):
+                alarming = self._alarming(info, top_frame)
+            if not allowed and top_frame and self._is_login(url):
                 self._saw_login_navigation = True
         except Exception as exc:  # noqa: BLE001 - fail closed
             allowed = False
@@ -1255,16 +1316,14 @@ class BrowserSession:
             )
             if kind_of == "first" and _is_preflight(request):
                 # Playwright answers it itself; judged as the read it asks about.
-                verdict = decide(replace(info, method="GET"), self._rules, self._own_teams)
+                verdict = self._verdict(replace(info, method="GET"))
                 allowed, reason = verdict.allowed, f"preflight: {verdict.reason}"
             elif kind_of == "first":
-                verdict = decide(
+                verdict = self._verdict(
                     info,
-                    self._rules,
-                    self._own_teams,
-                    self._il_players,
-                    account=self._account,
                     top_frame=top_frame,
+                    il_players=self._il_players,
+                    account=self._account,
                     armed_add_page=armed,  # only the route hook disarms either
                     adds_mode=self._adds_mode,
                     armed_add_drop=pair,
@@ -1279,12 +1338,10 @@ class BrowserSession:
                 # hints Yahoo's answer asked for (Critical-CH): once per load.
                 self._add_page_network = None
                 self._add_page_restarted = True
-                verdict = decide(
+                verdict = self._verdict(
                     info,
-                    self._rules,
-                    self._own_teams,
-                    account=self._account,
                     top_frame=top_frame,
+                    account=self._account,
                     armed_add_page=self._loading_add_page,
                 )
                 allowed, reason = verdict.allowed, f"restart: {verdict.reason}"
@@ -1292,16 +1349,16 @@ class BrowserSession:
                 # No armed page: neither a hop nor an unrouted request is the add/drop
                 # page's own load, and only a POST would need the IL slots. No adds
                 # mode or armed add/drop either: neither is ever the add/drop POST.
-                verdict = decide(info, self._rules, self._own_teams)
+                verdict = self._verdict(info)
                 allowed, reason = verdict.allowed, f"{kind_of}: {verdict.reason}"
             elif kind_of == "redirect":
                 allowed, reason = False, f"redirect would send the {method} again"
             else:
                 allowed, reason = False, f"unrouted {method} (a keepalive fetch or beacon)"
             if not allowed:
-                if top_frame and is_login_url(url, self._rules):
+                if top_frame and self._is_login(url):
                     self._saw_login_navigation = True
-                alarming = is_alarming(info, self._rules, top_frame=top_frame)
+                alarming = self._alarming(info, top_frame)
         except Exception as exc:  # noqa: BLE001 - fail closed
             allowed, alarming = False, True
             reason = f"hop guard error ({type(exc).__name__})"
@@ -1370,7 +1427,7 @@ class BrowserSession:
             if (
                 request.is_navigation_request()
                 and request.frame.parent_frame is None
-                and is_login_url(request.url, self._rules)
+                and self._is_login(request.url)
             ):
                 self._saw_login_navigation = True
         except Exception:
@@ -1444,7 +1501,7 @@ class BrowserSession:
 
     def _pace(self) -> None:
         """Spend one page of today's budget, then wait out the random gap."""
-        if self._page_counter(self._account) > self._limits.yahoo_daily_pages:
+        if self._page_counter(self._account) > self._daily_pages:
             raise PageBudgetExceeded(self._account)
         if self._last_load is None:
             return
@@ -1483,7 +1540,7 @@ class BrowserSession:
             hops.append(request)
             request = request.redirected_from
         hops.reverse()  # original request first
-        if any(is_login_url(hop.url, self._rules) for hop in hops):
+        if any(self._is_login(hop.url) for hop in hops):
             raise NeedsLogin(self._account, LOGIN_REASON)
         # The original request went through the route hook, later hops through the
         # hop guard; checked again here in case either let one through. The one
@@ -1498,7 +1555,7 @@ class BrowserSession:
                 raise FetchFailed(self._account, UNSAFE_REDIRECT)
             as_get = RequestInfo("GET", hop.url, "document", True)
             # No account: a redirect never lands on the add/drop page.
-            if not decide(as_get, self._rules, self._own_teams).allowed:
+            if not self._verdict(as_get).allowed:
                 raise FetchFailed(self._account, UNSAFE_REDIRECT)
 
     def _load(self, url: str, navigate: Callable[[], Any]) -> tuple[int, PageResult]:
@@ -1520,7 +1577,7 @@ class BrowserSession:
             raise FetchFailed(self._account, "unexpected navigation")
         html = self._page.content()
         self._il_players = il_player_slots(html)
-        reason = detect_auth_problem(final_url, html, self._rules)
+        reason = self._auth_problem(final_url, html)
         if reason is not None:
             raise NeedsLogin(self._account, reason)
         return response.status, PageResult(url, final_url, html, datetime.now(UTC))
@@ -1533,6 +1590,46 @@ class BrowserSession:
         if _retryable(status):
             self._sleep(RETRY_DELAY_S)
             status, result = self._load(url, navigate)
+        if status >= 400:
+            raise FetchFailed(self._account, status)
+        return result
+
+    def postback(
+        self, url: str, event_target: str, select: Mapping[str, str] | None = None
+    ) -> PageResult:
+        """A Basketball Monster WebForms postback on the page at ``url`` (the ``bbm``
+        profile only): set each field of ``select`` to its value, then post the form back
+        with ``event_target`` as the event, once, as an ordinary paced load.
+
+        The guard sees field names only, so values are constrained here, before any page
+        interaction: only an approved event target (``post_event_targets``) and only
+        settable fields (``post_settable_fields``). Values are assigned without firing
+        ``change``, so the only page load is the single ``__doPostBack``, which passes the
+        route hook and every check of a load. The page is loaded first unless the browser
+        is on ``url`` already."""
+        rules = self._bbm_rules
+        if rules is None:
+            raise ValueError(f"the {self._account} profile never posts back to Basketball Monster")
+        if event_target not in rules.post_event_targets:
+            raise FetchFailed(self._account, f"postback event target {event_target!r} not allowed")
+        fields = dict(select or {})
+        for name in fields:
+            if name.casefold() not in rules.post_settable_fields:
+                raise FetchFailed(self._account, f"postback field {name!r} may not be set")
+        if self._page.url != url:
+            self.fetch(url)
+        try:
+            for name, value in fields.items():
+                self._page.evaluate(SET_POSTBACK_FIELD_JS, [name, value])
+        except PlaywrightError as exc:
+            raise FetchFailed(self._account, f"postback field: {_first_line(exc)}") from exc
+
+        def navigate() -> Any:
+            with self._page.expect_navigation(wait_until="domcontentloaded") as nav:
+                self._page.evaluate(POSTBACK_JS, event_target)
+            return nav.value
+
+        status, result = self._load(url, navigate)
         if status >= 400:
             raise FetchFailed(self._account, status)
         return result

@@ -1,9 +1,10 @@
-"""``lineups login <account>``: a plain Chrome on the account's profile.
+"""``lineups login <profile>``: a plain Chrome on the profile.
 
 It starts an ordinary Google Chrome (no Playwright, no automation or
 remote-debugging flags) so a human can sign in; Yahoo and Google refuse sign-in
 in automation-controlled browsers. Afterwards the guarded headless session
-reuses the saved cookies.
+reuses the saved cookies. ``h2h`` and ``roto`` open at Yahoo's login page, ``bbm``
+at Basketball Monster's (#75): that profile never holds a Yahoo session.
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ from lineups_agent.browser.session import (
     chrome_binary,
     disable_session_restore,
 )
-from lineups_agent.paths import Account
+from lineups_agent.paths import BBM, Profile
 
 YAHOO_LOGIN_URL = "https://login.yahoo.com/"
+BBM_LOGIN_URL = "https://basketballmonster.com/login.aspx"
 # No automation flag: Yahoo and Google refuse sign-in in an automated browser. No
 # component updates land in the profile. Background networking stays on, so Safe
 # Browsing's lists are current while the owner types the password; the variations seed
@@ -111,10 +113,16 @@ def _profile_in_use(profile: Path) -> bool:
     return True
 
 
+def _site(account: Profile) -> tuple[str, str]:
+    """The login page a profile opens at, and the site's name for the prompt."""
+    return (BBM_LOGIN_URL, "Basketball Monster") if account == BBM else (YAHOO_LOGIN_URL, "Yahoo")
+
+
 def _supervise(
     proc: subprocess.Popen[bytes],
     stdin_is_tty: bool,
     read_line: Callable[[str], object],
+    site: str = "Yahoo",
 ) -> int:
     try:
         proc.wait(timeout=CHROME_STARTUP_GRACE_S)
@@ -128,7 +136,7 @@ def _supervise(
         return 1
     if stdin_is_tty:
         print(
-            "Log into Yahoo in the Chrome window, then press Enter here "
+            f"Log into {site} in the Chrome window, then press Enter here "
             "(or quit that Chrome window with Cmd+Q)."
         )
         if _wait_for_enter_or_exit(proc, read_line):
@@ -136,7 +144,7 @@ def _supervise(
             return 0
     else:
         print(
-            "Log into Yahoo in the Chrome window, then quit that Chrome window with "
+            f"Log into {site} in the Chrome window, then quit that Chrome window with "
             "Cmd+Q (closing the window alone keeps Chrome running on macOS)."
         )
         proc.wait()
@@ -147,7 +155,7 @@ def _supervise(
 
 
 def login(
-    account: Account,
+    account: Profile,
     *,
     stdin_is_tty: bool | None = None,
     read_line: Callable[[str], object] = input,
@@ -178,7 +186,7 @@ def _login_locked(
     lock: ProfileLock,
     binary: Path,
     profile: Path,
-    account: Account,
+    account: Profile,
     stdin_is_tty: bool,
     read_line: Callable[[str], object],
 ) -> int:
@@ -188,7 +196,8 @@ def _login_locked(
     # Safe Browsing stays on here, for the owner typing the password; the next
     # session turns it off again before its Chrome starts.
     disable_session_restore(profile, safe_browsing=True)
-    argv = [str(binary), f"--user-data-dir={profile}", *LOGIN_CHROME_ARGS, YAHOO_LOGIN_URL]
+    url, site = _site(account)
+    argv = [str(binary), f"--user-data-dir={profile}", *LOGIN_CHROME_ARGS, url]
     previous = {sig: signal.signal(sig, _on_quit_signal) for sig in QUIT_SIGNALS}
     try:
         try:
@@ -211,7 +220,7 @@ def _login_locked(
                 f"Opened a separate Chrome on the {account} profile; it runs as an "
                 "independent instance even if your normal Chrome is open."
             )
-            status = _supervise(proc, stdin_is_tty, read_line)
+            status = _supervise(proc, stdin_is_tty, read_line, site)
         except _LoginInterrupted as exc:
             _quit_chrome(proc)
             print(f"login interrupted ({exc}); Chrome closed.", file=sys.stderr)

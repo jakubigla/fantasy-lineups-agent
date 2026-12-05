@@ -164,6 +164,17 @@ class PlayerRef:
 
 
 @dataclass(frozen=True)
+class BbmView:
+    """One Basketball Monster projection of a side, as the packet gave it to Claude."""
+
+    scope: str  # today (the fantasy date's game) or ros (rest of season, per game)
+    minutes: float | None
+    line: str
+    read_at: datetime | None  # when the pass read BBM's page
+    tags: tuple[str, ...] = ()  # analysts' tags
+
+
+@dataclass(frozen=True)
 class Side:
     """One side of an add as Claude saw it: the free agent, or the player to drop."""
 
@@ -179,6 +190,7 @@ class Side:
     opponent: str | None  # the drop's next game
     tip: datetime | None
     tonight: str | None  # the add's box line tonight
+    bbm: tuple[BbmView, ...] = ()  # BBM's today and rest-of-season lines, when read
 
 
 @dataclass(frozen=True)
@@ -830,6 +842,26 @@ def _side(raw: dict, where: str | None, tz: ZoneInfo) -> Side:
         opponent=game.get("opponent"),
         tip=_posted(game.get("tip"), tz),
         tonight=raw.get("tonight"),
+        bbm=tuple(
+            _bbm(scope, raw[key], tz)
+            for scope, key in (("today", "bbm_today"), ("ros", "bbm_ros"))
+            if isinstance(raw.get(key), dict)
+        ),
+    )
+
+
+def _number(raw: Any) -> float | None:
+    return raw if isinstance(raw, int | float) and not isinstance(raw, bool) else None
+
+
+def _bbm(scope: str, raw: dict, tz: ZoneInfo) -> BbmView:
+    tags = raw.get("tags")
+    return BbmView(
+        scope=scope,
+        minutes=_number(raw.get("minutes")),
+        line=str(raw.get("line") or ""),
+        read_at=_posted(raw.get("read_at"), tz),
+        tags=tuple(str(t) for t in tags) if isinstance(tags, list) else (),
     )
 
 

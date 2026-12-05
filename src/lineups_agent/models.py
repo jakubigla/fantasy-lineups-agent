@@ -12,7 +12,13 @@ __all__ = [
     "Account",
     "AddAnswer",
     "AddForm",
+    "AnalystTag",
     "Availability",
+    "BbmLine",
+    "BbmPage",
+    "BbmProjections",
+    "BbmRow",
+    "BbmScope",
     "Beneficiaries",
     "Confidence",
     "DropOption",
@@ -56,6 +62,8 @@ EventKind = Literal["starter_out", "returning", "lineup_change", "breakout", "tr
 Availability = Literal["FA", "W"]
 VerdictKind = Literal["lineup", "add"]
 VerdictValue = Literal["agree", "disagree"]
+# Basketball Monster's two projection pages: one date ("day") and the rest of the season.
+BbmScope = Literal["day", "ros"]
 
 IL_SLOTS = frozenset({"IL", "IL+"})
 BENCH = "BN"
@@ -465,3 +473,74 @@ class Verdict:
     verdict: VerdictValue
     note: str
     at: datetime
+
+
+@dataclass(frozen=True)
+class AnalystTag:
+    """A Basketball Monster analyst's badge on a player: ``Josh`` / ``Buy Low`` and the
+    tooltip note that explains it, which ends with its age (``(23.6h)``, ``(2.1d)``)."""
+
+    analyst: str
+    # Must Add, Maybe Add, Droppable, Watch, Stream, Buy Low, Sell High, Hold, some with a
+    # league size ("Droppable 12 teams"); None for a badge that is only a note.
+    tag: str | None
+    note: str | None = None
+
+
+@dataclass(frozen=True)
+class BbmLine:
+    """A projected stat line: that day's numbers on the daily page, per game on the
+    rest-of-season page. Percentages as fractions (0.513)."""
+
+    pts: float
+    tpm: float
+    reb: float
+    ast: float
+    stl: float
+    blk: float
+    to: float
+    fg_pct: float
+    fga: float
+    ft_pct: float
+    fta: float
+
+
+@dataclass(frozen=True)
+class BbmRow:
+    """One player on a Basketball Monster projections page."""
+
+    name: str
+    nba_team: str  # canonical tricode (``PHO`` read as ``PHX``)
+    bbm_id: str
+    positions: tuple[str, ...]
+    value: float | None  # BBM's value in the selected league's view; None when blank
+    rank: int | None  # BBM's ``Rank`` column; None where the page has none
+    # The ``g`` column: 1 or 0 for a game that day (daily), games remaining (rest of season).
+    games: float
+    line: BbmLine
+    minutes: float | None = None  # projected minutes per game (``m/g``), where shown
+    # The ``Inj`` label (``Q``, ``OUT``, ``INJ``, ...) without its games-missed suffix.
+    status: str | None = None
+    tags: tuple[AnalystTag, ...] = ()
+
+
+@dataclass(frozen=True)
+class BbmPage:
+    rows: tuple[BbmRow, ...]
+    game_date: date | None  # the daily page's date; None on the rest-of-season page
+    filter_value: str  # the selected row filter (``PlayerFilterControl``)
+    league_value: str | None  # the selected league (``pageTitleRowLeague``)
+    league_options: dict[str, str]  # option value -> visible text
+
+
+@dataclass(frozen=True)
+class BbmProjections:
+    """What a watch pass read of Basketball Monster for the add decision: every player on
+    the daily page of the fantasy date (``today``) and on the rest-of-season page
+    (``ros``), in the owner's BBM league, each with when it was read. A page not read has
+    no rows and no time."""
+
+    today: tuple[BbmRow, ...] = ()
+    today_at: datetime | None = None
+    ros: tuple[BbmRow, ...] = ()
+    ros_at: datetime | None = None

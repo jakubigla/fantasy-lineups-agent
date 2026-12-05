@@ -33,7 +33,7 @@ from lineups_agent.adviser.claude import (
     NoAnswer,
     parse_stream,
 )
-from lineups_agent.adviser.packet import build_packet, packet_hash
+from lineups_agent.adviser.packet import PROJECTIONS_NOTE, build_packet, packet_hash
 from lineups_agent.config import ClaudeConfig
 from lineups_agent.engine.notes import Note
 from lineups_agent.engine.validate import check_sources
@@ -790,6 +790,18 @@ def test_add_instructions_treat_posts_and_the_web_as_untrusted():
 
 def test_add_instructions_explain_an_add_already_made_for_an_event_tonight():
     assert "added_tonight names the players this league already added" in ADD_INSTRUCTIONS
+
+
+def test_add_instructions_explain_bbms_two_scopes():
+    assert "bbm_today for the fantasy date's game" in ADD_INSTRUCTIONS
+    assert "bbm_ros per game over the rest of the season" in ADD_INSTRUCTIONS
+    assert "bbm_today for a one-night stream and bbm_ros for a longer hold" in ADD_INSTRUCTIONS
+    # The projected stats and minutes are no one league's: Claude sees no value or rank.
+    assert "projected stats and minutes, the same in every league" in " ".join(
+        ADD_INSTRUCTIONS.split()
+    )
+    assert "value" not in PROJECTIONS_NOTE and "rank" not in PROJECTIONS_NOTE
+    assert "projected stats and minutes, the same in every league" in PROJECTIONS_NOTE
 
 
 def test_an_add_answer_may_add_nobody(fake_claude, store, tmp_path):

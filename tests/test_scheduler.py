@@ -868,7 +868,7 @@ class LongStep:
         self.h: H | None = None
         self.seen: list[tuple[int, object]] = []
 
-    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
         h = self.h
         assert h is not None
         try:
@@ -1381,7 +1381,7 @@ class Watcher:
         self.stopped = 0
         self.leagues: list = []
 
-    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
         self.runs.append((now, backfill))
         if self.crash_at is not None and now >= self.crash_at:
             raise RuntimeError("watch broke")
@@ -1525,7 +1525,7 @@ class SteppedWatcher:
         self.runs: list[tuple[datetime, bool]] = []
         self.h: H | None = None
 
-    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
         self.runs.append((now, backfill))
         assert self.h is not None
         left, result = self.minutes, "ok"
@@ -1566,7 +1566,7 @@ class LaidOutWatcher:
     def __init__(self, shift: int) -> None:
         self.shift, self.runs, self.h = shift, [], None
 
-    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
         self.runs.append(now)
         clock = self.h.clock
         if len(self.runs) == 2:
@@ -1618,7 +1618,7 @@ def test_the_watch_pass_due_with_a_check_runs_right_after_it_in_the_same_tick(ma
 
 def test_a_backfill_a_check_stopped_goes_on_with_the_next_pass_until_done(make):
     class StoppedOnce(Watcher):
-        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
             out = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
             if backfill and sum(b for _, b in self.runs) < 3:  # done on the third try
                 # As AddsWatcher: a backfill stopped for a check comes with a yielded pass.
@@ -1647,7 +1647,7 @@ def test_a_day_pass_backfill_waits_for_the_checks_due_and_runs_with_the_next_pas
 
 def test_a_pass_that_yielded_runs_again_once_the_checks_have_run(make):
     class YieldsOnce(Watcher):
-        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
             result = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
             if len(self.runs) == 2:
                 return replace(result, result="yielded")
@@ -1687,7 +1687,7 @@ class FirstReadFails(Watcher):
         super().__init__(h_ref)
         self.first, self.crash = first, crash
 
-    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+    def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
         result = super().run(now, cfg, yahoo, backfill=backfill, must_yield=must_yield)
         if len(self.runs) == 1:
             if self.crash:
@@ -1734,7 +1734,7 @@ def test_no_yahoo_tips_tonight_and_no_slate_means_no_watch(make):
 
 def test_a_request_the_guard_blocks_in_a_watch_pass_alerts_at_the_end_of_that_pass(make):
     class Blocked(Watcher):
-        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
             with yahoo() as (session, leagues, _sent):
                 h = self.h_ref[0]
                 h.daemon.blocks.recorder("roto")(
@@ -1753,6 +1753,45 @@ def test_a_request_the_guard_blocks_in_a_watch_pass_alerts_at_the_end_of_that_pa
     ]
     (block,) = h.events("guard_block")
     assert block["payload"]["account"] == "roto"
+
+
+def test_a_watch_pass_gets_the_bbm_session_with_its_own_log_and_guard_alert(make):
+    class ReadsBbm(Watcher):
+        def run(self, now, cfg, yahoo, *, backfill=False, must_yield=lambda: False, bbm=None):
+            h = self.h_ref[0]
+            with bbm() as (session, sent):
+                assert session.account == "bbm"
+                h.daemon.requests.sent("bbm")("GET", "https://basketballmonster.com/")
+                h.daemon.requests.sent("roto")("GET", "https://yahoo.example/team")
+                h.daemon.blocks.recorder("bbm")(
+                    "GET", "https://basketball.fantasysports.yahoo.com/nba", "foreign host", True
+                )
+                assert h.alerted == []
+                self.sent = list(sent)
+            return WatchResult("ok", None)
+
+    ref: list = []
+    w = ReadsBbm(ref)
+    h = make(dt(2026, 11, 25, 21, 0), cfg=SHADOW_CFG, watcher=w)
+    ref.append(h)
+    h.daemon._watch(backfill=False)
+    assert w.sent == [("GET", "https://basketballmonster.com/", "sent")]
+    assert ("bbm", "open") in h.sessions and ("bbm", "close") in h.sessions
+    assert h.alert_keys() == ["guard:bbm"]
+    (block,) = h.events("guard_block")
+    assert block["payload"]["account"] == "bbm"
+
+
+def test_the_bbm_session_has_its_own_page_cap_and_never_adds(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    store = StateStore(tmp_path / "state.sqlite3")
+    sessions = make_session_factory(lambda: CFG.limits, store, GuardBlocks, RequestLog, lambda: 7)
+    bbm = sessions("bbm", adds_mode="live")
+    assert (bbm._daily_pages, bbm._adds_mode, bbm._bbm_rules is not None) == (7, "off", True)
+    assert sessions("roto")._daily_pages == CFG.limits.yahoo_daily_pages
+    default = make_session_factory(lambda: CFG.limits, store, GuardBlocks)("bbm")
+    assert default._daily_pages == 40  # [adds] bbm_daily_pages' default
+    store.close()
 
 
 def test_watch_crashes_never_silence_a_lineup_crash(make):

@@ -72,8 +72,9 @@ from zoneinfo import ZoneInfo
 from lineups_agent import fixture_sanitize, paths
 from lineups_agent.adds_once import adds_counter
 from lineups_agent.adds_writer import UNCONFIRMED, Written
-from lineups_agent.adviser.adds import AddDecision, decide_add
+from lineups_agent.adviser.adds import AddDecision, Yielded, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
+from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from
 from lineups_agent.browser.session import (
     BrowserBusy,
     FetchFailed,
@@ -90,6 +91,7 @@ from lineups_agent.engine.trends import events as trend_events
 from lineups_agent.engine.validate import normalize_url
 from lineups_agent.models import (
     AddAnswer,
+    BbmProjections,
     Event,
     FreeAgent,
     LeagueInfo,
@@ -234,6 +236,8 @@ class PassInputs:
     # (league id, Yahoo id, his adds then): the trending candidates each league decided on.
     trends_asked: tuple[tuple[str, str, int], ...] = ()
     trend_calls_left: int = 0  # add calls left today for decisions on trends alone
+    # Basketball Monster's projections, as read for the pass's add calls; None: not read.
+    projections: BbmProjections | None = None
 
 
 @dataclass(frozen=True)
@@ -331,12 +335,15 @@ def decide_pass(
     *,
     timeout_s: int,
     must_yield: Callable[[], bool] | None = None,
+    projections: Callable[[], BbmProjections | None] | None = None,
 ) -> tuple[tuple[Event, ...], tuple[LeagueDecision, ...]]:
     """Each league's decision on ``inputs``, with ``history`` (the season's earlier box
     scores) for the events; the events too. Pure but for Claude. A league whose pages can't
     be read gets no add and says why. Before each league, ``must_yield()`` true stops the
     pass there (a lineup check is due): only the leagues before it are decided, as they are
-    when ``inputs.decide_first`` says the night stopped there."""
+    when ``inputs.decide_first`` says the night stopped there. It is asked again after an
+    add call's BBM read, before Claude: true stops the pass there too. ``projections`` gives BBM's
+    projections to an add call (the night's reader); a replay gives the recorded ones."""
     tz = inputs.at.tzinfo
     assert tz is not None
     pages: list[tuple[LeagueRead, TeamPage, list[FreeAgent]] | tuple[LeagueRead, str]] = []
@@ -392,27 +399,32 @@ def decide_pass(
             decided.append(LeagueDecision(read.league, _none(lid, TREND_CALLS_SPENT)))
             continue
         asking = _Asking(adviser)
-        decision = decide_add(
-            asking,  # type: ignore[arg-type]  # any object with AddAdviser.decide
-            read.league,
-            page,
-            free,
-            here,
-            [
-                e
-                for e in inputs.droppable
-                if e.league == lid and normalize_name(e.player) not in dropped
-            ],
-            sources=[_Posts(inputs.posts)],
-            since=inputs.at - POSTS_WINDOW,
-            adds_today=read.adds_today,
-            adds_tonight=tonight,
-            caps=caps,
-            timeout_s=timeout_s,
-            now=inputs.at,
-            games=inputs.games,
-            added_tonight=added_tonight,
-        )
+        try:
+            decision = decide_add(
+                asking,  # type: ignore[arg-type]  # any object with AddAdviser.decide
+                read.league,
+                page,
+                free,
+                here,
+                [
+                    e
+                    for e in inputs.droppable
+                    if e.league == lid and normalize_name(e.player) not in dropped
+                ],
+                sources=[_Posts(inputs.posts)],
+                since=inputs.at - POSTS_WINDOW,
+                adds_today=read.adds_today,
+                adds_tonight=tonight,
+                caps=caps,
+                timeout_s=timeout_s,
+                now=inputs.at,
+                games=inputs.games,
+                added_tonight=added_tonight,
+                projections=projections or (lambda: inputs.projections),
+                must_yield=must_yield,
+            )
+        except Yielded:  # a check came due during the BBM read: no call
+            break
         evidence = _evidence(decision.add, here) if decision.add else ()
         if decision.add is not None:
             tonight += 1
@@ -558,6 +570,7 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         trends_before=tuple(_trend_from(t) for t in raw.get("trends_before", ())),
         trends_asked=tuple((lid, yid, n) for lid, yid, n in raw.get("trends_asked", ())),
         trend_calls_left=raw.get("trend_calls_left", 0),
+        projections=projections_from(raw.get("projections")),
     )
 
 
@@ -963,6 +976,7 @@ class AddsWatcher:
         *,
         backfill: bool = False,
         must_yield: Callable[[], bool] = lambda: False,
+        bbm: BbmOpener | None = None,
     ) -> WatchResult | None:
         """One watch pass at ``now``. None with adds off: nothing is fetched. ``backfill``
         (with the day passes) first fetches the season's final box scores the store lacks.
@@ -970,7 +984,9 @@ class AddsWatcher:
         A lineup check always comes first: ``must_yield()`` true (one is due soon) stops the
         pass before its next step that could take long (a box score, of the backfill or of
         tonight; NBA.com's scoreboard; a post source; the Yahoo session; a league's read; an
-        add call), as result ``yielded``; the daemon runs the check and then the pass again."""
+        add call), as result ``yielded``; the daemon runs the check and then the pass again.
+        ``bbm`` opens the bbm profile's session, for Basketball Monster's projections: read
+        only once an add call is about to be made (``bbm.reader``)."""
         mode = cfg.adds.mode
         if mode == "off":
             return None
@@ -1039,6 +1055,7 @@ class AddsWatcher:
                     events=events,
                     read_trends=read_trends,
                     reserve=reserve,
+                    bbm=bbm,
                 )
         if trend is not None:
             self._keep_trends(trend, outcome, now)
@@ -1068,6 +1085,7 @@ class AddsWatcher:
         events: Sequence[Event],
         read_trends: bool,
         reserve: Callable[[], str | None],
+        bbm: BbmOpener | None = None,
     ) -> "_Outcome":
         """Read the trends page (``read_trends``), then, with NBA ``events`` or a trend a
         league has still to decide on, each roto league, and decide, inside one Yahoo
@@ -1116,9 +1134,32 @@ class AddsWatcher:
                 )
                 adviser = _Remembering(self._make_adviser(cfg), self._store, base.fdate)
                 self._adviser = adviser._adviser
-                decided = self._decide(
-                    reader, out, history, adviser, cfg, taken, marks, reused, must_yield
+                projections = BbmReader(
+                    self._store,
+                    bbm,
+                    cfg.adds.bbm_league_id,
+                    base.fdate,
+                    base.at,
+                    requests,
+                    self._alert,
                 )
+                try:
+                    decided = self._decide(
+                        reader,
+                        out,
+                        history,
+                        adviser,
+                        cfg,
+                        taken,
+                        marks,
+                        reused,
+                        must_yield,
+                        projections,
+                    )
+                finally:
+                    out.bbm = projections.status
+                    if projections.asked:
+                        out.inputs = replace(out.inputs, projections=projections.value)
                 reads = list(out.inputs.leagues)
                 out.read = len(reads) - len(reused)
                 if len(decided) < len(reads):
@@ -1253,6 +1294,7 @@ class AddsWatcher:
         marks: frozenset[tuple[str, ...]],
         reused: dict[str, tuple[bool, bool]],
         must_yield: Callable[[], bool],
+        projections: Callable[[], BbmProjections | None] | None = None,
     ) -> tuple[LeagueDecision, ...]:
         """``decide_pass`` on ``out.inputs``; an add decided on a page not read in this pass
         is decided again once that page is read now, so every add stands on pages just read
@@ -1261,7 +1303,12 @@ class AddsWatcher:
         stop: Callable[[], bool] | None = must_yield
         while True:
             out.events, decided = decide_pass(
-                out.inputs, history, adviser, timeout_s=cfg.claude.day_timeout_s, must_yield=stop
+                out.inputs,
+                history,
+                adviser,
+                timeout_s=cfg.claude.day_timeout_s,
+                must_yield=stop,
+                projections=projections,
             )
             stale = [
                 i
@@ -1584,6 +1631,7 @@ class AddsWatcher:
             "requests": len(result.requests),
             "posts_sent": sum(1 for m, _, how in result.requests if m != "GET" and how == "sent"),
             **({"reason": reason} if reason else {}),
+            **({"bbm": outcome.bbm} if outcome.bbm else {}),
         }
         self._log(PASS, summary, now)
         self._status(now, {"mode": cfg.adds.mode, **summary})
@@ -1727,6 +1775,7 @@ class _Outcome:
     reason: str = ""  # why a pass read nothing (the page reserve)
     pages: int = 0  # Yahoo pages the pass's session read
     read: int = 0  # leagues decided on pages all read in this pass
+    bbm: str | None = None  # how the pass's read of Basketball Monster went; None: not asked
 
 
 def replay_lines(passes: Sequence[tuple[RecordedPass, Sequence[LeagueDecision]]]) -> list[str]:
