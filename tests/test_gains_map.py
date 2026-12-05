@@ -74,13 +74,10 @@ def test_the_map_is_built_from_both_seasons_and_read_by_name(stores):
     )  # 4 + 0.5 x 3 games
     assert e.found.backups == ()  # every teammate has a learned gain
     assert built.rosters()["goga bitadze"] == {"ORL"}
-    # Franz Wagner never missed a game: his teammates under a regular's minutes, by minutes,
-    # no start for anyone in this history; Carter and Vučević play a regular's.
+    # Franz Wagner never missed a game, and no one started in this history: with no position
+    # of his own, no teammate is known to be at it.
     (franz,) = built.find("Franz Wagner")
-    assert [(b.name, b.minutes, b.position) for b in franz.entry.found.backups] == [
-        ("Goga Bitadze", pytest.approx(18.4), None),
-        ("Jonathan Isaac", 8.0, None),
-    ]
+    assert (franz.entry.position, franz.entry.found.backups) == (None, ())
     assert built.find("Moritz Wagner") == [] and built.find("Goga Bitadze") == []
 
 

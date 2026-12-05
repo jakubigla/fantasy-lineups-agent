@@ -44,7 +44,7 @@ box-score event's split of this season alone) they rank by minutes. After the le
 come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
 ``backup_min_minutes`` a game and less than ``regular_minutes``, by minutes this season
 (``Backup``): those who joined since his absences, or saw too few of them. A teammate who
-plays a regular's minutes is no backup. A player's
+plays a regular's minutes is no backup, and a regular of no known position has none. A player's
 position is the one NBA.com lists most often over his starts in either season
 (``start_positions``), compared by family: G, F or C, a G-F or F-C listing in two.
 """
@@ -739,9 +739,11 @@ def _backups(
     played ``min_games`` for the team this season, at ``backup_min_minutes`` per game and
     under ``regular_minutes`` (one who plays a regular's minutes is no backup), at his
     position: those whose position matches his by minutes, then those with no position by
-    minutes. With no position of his own, every teammate is in the second group."""
+    minutes. With no position of his own he has none: no teammate is known to be at it."""
     (now, mine), (past, theirs) = seasons
     his = _families(positions.get(pid))
+    if not his:
+        return ()
     skip = {pid, *learned}
     ranked = []
     for q, name in roster.items():
@@ -753,7 +755,7 @@ def _backups(
         if now.games_played(q) < s.min_games:
             continue
         their = _families(positions.get(q))
-        if his and their and not his & their:
+        if their and not his & their:
             continue
         backup = Backup(
             person_id=q,
@@ -763,7 +765,7 @@ def _backups(
             games_without=sum(1 for i in mine.without if now.available(q, i)),
             past_without=sum(1 for i in theirs.without if past.available(q, i)),
         )
-        ranked.append(((not (his and their), -minutes, name), backup))
+        ranked.append(((not their, -minutes, name), backup))
     return tuple(b for _, b in sorted(ranked, key=lambda r: r[0])[:MAP_BACKUPS])
 
 

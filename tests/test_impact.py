@@ -1240,6 +1240,21 @@ def test_a_regular_with_no_sample_gets_the_teammates_at_his_position_by_minutes(
     )
 
 
+def test_a_regular_of_no_known_position_gets_no_backups():
+    """Star never started: no teammate is known to be at his position, so none is listed,
+    not even Center or Rookie, who arrive after his absences and would be for a center."""
+
+    def extra(d: int) -> list[NbaPlayerLine]:
+        return [started(CENTER, "C", 12), line(ROOKIE, 10)] if d >= 8 else []
+
+    games = season(range(5, 8), 12)
+    this = [game(d, *box.players, *extra(d)) for d, box in enumerate(games)]
+    (star_, *_), _ = standing_map(this, settings=FLAT)
+    assert (star_.player, star_.position, star_.found.backups) == ("Star", None, ())
+    (center, *_), _ = standing_map(starting(this, STAR, "C"), settings=FLAT)
+    assert [b.name for b in center.found.backups] == ["Center", "Rookie"]
+
+
 def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
     this = [game(d, *backups_season(d)) for d in range(6)]
     this = [
