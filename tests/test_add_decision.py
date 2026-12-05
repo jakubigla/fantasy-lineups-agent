@@ -857,7 +857,7 @@ def test_an_unestimated_candidate_says_why_and_no_estimate_leaves_the_note_out()
     assert backup["while_out"][0]["why"] == "no line of his this season to rank"
     assert backup["while_out"][0]["basis"] == "unestimated"
     # A gain ranked by minutes has no value to show; its sample and confidence it has.
-    assert "value" not in backup["while_out"][0]
+    assert "value" not in backup["while_out"][0] and "nine_cat" not in backup["while_out"][0]
     assert (backup["while_out"][0]["sample"], backup["while_out"][0]["confidence"]) == (4, "low")
     (sample,) = adviser.packets[0]["events"][0]["gains"]["samples"]
     assert sample["combined"] == 4 and "last_season" not in sample  # this season's alone

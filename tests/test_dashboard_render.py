@@ -903,6 +903,14 @@ def test_a_gains_value_is_shown_shrunk_with_the_unshrunk_one_in_its_title():
     assert 'title="9-cat +0.00, shrunk for 1 game">+0.00</td>' in body  # never "-0.00"
 
 
+def test_a_gain_without_both_values_shows_none():
+    halves = (gain(value=0.9, shrunk=None), gain(name="Other O", value=None, shrunk=0.4))
+    body = gains_page(gains_view([team(regulars=[model.RegularView(regular(gains=halves), ())])]))
+    for name in ("Teammate T", "Other O"):
+        row = body.split(f'<td class="who">{name}</td>')[1].split("</tr>")[0]
+        assert row.startswith('<td class="num">–</td>')
+
+
 JEVON = Backup(6, "Jevon <b>Carter</b>", "PG", 14.04, 0, 0)
 NO_START = Backup(7, "Emanuel Miller", None, 9.0, 2, 1)
 

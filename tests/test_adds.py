@@ -210,6 +210,22 @@ def test_a_season_rate_is_pulled_toward_the_leagues_by_his_attempts():
     assert estimated_rank(lines, 1, gain(pid=1), ImpactSettings(ft_shrink_attempts=1e-9)) == 1
 
 
+def test_rates_count_each_players_season_by_its_games():
+    # 2 of 2 a game over 3 games (6 shots) is pulled further toward the league's than over 30
+    # (60 shots): the 30-game shooter ranks first, the 3-game one behind three of the field.
+    lines = FIELD | {1: replace(line(20, 2, 2), games=3), 2: replace(line(20, 2, 2), games=30)}
+    assert [estimated_rank(lines, p, gain(pid=p)) for p in (1, 2)] == [4, 1]
+    # The league's rate is over every shot of the season: a 70% shooter over 100 games lifts
+    # it to (21 x 50 + 700 + 22 + 55) / (21 x 100 + 1000 + 40 + 100) = 0.564, against 0.512
+    # were each line one game; 2.2 of 4 (55%) is then below it, and ranks 6th, not 11th.
+    lines = FIELD | {
+        3: replace(line(15, 7, 10), games=100),
+        1: line(20, 2.2, 4),
+        2: line(20.3, 5.5),
+    }
+    assert estimated_rank(lines, 1, gain()) == 6
+
+
 def test_a_counting_stat_or_attempts_plus_their_gain_never_go_below_0():
     lines = {1: line(2, 5.1), 2: line(0), 3: line(20), 4: line(20)}
     # 2 - 22 points (12 once shrunk) is 0, level with the 0 scorer, whom his FG% puts above.

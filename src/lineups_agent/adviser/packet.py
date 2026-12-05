@@ -207,8 +207,9 @@ def _while_out(e: Estimate) -> dict:
         out["why"] = e.why
     g = e.teammate
     if isinstance(g, Gain):
-        if g.value is not None and g.shrunk is not None:
+        if g.shrunk is not None:
             out["value"] = round(g.shrunk, 2)
+        if g.value is not None:
             out["nine_cat"] = round(g.value, 2)
         out["sample"] = g.sample()
         out["confidence"] = g.confidence
