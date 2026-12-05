@@ -525,7 +525,9 @@ def current_rosters(
     in one of its latest ``roster_boxes`` final box scores."""
     s = settings or ImpactSettings()
     latest: dict[int, NbaPlayerLine] = {}
-    boxes: dict[str, list[set[int]]] = {}  # team: the players of each of its games, in order
+    # team: the players of each of its games, in order (either side's: a row as the opponent
+    # in a later game would be his latest)
+    boxes: dict[str, list[set[int]]] = {}
     seen: set[str] = set()
     for box in sorted(games, key=lambda b: (b.game.tip, b.game.game_id)):
         if box.game.status != FINAL or box.game.game_id in seen:
@@ -534,7 +536,7 @@ def current_rosters(
         for p in box.players:
             latest[p.person_id] = p
         for team in (box.game.home, box.game.away):
-            boxes.setdefault(team, []).append({p.person_id for p in box.players if p.team == team})
+            boxes.setdefault(team, []).append({p.person_id for p in box.players})
     recent = {team: set().union(*rows[-s.roster_boxes :]) for team, rows in boxes.items()}
     rosters: dict[str, Roster] = {}
     for pid, p in latest.items():

@@ -891,6 +891,13 @@ def test_a_player_is_on_the_roster_while_he_has_a_row_in_its_latest_few_box_scor
     assert GONE in current_rosters(waived()[:10])["AAA"]
     twice = [*waived()[:10], waived()[9]]  # a game listed twice is one game
     assert GONE in current_rosters(twice)["AAA"]
+    four = ImpactSettings(half_life_days=1e9, roster_boxes=4)
+    _, rosters = standing_map(this, settings=four)
+    assert GONE in rosters["AAA"]
+    last = last_season(season(range(6, 10), 10, gone))
+    assert "Gone" in by_name(
+        beneficiaries(this, "AAA", {STAR: "Star"}, settings=four, previous=last)
+    )
 
 
 def test_a_player_traded_mid_season_shows_only_on_his_new_team():
