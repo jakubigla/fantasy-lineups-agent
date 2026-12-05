@@ -3335,7 +3335,11 @@ ROLLINS_ENTRY = WhoGains(
 def rollins_out(w: World) -> Yahoo:
     """The recorded team page with Ryan Rollins (MIL) shown out, a regular of the map whose
     backup is Kyle Kuzma; and the owner's hint that Bobby Portis gains too."""
-    GainsMap(w.history.path).replace([ROLLINS_ENTRY], {"MIL": {ROLLINS: "Ryan Rollins"}}, NOW)
+    # Amen Thompson (HOU), on the roster and not out, is a regular too: never read for it.
+    thompson = replace(ROLLINS_ENTRY, person_id=1, player="Amen Thompson", team="HOU")
+    GainsMap(w.history.path).replace(
+        [ROLLINS_ENTRY, thompson], {"MIL": {ROLLINS: "Ryan Rollins"}}, NOW
+    )
     HintStore(paths.hints_file()).add("Ryan Rollins", "Bobby Portis", FDATE, {})
     yahoo = Yahoo()
     team = urls.team(LID, "5", FDATE)
@@ -3438,3 +3442,42 @@ def test_an_unreadable_hints_file_or_map_costs_only_the_hints_or_rostered_out(
     assert not any(e.kind == "rostered_out" for e in result.events)
     assert "who-gains hints unreadable" in caplog.text
     assert "who-gains map unreadable (database is locked); no rostered_out tonight" in caplog.text
+
+
+def test_the_owners_hint_for_a_starter_out_reaches_the_packet_and_reads_the_list_again(home):
+    w = World(home, adviser=Adviser(WAIT))  # no add: the league stays open
+    w.run()
+    assert not any(e["kind"] == "starter_out" for e in w.adviser.packets[0]["events"])
+    hints = HintStore(paths.hints_file())
+    hints.add("Myles Turner", "Bobby Portis", FDATE, {})  # a name new to who gains
+    hints.add("Myles Turner", "Kyle Kuzma", FDATE, {})  # a free agent, by position no backup
+    w.run(now=NOW + timedelta(minutes=17))
+    assert ("GET", urls.free_agents(LID)) in w.yahoo.log  # who gains changed: read again
+    (turner,) = [e for e in w.adviser.packets[-1]["events"] if e["kind"] == "starter_out"]
+    assert turner["owner_hints"] == ["Bobby Portis", "Kyle Kuzma"]
+
+
+def test_a_pass_detects_with_last_season_and_screens_with_the_season_lines(home, monkeypatch):
+    World(home).run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    this = [earlier(f"002260010{n}", 7 - n) for n in range(3)]  # three played: a line
+    last = [earlier("0022500100", 365)]
+    seen: dict = {}
+    detect, screen = adds_runner.detect, adds_runner.screen
+
+    def detecting(games, history, **kw):
+        seen["previous"] = kw["previous"]
+        return detect(games, history, **kw)
+
+    def screening(events, agents, games=(), **kw):
+        seen["screen"] = kw
+        return screen(events, agents, games, **kw)
+
+    monkeypatch.setattr(adds_runner, "detect", detecting)
+    monkeypatch.setattr(adds_runner, "screen", screening)
+    decide_pass(recorded.inputs, this, Adviser(), timeout_s=5, previous=last)
+    assert seen["previous"] == last
+    assert seen["screen"]["pool"] == 13 * LEAGUE.num_teams
+    assert set(seen["screen"]["lines"]) == {
+        p.person_id for p in parse_boxscore(BOX).players if p.played
+    }
