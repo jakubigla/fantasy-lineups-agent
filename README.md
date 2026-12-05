@@ -328,11 +328,12 @@ season's games at half, and only games both played for the team count. They rank
 each category's gain over its spread across the league's regulars this season (FG% and FT% by volume
 only: the change in attempts at his own make rate this season against the league's, since his rate
 over a few games is noise; turnovers against), shrunk by the sample n as n / (n + 5), so 4 games
-count for less than 25. A teammate shows only once he has played 3 games for the team this season:
-one hurt all season gains nothing now. After them come up to 2 teammates at his position (the one
-NBA.com lists most often over his starts) who play 8 minutes a game or more and have no games
-without him yet, such as one who joined since, by minutes. The day pass rebuilds it whole once the
-backfill added finals; `who_gains` in chat reads it, with your own hints beside it.
+count for less than 25. A teammate shows only once he has played 3 games for the team this season
+(one hurt all season gains nothing now) and only with a value above 0. After them come up to 2
+teammates at his position (the one NBA.com lists most often over his starts) who play 8 minutes a
+game or more and have no games without him yet, such as one who joined since, by minutes. When every
+gain listed is of low confidence, these teammates come first. The day pass rebuilds it whole once
+the backfill added finals; `who_gains` in chat reads it, with your own hints beside it.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
 registered with the guard, posted once (a rejected save once more at most), and re-read on

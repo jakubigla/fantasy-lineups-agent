@@ -63,8 +63,7 @@ def test_the_map_is_built_from_both_seasons_and_read_by_name(stores):
         "Goga Bitadze",
         "Nikola Vučević",
         "Franz Wagner",
-        "Jonathan Isaac",
-    ]  # Moritz Wagner has left: not in the map
+    ]  # Moritz Wagner has left; Jonathan Isaac gained nothing (value 0): neither is listed
     bitadze, vucevic = e.found.gains[:2]
     assert (bitadze.past_without, bitadze.past_with) == (3, 7)
     # Vučević joined this season: no last-season sample.
@@ -107,12 +106,10 @@ def test_a_rebuild_after_new_finals_replaces_the_map_whole(stores):
     assert built.find("Nikola Vucevic") == []
     (row,) = built.find("Wendell Carter Jr.")
     assert row.computed_at == later
-    # Isaac has no row in the newest final either, but his latest row is still Orlando's.
-    assert [g.name for g in row.entry.found.gains] == [
-        "Goga Bitadze",
-        "Franz Wagner",
-        "Jonathan Isaac",
-    ]
+    # Isaac has no row in the newest final either, but his latest row is still Orlando's: he
+    # stays on the roster, though, gaining nothing, he is not listed.
+    assert [g.name for g in row.entry.found.gains] == ["Goga Bitadze", "Franz Wagner"]
+    assert built.rosters()["jonathan isaac"] == {"ORL"}
     assert built.rosters()["nikola vucevic"] == {"CHI"}
 
 

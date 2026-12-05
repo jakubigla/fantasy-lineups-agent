@@ -519,8 +519,7 @@ def test_who_gains_returns_the_learned_teammates_best_first_and_the_owners_hint(
         "Goga Bitadze (learned)",
         "Nikola Vučević (learned)",
         "Franz Wagner (learned)",
-        "Jonathan Isaac (learned)",
-    ]
+    ]  # Jonathan Isaac gained nothing: not listed
     assert entry["lines"][0].startswith("Goga Bitadze (learned): value +")
     assert "this season and 3 (vs 7 with) last season, at half weight" in entry["lines"][0]
     assert entry["sample"] == {

@@ -799,7 +799,8 @@ def test_the_map_has_each_regular_on_a_roster_now_with_his_top_teammates_and_sam
         this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last, spreads=spreads
     )
     assert [g.name for g in whole.gains] == ["Backup", "Newcomer", "Wing"]
-    assert star_.found == replace(whole, gains=whole.gains[:2])
+    # Newcomer and Wing gained nothing (value 0): the map does not list them.
+    assert star_.found == replace(whole, gains=whole.gains[:1])
     # Points spread over the two regulars (Star 20, Wing 10 a game): 5. Backup +8 pts is
     # 1.6, shrunk over 3 + 0.5 x 4 = 5 games: 1.6 x 5 / 10.
     backup = star_.found.gains[0]
@@ -815,7 +816,10 @@ def test_the_map_has_each_regular_on_a_roster_now_with_his_top_teammates_and_sam
 
 def test_the_map_keeps_the_top_five_by_default():
     def teammate(n: int):
-        return lambda d: replace(line(BACKUP, 10 + n if d >= 5 else 10), person_id=10 + n)
+        return lambda d: replace(
+            line(BACKUP, 10 + n if d >= 5 else 10, points=n + 1 if d >= 5 else 0),
+            person_id=10 + n,
+        )
 
     this = season(range(5, 8), 8, *(teammate(n) for n in range(6)))
     (star_, *_), _ = standing_map(this)
@@ -827,8 +831,9 @@ def test_with_no_last_season_the_map_says_what_this_season_alone_does():
     (star_, _), _ = standing_map(this, settings=FLAT)
     alone = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT)
     assert star_.found.note == alone.note == "learned from 3 games without Star (vs 5 with)"
-    assert [(g.name, g.minutes) for g in star_.found.gains] == [
-        (g.name, pytest.approx(g.minutes)) for g in alone.gains
+    assert [g.name for g in alone.gains] == ["Backup", "Wing"]
+    assert [(g.name, g.minutes) for g in star_.found.gains] == [  # Wing: +0, not listed
+        ("Backup", pytest.approx(alone.gains[0].minutes))
     ]
     assert (star_.past_missed, star_.past_played, star_.confidence) == (0, 0, "low")
 
@@ -1236,10 +1241,10 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
     this = [
         game(
             d,
-            started(STAR, "C", 32),
+            replace(started(STAR, "C", 32), points=20),
             line(BACKUP, 10),
             started(CENTER, "C", 14),
-            line(WING, 30),
+            line(WING, 30, points=10),
             line(BENCH, status="ACTIVE", reason="DNP_COACH"),  # never played: no backup
             line(ROOKIE, 7.9),  # under 8 minutes a game: no backup
             line(OTHER, 8),
@@ -1248,20 +1253,28 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
     ]
     last = last_season(
         [
-            game(d, star(d, d >= 6), line(BACKUP, 25 if d >= 6 else 10, points=9), line(WING, 30))
+            game(
+                d,
+                star(d, d >= 6),
+                line(BACKUP, 25 if d >= 6 else 10, points=9 if d >= 6 else 3),
+                line(WING, 30),
+            )
             for d in range(10)
         ]
     )
     entries, _ = standing_map(this, last, settings=FLAT)
     star_ = next(e for e in entries if e.player == "Star")
-    assert [g.name for g in star_.found.gains] == ["Backup", "Wing"]
+    assert [g.name for g in star_.found.gains] == ["Backup"]  # Wing: +0, not listed
     assert star_.found.backups == (
         Backup(CENTER, "Center", "C", 14.0, 0, 0),
         Backup(OTHER, "Other", None, 8.0, 0, 0),
     )
-    assert star_.found.lines()[-2] == (
+    # Backup's gain, from 4 games at half weight, is of low confidence: backups first.
+    assert star_.found.backups_first
+    assert star_.found.lines()[0] == (
         "Center (position, C): 14.0 min per game this season, no games without Star yet"
     )
+    assert star_.found.lines()[-1].startswith("Backup (learned)")
     assert ImpactSettings().backup_min_minutes == 8.0
     fewer = ImpactSettings(half_life_days=1e9, backup_min_minutes=8.5)
     entries, _ = standing_map(this, last, settings=fewer)
@@ -1276,7 +1289,9 @@ def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
     (star_, *_), _ = standing_map(this, settings=FLAT)
     (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
     assert (rookie.games_without, rookie.past_without) == (2, 0)
-    assert star_.found.lines()[-1] == (
+    # Backup's gain, the only one, is of low confidence: the backups come first.
+    assert star_.found.backups_first
+    assert star_.found.lines()[0] == (
         "Rookie (position, no start in either season): 18.0 min per game this season, "
         "no split to learn from: 2 games without Star this season, 0 last season"
     )
@@ -1327,9 +1342,9 @@ def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
         return [
             game(
                 d,
-                started(STAR, "C", 32),
+                replace(started(STAR, "C", 32), points=20),
                 line(BACKUP, 10),
-                line(WING, 30),
+                line(WING, 30, points=10),
                 line(OTHER, 20) if d < played else line(OTHER, status="INACTIVE"),
                 started(ROOKIE, "C", 20) if d < played else line(ROOKIE, status="INACTIVE"),
                 started(CENTER, "C", 12),
@@ -1342,7 +1357,7 @@ def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
             game(
                 d,
                 star(d, d >= 6),
-                line(BACKUP, 25 if d >= 6 else 10, points=9),
+                line(BACKUP, 25 if d >= 6 else 10, points=9 if d >= 6 else 3),
                 line(OTHER, 30 if d >= 6 else 10, points=15 if d >= 6 else 0),
                 line(WING, 30),
             )
@@ -1355,8 +1370,51 @@ def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
         return next(e for e in entries if e.player == "Star")
 
     playing = star_entry(3)
-    assert [g.name for g in playing.found.gains] == ["Other", "Backup", "Wing"]
+    assert [g.name for g in playing.found.gains] == ["Other", "Backup"]
     assert [b.name for b in playing.found.backups] == ["Rookie", "Center"]
     hurt = star_entry(2)
-    assert [g.name for g in hurt.found.gains] == ["Backup", "Wing"]
+    assert [g.name for g in hurt.found.gains] == ["Backup"]
     assert [b.name for b in hurt.found.backups] == ["Center"]  # Other has a learned gain
+
+
+def ordered(last_too: bool) -> tuple[Beneficiaries, Beneficiaries]:
+    """Star misses days 5-7 of 8 this season and 6-9 of 10 last. Backup gains +8 pts both
+    seasons (3 + 0.5 x 4 = 5 games: medium, or 3 with this season alone: low); Newcomer,
+    here this season only, +4 (3 games: low); Other loses 6 pts (a negative value) and Wing
+    gains nothing (0). Center arrives on day 3: 3 games without Star, 2 with, so no split."""
+
+    def extra(d: int) -> list[NbaPlayerLine]:
+        rows = [
+            line(5, 15, points=6 if d >= 5 else 2),
+            line(OTHER, 20, points=4 if d >= 5 else 10),
+        ]
+        return rows + ([line(CENTER, 12)] if d >= 3 else [])
+
+    this = [game(d, *box.players, *extra(d)) for d, box in enumerate(season(range(5, 8), 8))]
+    last = last_season(season(range(6, 10), 10)) if last_too else []
+    entries, _ = standing_map(this, last, settings=FLAT)
+    star_ = next(e for e in entries if e.player == "Star")
+    alone = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT)
+    return star_.found, alone
+
+
+def test_a_gain_of_no_value_or_less_is_not_listed():
+    found, alone = ordered(last_too=True)
+    assert {"Other", "Wing"} <= {g.name for g in alone.gains}  # learned, but no gain
+    assert [g.name for g in found.gains] == ["Backup", "Newcomer"]
+    assert all(g.shrunk > 0 for g in found.gains)
+    assert [b.name for b in found.backups] == ["Center"]  # Other and Wing have learned gains
+
+
+def test_mixed_confidence_keeps_the_learned_gains_first():
+    found, _ = ordered(last_too=True)
+    assert [g.confidence for g in found.gains] == ["medium", "low"]
+    assert not found.backups_first
+    assert [line.split(" (")[0] for line in found.lines()] == ["Backup", "Newcomer", "Center"]
+
+
+def test_when_every_listed_gain_is_of_low_confidence_the_backups_come_first():
+    found, _ = ordered(last_too=False)
+    assert [g.confidence for g in found.gains] == ["low", "low"]
+    assert found.backups_first
+    assert [line.split(" (")[0] for line in found.lines()] == ["Center", "Backup", "Newcomer"]

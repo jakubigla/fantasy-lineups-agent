@@ -468,15 +468,18 @@ class Beneficiaries:
     note: str  # one line: the games it was learned from, or why it fell back
     # The map's teammates at his position with no learned gain, after the learned ones.
     backups: tuple[Backup, ...] = ()
+    # The backups come before the learned gains: the map's choice when every learned gain
+    # listed is of low confidence.
+    backups_first: bool = False
 
     def lines(self) -> tuple[str, ...]:
         """One line per teammate, for Claude and the summary: the learned gains, then the
-        position backups."""
+        position backups, or the backups first when ``backups_first``."""
         joined = " and ".join(self.out)
         without = f"{joined}, each one's added up" if self.basis == "summed" else joined
-        return tuple(_gain_line(g, without) for g in self.gains) + tuple(
-            _backup_line(b, joined) for b in self.backups
-        )
+        learned = tuple(_gain_line(g, without) for g in self.gains)
+        backups = tuple(_backup_line(b, joined) for b in self.backups)
+        return backups + learned if self.backups_first else learned + backups
 
 
 @dataclass(frozen=True)

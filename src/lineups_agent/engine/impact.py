@@ -86,6 +86,7 @@ FINAL = 3
 MAP_TOP = 5  # learned teammates kept per regular in the map
 MAP_BACKUPS = 2  # and teammates at his position with no learned gain, after them
 _DAY_S = 86400.0
+_NOISE = 1e-9  # a value this close to 0 is 0: equal weighted means rarely subtract to exactly 0
 _COACH = "DNP_COACH"  # NBA.com's reason for a coach's decision, when it gives one
 
 _PerGame = Callable[[int], float]  # a value of one teammate in the game at an index
@@ -775,7 +776,9 @@ def standing_map(
     to ``MAP_BACKUPS`` teammates at his position with no learned gain; with his own sample
     and position; and each team's current roster (``current_rosters``). A teammate is listed
     only once he has played ``min_games`` for the team this season: one hurt or out of the
-    rotation all season, however he gained last season, gains nothing now."""
+    rotation all season, however he gained last season, gains nothing now. A learned gain is
+    listed only with a shrunk value above 0, and when every one listed is of low confidence
+    the backups come first (``Beneficiaries.backups_first``)."""
     s = settings or ImpactSettings()
     pasts = _by_team(last)
     rosters = current_rosters(this, s)
@@ -792,7 +795,11 @@ def standing_map(
             found = _two_seasons(now, past, team, roster, {pid: name}, s, spreads)
             mine, theirs = _split(now, [pid]), _split(past, [pid])
             learned = [g.person_id for g in found.gains]
-            playing = tuple(g for g in found.gains if now.games_played(g.person_id) >= s.min_games)
+            listed = tuple(
+                g
+                for g in found.gains
+                if now.games_played(g.person_id) >= s.min_games and (g.shrunk or 0.0) > _NOISE
+            )[:top]
             backups = _backups(((now, mine), (past, theirs)), pid, roster, learned, positions, s)
             sample = sum(
                 weight * min(len(split.without), len(split.with_))
@@ -804,7 +811,12 @@ def standing_map(
                     person_id=pid,
                     player=name,
                     team=team,
-                    found=replace(found, gains=playing[:top], backups=backups),
+                    found=replace(
+                        found,
+                        gains=listed,
+                        backups=backups,
+                        backups_first=bool(listed) and all(g.confidence == "low" for g in listed),
+                    ),
                     missed=len(mine.without),
                     played=len(mine.with_),
                     past_missed=len(theirs.without),
