@@ -19,6 +19,9 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each post source's latest
   line that night, with its failures earlier that night.
+- Who gains (``who_gains``): the who-gains map (``gains_map``) by NBA team, each regular with
+  his top teammates by value and his position backups, and the owner's hints
+  (``engine.hints``) beside them, read only.
 """
 
 from __future__ import annotations
@@ -34,7 +37,9 @@ from zoneinfo import ZoneInfo
 
 from lineups_agent import power
 from lineups_agent.engine.droppable import Droppable
-from lineups_agent.models import BENCH, IL_SLOTS, Verdict
+from lineups_agent.engine.hints import Hint
+from lineups_agent.gains_map import MapRow
+from lineups_agent.models import BENCH, IL_SLOTS, Verdict, WhoGains
 from lineups_agent.names import normalize_name
 from lineups_agent.notify import NOTIFY_KEYS
 from lineups_agent.signals import health
@@ -1252,4 +1257,74 @@ def _header(snap: Snapshot, tz: ZoneInfo) -> Header:
         last_watch_result=watch.get("result"),
         must_act=must,
         other_alerts=others,
+    )
+
+
+# -- who gains -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RegularView:
+    entry: WhoGains  # his top teammates, best first, and his own sample
+    hints: tuple[Hint, ...]  # the owner's, for him out
+
+
+@dataclass(frozen=True)
+class TeamGains:
+    team: str
+    regulars: tuple[RegularView, ...]  # by name; none for a team without one
+    hints: tuple[Hint, ...]  # the owner's, for an out player who is no regular here
+
+
+@dataclass(frozen=True)
+class GainsView:
+    """The who-gains page: the map by NBA team, with the owner's hints."""
+
+    built: bool  # False: the map is not built yet, or could not be read
+    unreadable: bool  # the map could not be read
+    computed_at: datetime | None  # the latest build, local
+    teams: tuple[TeamGains, ...]  # by team code
+    unplaced: tuple[Hint, ...]  # hints the box scores don't place on a team yet
+    hints_unreadable: bool  # the hints file could not be read
+
+
+def who_gains(
+    rows: Sequence[MapRow] | None,
+    rosters: Mapping[str, Iterable[str]],
+    hints: Sequence[Hint] | None,
+    tz: ZoneInfo,
+) -> GainsView:
+    """The map's ``rows`` (None: unreadable) by team, every team the ``rosters`` (each
+    player's teams now) or a hint names, and the ``hints`` in force (None: unreadable), each
+    under the regular it is for, else under its team, else unplaced."""
+    owner = list(hints or ())
+    teams: dict[str, list[RegularView]] = {t: [] for ts in rosters.values() for t in ts}
+    for h in owner:
+        if h.team is not None:
+            teams.setdefault(h.team, [])
+    placed: set[int] = set()
+    for row in rows or ():
+        e = row.entry
+        mine = tuple(
+            h
+            for h in owner
+            if h.team == e.team and normalize_name(h.out) == normalize_name(e.player)
+        )
+        placed.update(h.id for h in mine)
+        teams.setdefault(e.team, []).append(RegularView(e, mine))
+    latest = max((r.computed_at for r in rows or ()), default=None)
+    return GainsView(
+        built=bool(rows),
+        unreadable=rows is None,
+        computed_at=latest.astimezone(tz) if latest else None,
+        teams=tuple(
+            TeamGains(
+                team,
+                tuple(sorted(regs, key=lambda r: normalize_name(r.entry.player))),
+                tuple(h for h in owner if h.team == team and h.id not in placed),
+            )
+            for team, regs in sorted(teams.items())
+        ),
+        unplaced=tuple(h for h in owner if h.team is None),
+        hints_unreadable=hints is None,
     )

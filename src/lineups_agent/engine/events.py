@@ -19,11 +19,15 @@ them, his usual minutes and points (with fewer, he has no usual line):
   ``starter_out`` in a blowout, a game whose teams are ``blowout_margin`` points or more
   apart: now in a game still on, and after the 3rd at the final (the box score doesn't say
   when he left; the 3rd is when the in-game rule judges). Without the score, a game is
-  never a blowout. His backups stand to gain: those who gained minutes in the games he
-  (with any other regular out tonight) missed this season, by ``impact.beneficiaries``
-  over ``history``, if they are available tonight. Without such games, teammates who came
-  off the bench tonight, whose position overlaps his, then those whose position is unknown,
-  most minutes first. The event's ``gains`` says which it was.
+  never a blowout. His backups stand to gain: those who gained in the games he (with any
+  other regular out tonight) missed this season, by ``impact.beneficiaries`` over
+  ``history``, if they are available tonight, ranked and kept as the who-gains map ranks
+  and keeps them (``impact.listed``): by 9-cat value shrunk by sample over the spreads of
+  ``history``'s regulars, each with ``min_games`` played for his team this season and a
+  value above 0. Without such games, teammates who came off the bench tonight, whose
+  position overlaps his, then those whose position is unknown, most minutes first. The
+  event's ``gains`` says which it was. With last season's box scores (``previous``), the
+  learned backups come from both seasons (``impact.beneficiaries``).
 - ``returning``: active tonight after missing his team's previous game injured, or, for a
   starter tonight, for any reason (personal leave, a suspension).
 - ``lineup_change``: a starter tonight who did not start his team's previous game.
@@ -32,6 +36,12 @@ them, his usual minutes and points (with fewer, he has no usual line):
 
 Without history only the in-game kinds are seen: a starter leaving early, once his game is
 final, and a bench breakout.
+
+``rostered_out`` reads a roto team page just read instead: a regular (one with an entry in the
+who-gains map, ``gains_map``) on the owner's roster whom Yahoo shows out (``OUT_STATUSES``),
+his backups the map's entry as it stands: the learned gains and the position backups, in
+``Beneficiaries.ordered`` order. ``with_hints`` adds the owner's hints (``engine.hints``) to both
+kinds of absence.
 """
 
 import re
@@ -39,8 +49,17 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import date
 
-from lineups_agent.engine.impact import ImpactSettings, beneficiaries, unavailable
+from lineups_agent.engine.eligibility import OUT_STATUSES
+from lineups_agent.engine.hints import Hint
+from lineups_agent.engine.impact import (
+    ImpactSettings,
+    beneficiaries,
+    league_spreads,
+    listed,
+    unavailable,
+)
 from lineups_agent.models import (
     Beneficiaries,
     Event,
@@ -50,10 +69,34 @@ from lineups_agent.models import (
     NbaGame,
     NbaPlayerLine,
     SocialPost,
+    TeamPage,
+    WhoGains,
 )
 from lineups_agent.names import normalize_name
 
-__all__ = ["EventThresholds", "detect", "link_posts"]
+__all__ = [
+    "ABSENCES",
+    "EventThresholds",
+    "detect",
+    "link_posts",
+    "night_key",
+    "rostered_out",
+    "with_hints",
+]
+
+ABSENCES = frozenset({"starter_out", "rostered_out"})  # the kinds whose backups gain
+
+
+def night_key(key: str) -> str:
+    """What an event key (``Event.key``) stands for over one fantasy date: for an absence,
+    the player's (``absence:<person id>``), the same whether Yahoo's status raised it
+    (``rostered_out``, keyed by the date) or his game's box score (``starter_out``, keyed by
+    the game), so one absence is one event for the night; any other key as it is."""
+    kind, _, rest = key.partition(":")
+    if kind not in ABSENCES:
+        return key
+    return f"absence:{rest.partition(':')[0]}"
+
 
 FINAL = 3
 LIVE = 2
@@ -196,6 +239,7 @@ def detect(
     *,
     positions: Mapping[str, Iterable[str]],
     thresholds: EventThresholds | None = None,
+    previous: Sequence[NbaBoxScore] = (),
 ) -> tuple[Event, ...]:
     """Events in tonight's ``games``.
 
@@ -203,14 +247,21 @@ def detect(
     league's free agents, who are the backups that matter. It is required because NBA.com
     gives positions for starters only. A backup with no known position ranks after every
     one whose position matches.
+
+    ``previous``: last season's box scores. With them, who gains is learned from both
+    seasons, and ``history`` should hold every team's games this season, since the current
+    rosters are read from them (``impact.beneficiaries``).
     """
     t = thresholds or EventThresholds()
     past = _History(history)
+    spreads = league_spreads(history, t.impact)
     known = {normalize_name(name): _expand(pos) for name, pos in (positions or {}).items()}
 
     events: list[Event] = []
     for box in games:
         g = box.game
+        # Every team's games before this one, for the two seasons' current rosters.
+        earlier = [b for b in history if b.game.tip < g.tip] if previous else []
 
         def position_of(p: NbaPlayerLine, g: NbaGame = g) -> set[str]:
             given = known.get(normalize_name(p.name))
@@ -227,10 +278,20 @@ def detect(
             out_tonight = {q.person_id: q.name for q in players if _out(q)}
 
             def learn(
-                p: NbaPlayerLine, team: str = team, season=season, out_tonight=out_tonight
+                p: NbaPlayerLine,
+                team: str = team,
+                season=season,
+                out_tonight=out_tonight,
+                earlier=earlier,
             ) -> Beneficiaries:
                 out = {p.person_id: p.name, **out_tonight}
-                return beneficiaries(season, team, out, settings=t.impact)
+                if previous:
+                    found = beneficiaries(
+                        earlier, team, out, settings=t.impact, previous=previous, spreads=spreads
+                    )
+                else:
+                    found = beneficiaries(season, team, out, settings=t.impact, spreads=spreads)
+                return replace(found, gains=listed(found.gains, season, team, t.impact))
 
             for p in players:
                 events += _player_events(p, g, blowout, players, prev, usual, t, position_of, learn)
@@ -356,7 +417,7 @@ def _hurt_in_game(p: NbaPlayerLine, g: NbaGame, mine: _Usual, t: EventThresholds
 def _learned(
     p: NbaPlayerLine, players: list[NbaPlayerLine], found: Beneficiaries, t: EventThresholds
 ) -> Beneficiaries:
-    """The learned gainers who are available tonight and gained minutes, best first; or
+    """The learned gainers (``impact.listed``) who are available tonight, best first; or
     "position", with the reason, when there are none or the split leaves him out."""
     if found.basis == "position":
         return found
@@ -365,11 +426,81 @@ def _learned(
         return replace(found, basis="position", gains=(), note=note)
     # Those out tonight, him included, were in the split's out set, so it never ranks them.
     here = {q.person_id for q in players}
-    gains = tuple(x for x in found.gains if x.person_id in here and x.minutes > 0)
+    gains = tuple(x for x in found.gains if x.person_id in here)
     if not gains:
-        note = f"nobody available tonight gained minutes ({found.note})"
+        note = f"nobody available tonight gained in value ({found.note})"
         return replace(found, basis="position", gains=(), note=note)
     return replace(found, gains=gains[: t.max_beneficiaries])
+
+
+def _hinted(hints: Sequence[Hint], player: str, team: str) -> tuple[str, ...]:
+    """Who the owner's ``hints`` say gains when ``player`` of ``team`` is out: a hint for him
+    whose team is ``team`` or not known yet, in the hints' order (``HintStore`` keeps one
+    per pair)."""
+    key = normalize_name(player)
+    return tuple(
+        h.gains
+        for h in hints
+        if normalize_name(h.out) == key and (h.team is None or h.team.upper() == team.upper())
+    )
+
+
+def _plus(names: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:
+    """``names``, then each of ``more`` not among them (by ``normalize_name``)."""
+    have = {normalize_name(n) for n in names}
+    return (*names, *(m for m in more if normalize_name(m) not in have))
+
+
+def with_hints(events: Sequence[Event], hints: Sequence[Hint]) -> tuple[Event, ...]:
+    """``events`` with the owner's ``hints`` (in force tonight) for each absence: the
+    teammates a hint names for the out player join his backups, after the learned ones, and
+    are ``hinted``."""
+    out = []
+    for e in events:
+        named = _hinted(hints, e.player, e.team) if e.kind in ABSENCES else ()
+        if named:
+            e = replace(e, beneficiaries=_plus(e.beneficiaries, named), hinted=named)
+        out.append(e)
+    return tuple(out)
+
+
+def rostered_out(
+    page: TeamPage,
+    regulars: Sequence[WhoGains],
+    hints: Sequence[Hint],
+    fdate: date,
+    tonight: Sequence[Event] = (),
+) -> tuple[Event, ...]:
+    """A ``rostered_out`` for each regular on the roto team ``page`` just read whom Yahoo
+    shows out (``OUT_STATUSES``): a player with an entry in ``regulars`` (the who-gains map)
+    by name and team. His backups are the map's entry as it stands, its learned gains and
+    position backups in ``Beneficiaries.ordered`` order, then the owner's ``hints`` for him.
+    Keyed by ``fdate``, so it is one event a night. A player who already raised a
+    ``starter_out`` in ``tonight``'s events raises none: that one stands."""
+    by_name = {(normalize_name(w.player), w.team): w for w in regulars}  # NBA.com's tricodes
+    seen = {e.person_id for e in tonight if e.kind == "starter_out"}
+    events: list[Event] = []
+    for row in page.rows:
+        if row.status not in OUT_STATUSES:
+            continue
+        entry = by_name.get((normalize_name(row.name), row.nba_team.upper()))
+        if entry is None or entry.person_id in seen:
+            continue
+        named = _hinted(hints, entry.player, entry.team)
+        events.append(
+            Event(
+                kind="rostered_out",
+                player=entry.player,
+                person_id=entry.person_id,
+                team=entry.team,
+                game_id=fdate.isoformat(),
+                reason=f"out by Yahoo's status ({row.status}) on the owner's own roster",
+                beneficiaries=_plus([x.name for x in entry.found.ordered()], named),
+                gains=entry.found,
+                hinted=named,
+            )
+        )
+    return tuple(events)
 
 
 def _breakout(p: NbaPlayerLine, mine: _Usual | None, t: EventThresholds) -> bool:

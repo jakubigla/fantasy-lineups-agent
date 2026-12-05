@@ -23,6 +23,7 @@ from lineups_agent.engine.impact import (
     current_rosters,
     fantasy_value,
     league_spreads,
+    listed,
     shrink,
     standing_map,
     start_positions,
@@ -1587,3 +1588,30 @@ def test_when_every_listed_gain_is_of_low_confidence_the_backups_come_first():
     assert [g.confidence for g in found.gains] == ["low", "low"]
     assert found.backups_first
     assert [line.split(" (")[0] for line in found.lines()] == ["Center", "Backup", "Newcomer"]
+
+
+def test_listed_keeps_the_gains_the_map_lists_in_their_order():
+    # Backup and Wing played all 8 games; Other only 3 (days 0 to 2), Newcomer 2.
+    games = season(range(3, 6), 8, lambda d: line(OTHER, 10) if d < 3 else None)
+    games[0] = game(0, *games[0].players, line(5, 10))
+    games[1] = game(1, *games[1].players, line(5, 10))
+    sample = Gain(BACKUP, "Backup", 3, 5, "low", 1.0, None, 0, 0, 0, 0, 0, 0, 0, None, None)
+    gains = [
+        replace(sample, person_id=WING, name="Wing", shrunk=0.5),
+        replace(sample, shrunk=1.0),
+        replace(sample, person_id=OTHER, name="Other", shrunk=0.1),
+        replace(sample, person_id=5, name="Newcomer", shrunk=2.0),  # 2 games: under 3
+        replace(sample, shrunk=1e-12),  # 0 but for float noise
+        replace(sample, shrunk=-0.3),
+        replace(sample, shrunk=None),  # ranked by minutes: no value
+    ]
+    assert [(g.name, g.shrunk) for g in listed(gains, games, "AAA")] == [
+        ("Wing", 0.5),
+        ("Backup", 1.0),
+        ("Other", 0.1),
+    ]
+    assert listed(gains, games, "BBB") == ()  # nobody played for that team
+    assert [g.name for g in listed(gains, games, "AAA", ImpactSettings(min_games=4))] == [
+        "Wing",
+        "Backup",
+    ]

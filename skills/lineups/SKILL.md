@@ -55,7 +55,10 @@ so re-acquiring him never makes him droppable again: list him again if he should
 The agent keeps a map, learned from NBA box scores on this Mac (this season, and last season's
 games at half weight, for teammates who are on the team now), of who gained when each regular
 was out. It is rebuilt with the daemon's day pass. It is a starting point, not a verdict: whether
-a gain is worth an add depends on the league's size.
+a gain is worth an add depends on the league's size. The overnight roto adds use it so: a learned
+backup whose estimated rank while the player is out (his line plus the gain shrunk by its sample)
+falls outside the league's rostered pool is not a candidate there; a position backup has no
+estimate and stays one; the owner's hints are never cut.
 
 - "who gains if X is out", "who benefits when X sits", "who replaces X" -> `who_gains(player=...)`
   with the full name. Relay each of `map[].lines` as it is, best first, with the `sample` (games
@@ -108,7 +111,9 @@ a gain is worth an add depends on the league's size.
   drops with what Claude decided them on, the droppable list, the lineup changes with a reason per
   move and the roster before and after, and the history. Each is the action the agent took,
   tagged "Dry run" in shadow, for the user to mark Agree or "I'd do it differently". Their verdicts and agreement rate stay in the cockpit: they change nothing the
-  agent does, and this chat does not read or set them.
+  agent does, and this chat does not read or set them. Its "Who gains" page shows the who-gains
+  map by NBA team (each learned gain with its value, then the position backups as `who_gains`
+  lines them), with the user's hints marked as theirs, read only.
 - If the result has `error`, say so plainly; `uv run lineups dashboard` in a terminal does the
   same and prints the URL.
 

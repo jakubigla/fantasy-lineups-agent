@@ -8,16 +8,46 @@ out on 28 Nov; Herro and Kuzma were back on 30 Nov.
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+from helpers import (
+    BITADZE,
+    FRANZ,
+    VUCEVIC,
+    WCJ,
+    make_page,
+    make_row,
+    nba_game,
+    nba_line,
+    orlando_seasons,
+)
 
 from lineups_agent.engine import events
-from lineups_agent.engine.events import EventThresholds, link_posts
-from lineups_agent.models import NbaBoxScore, SocialPost
+from lineups_agent.engine.events import (
+    EventThresholds,
+    link_posts,
+    night_key,
+    rostered_out,
+    with_hints,
+)
+from lineups_agent.engine.hints import Hint
+from lineups_agent.engine.impact import fantasy_value, league_spreads
+from lineups_agent.models import (
+    Backup,
+    Beneficiaries,
+    Event,
+    Gain,
+    NbaBoxScore,
+    SocialPost,
+    TeamPage,
+    WhoGains,
+)
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.signals.social import parse_reddit
+from lineups_agent.yahoo.parsers import parse_team_page
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -736,11 +766,20 @@ def test_a_starter_out_names_who_gained_when_he_missed_games_this_season():
     assert gains.gains[0].minutes > 15
 
 
-def test_learned_gainers_out_tonight_or_without_more_minutes_are_left_out():
+def test_learned_gainers_out_tonight_are_left_out_and_the_rest_ranked_as_the_map_ranks():
     tonight = sit(ORL_TONIGHT, "Jalen Suggs", "Jase Richardson")
     suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
-    assert suggs.beneficiaries == ("Jamal Cain", "Alex Morales", "Franz Wagner")
-    assert all(g.minutes > 0 for g in suggs.gains.gains)
+    # Anthony Black lost half a minute a game but gains in 9-cat value: the map's yardstick.
+    # Franz Wagner gained 3.6 minutes, at a value below 0: not listed, as in the map.
+    assert suggs.beneficiaries == ("Jamal Cain", "Alex Morales", "Anthony Black")
+    cain, morales, black = suggs.gains.gains
+    assert black.minutes < 0 < black.shrunk
+    assert cain.shrunk > morales.shrunk > black.shrunk
+    # Each value is the map's: the 9-cat value over the season's spreads, shrunk by sample.
+    spreads = league_spreads(ORL_SEASON)
+    for g in (cain, morales, black):
+        assert g.value == pytest.approx(fantasy_value(g, spreads))
+        assert g.shrunk == pytest.approx(g.value * g.sample() / (g.sample() + 5))
 
 
 def test_with_nobody_available_who_gained_the_backups_are_by_position():
@@ -751,7 +790,7 @@ def test_with_nobody_available_who_gained_the_backups_are_by_position():
     suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
     assert suggs.gains.basis == "position" and suggs.gains.gains == ()
     assert suggs.gains.note.startswith(
-        "nobody available tonight gained minutes (learned from 8 games without Jalen Suggs"
+        "nobody available tonight gained in value (learned from 8 games without Jalen Suggs"
     )
     assert suggs.beneficiaries  # still named, by position and minutes
 
@@ -785,7 +824,7 @@ def test_a_learned_gainer_missing_from_tonights_box_score_is_left_out():
     tonight = sit(ORL_TONIGHT, "Jalen Suggs")
     tonight = replace(tonight, players=tuple(q for q in tonight.players if q.name != "Jamal Cain"))
     suggs = starter_out([tonight], ORL_SEASON, "Jalen Suggs")
-    assert suggs.beneficiaries == ("Jase Richardson", "Alex Morales", "Franz Wagner")
+    assert suggs.beneficiaries == ("Jase Richardson", "Alex Morales", "Anthony Black")
 
 
 # --- in-game: a starter who may be hurt before the final (#26) ----------------------------
@@ -1363,3 +1402,225 @@ def test_a_team_word_anywhere_in_a_listed_name_names_no_team(text, player):
 
 def test_a_name_that_is_only_a_suffix_names_nobody_in_another_post():
     assert link_posts([post("Hill starts tonight")], ["Jr."]) == ()
+
+
+# --- who gains from two seasons, the owner's hints, and rostered_out (#93) --------------------
+
+
+def carter_tonight():
+    """Orlando's two constructed seasons (``helpers.orlando_seasons``), Carter back to start
+    game 10 this season and out again tonight, game 11."""
+    this, last = orlando_seasons()
+    back = nba_game(
+        "26",
+        10,
+        replace(nba_line(WCJ, 30), starter=True),
+        nba_line(BITADZE, 12),
+        nba_line(VUCEVIC, 24),
+        nba_line(FRANZ, 34),
+    )
+    tonight = nba_game(
+        "26",
+        11,
+        nba_line(WCJ, 0, out=True),
+        nba_line(BITADZE, 30),
+        nba_line(VUCEVIC, 30),
+        nba_line(FRANZ, 34),
+    )
+    return [*this, back], last, tonight
+
+
+def test_a_starter_out_learns_who_gains_from_both_seasons():
+    this, last, tonight = carter_tonight()
+    (carter,) = of(events.detect([tonight], this, positions={}, previous=last), "starter_out")
+    gains = {g.name: g for g in carter.gains.gains}
+    # Bitadze: +16 over 4 games missed (vs 7 played) this season, +12 over 3 (vs 7) last
+    # season at half weight: (16 x 4 + 12 x 3 x 0.5) / (4 + 1.5).
+    bitadze = gains["Goga Bitadze"]
+    assert (bitadze.games_without, bitadze.games_with) == (4, 7)
+    assert (bitadze.past_without, bitadze.past_with) == (3, 7)
+    assert bitadze.minutes == pytest.approx((16 * 4 + 12 * 1.5) / 5.5)
+    assert "Moritz Wagner" not in gains  # gone since: only teammates now count
+    assert carter.gains.note.endswith("last season, at half weight")
+    assert carter.beneficiaries[0] == "Goga Bitadze"
+
+
+def test_without_last_season_a_starter_out_learns_from_this_season_alone():
+    this, _, tonight = carter_tonight()
+    (carter,) = of(events.detect([tonight], this, positions={}), "starter_out")
+    assert all(g.past_without == g.past_with == 0 for g in carter.gains.gains)
+    assert carter.gains.note == "learned from 4 games without Wendell Carter Jr. (vs 7 with)"
+
+
+def test_last_seasons_split_reads_only_the_games_before_tonight():
+    this, last, tonight = carter_tonight()
+    later = nba_game("26", 12, nba_line(WCJ, 0, out=True), nba_line(BITADZE, 40))
+    found = events.detect([tonight], [*this, later], positions={}, previous=last)
+    assert found == events.detect([tonight], this, positions={}, previous=last)
+
+
+def hint(out: str, gains: str, team: str | None = "CHI", id: int = 1) -> Hint:
+    return Hint(id, out, gains, team=team)
+
+
+def test_the_owners_hints_join_a_starter_outs_backups_and_are_marked():
+    this, last, tonight = carter_tonight()
+    found = events.detect([tonight], this, positions={}, previous=last)
+    hints = [
+        hint("Wendell Carter Jr.", "Jonathan Isaac", "ORL"),
+        hint("wendell carter jr", "Goga Bitadze", None, 2),  # learned already: once
+        hint("Wendell Carter Jr.", "Someone Else", "CHI", 3),  # another team's Carter
+        hint("Franz Wagner", "Nobody", "ORL", 4),
+    ]
+    (carter,) = of(with_hints(found, hints), "starter_out")
+    (before,) = of(found, "starter_out")
+    assert carter.beneficiaries == (*before.beneficiaries, "Jonathan Isaac")
+    assert carter.hinted == ("Jonathan Isaac", "Goga Bitadze")
+    assert with_hints(found, []) == found
+    others = [e for e in found if e.kind != "starter_out"]
+    assert [e for e in with_hints(found, hints) if e.kind != "starter_out"] == others
+    # Only an absence has backups: a breakout's player stands to gain himself.
+    franz = Event("breakout", "Franz Wagner", FRANZ, "ORL", "g", "30 pts", ("Franz Wagner",))
+    assert with_hints([franz], hints) == (franz,)
+
+
+ROTO_TEAM = FIXTURES / "yahoo" / "roto" / "live" / "team_50004.html"
+FDATE = date(2026, 11, 28)
+POWELL = 1626181
+
+
+def team_page() -> TeamPage:
+    """A recorded roto team page: Norman Powell (CHI), Donte DiVincenzo (MIN) and, in IL,
+    CJ McCollum (ATL) show O; Jalen Smith (CHI) Q."""
+    return parse_team_page(ROTO_TEAM.read_text(), "50004", "4", FDATE, ZoneInfo("Europe/Warsaw"))
+
+
+def gain(name: str, minutes: float, pid: int = 0, shrunk: float = 1.0) -> Gain:
+    return Gain(
+        pid,
+        name,
+        6,
+        12,
+        "medium",
+        minutes,
+        0.01,
+        5.0,
+        2.0,
+        1.0,
+        0.5,
+        0.2,
+        1.0,
+        0.5,
+        0.02,
+        None,
+        value=shrunk * 11 / 6,
+        shrunk=shrunk,
+    )
+
+
+def regular(
+    player: str, team: str, *gains: Gain, pid: int = POWELL, backups: tuple[Backup, ...] = ()
+) -> WhoGains:
+    found = Beneficiaries(
+        (player,), "learned", gains, f"learned from 6 games without {player}", backups
+    )
+    return WhoGains(pid, player, team, found, 6, 12, 0, 0, "medium", "SG")
+
+
+JEVON = Backup(6, "Jevon Carter", "PG", 14.0, 0, 0)
+NO_START = Backup(7, "Emanuel Miller", None, 9.0, 0, 0)
+MAP = (
+    regular(
+        "Norman Powell",
+        "CHI",
+        gain("Coby White", 8.0, 1, 2.0),
+        gain("Ayo Dosunmu", 5.0, 2, 1.5),
+        gain("Kevin Huerter", 1.0, 3, 0.8),
+        # The map lists by value: a gain of fewer minutes and a value above 0 is one.
+        gain("Zach Collins", -2.0, 4, 0.3),
+        backups=(JEVON,),
+    ),
+    regular("Jalen Smith", "CHI", gain("Coby White", 3.0, 1), pid=5),  # only Q
+)
+
+
+def test_a_regular_shown_out_on_the_roto_roster_raises_one_rostered_out_a_night():
+    hints = [hint("Norman Powell", "Patrick Williams"), hint("Norman Powell", "Jalen Smith", "LAC")]
+    (powell,) = rostered_out(team_page(), MAP, hints, FDATE)
+    assert (powell.kind, powell.player, powell.team) == ("rostered_out", "Norman Powell", "CHI")
+    assert powell.key == f"rostered_out:{POWELL}:2026-11-28"
+    assert powell.reason == "out by Yahoo's status (O) on the owner's own roster"
+    # The map's entry as it stands: its learned gains by value, its position backup, then the
+    # owner's hint.
+    assert powell.beneficiaries == (
+        "Coby White",
+        "Ayo Dosunmu",
+        "Kevin Huerter",
+        "Zach Collins",
+        "Jevon Carter",
+        "Patrick Williams",
+    )
+    assert powell.hinted == ("Patrick Williams",)
+    assert powell.gains == MAP[0].found
+    # Read again later the same night: the same event, decided once; the next night, a new one.
+    assert rostered_out(team_page(), MAP, hints, FDATE) == (powell,)
+    (tomorrow,) = rostered_out(team_page(), MAP, hints, FDATE + timedelta(days=1))
+    assert tomorrow.key != powell.key
+
+
+def test_a_player_out_who_is_no_regular_or_on_another_team_in_the_map_raises_nothing():
+    # DiVincenzo and McCollum, out, have no entry; Powell's is for another team.
+    assert rostered_out(team_page(), [], [], FDATE) == ()
+    elsewhere = replace(MAP[0], team="LAC")
+    assert rostered_out(team_page(), [elsewhere], [hint("Norman Powell", "X", None)], FDATE) == ()
+
+
+def test_a_player_out_and_inactive_in_tonights_box_score_raises_one_event_not_two():
+    out_tonight = Event("starter_out", "Norman Powell", POWELL, "CHI", "g1", "out tonight", ())
+    assert rostered_out(team_page(), MAP, [], FDATE, [out_tonight]) == ()
+    breakout = replace(out_tonight, kind="breakout")
+    assert len(rostered_out(team_page(), MAP, [], FDATE, [breakout])) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "raised"), [("O", 1), ("INJ", 1), ("NA", 1), ("GTD", 0), (None, 0)]
+)
+def test_only_yahoos_out_statuses_raise_a_rostered_out(status, raised):
+    row = replace(make_row("p1", ["SF"], status=status), name="Norman Powell", nba_team="chi")
+    page = make_page([row], {"SF": 1})
+    assert len(rostered_out(page, MAP, [], FDATE)) == raised
+
+
+def test_a_regular_with_no_sample_raises_one_with_his_position_backups_and_hints():
+    found = Beneficiaries(("Norman Powell",), "position", (), "0 missed", (JEVON,))
+    (powell,) = rostered_out(
+        team_page(),
+        [replace(MAP[0], found=found)],
+        [hint("Norman Powell", "Coby White")],
+        FDATE,
+    )
+    assert powell.gains == found
+    assert powell.beneficiaries == ("Jevon Carter", "Coby White")
+    assert powell.hinted == ("Coby White",)
+    bare = replace(MAP[0], found=Beneficiaries(("Norman Powell",), "position", (), "0 missed"))
+    (powell,) = rostered_out(team_page(), [bare], [], FDATE)
+    assert (powell.gains.note, powell.beneficiaries) == ("0 missed", ())
+
+
+def test_one_absence_has_one_night_key_and_every_other_event_keeps_its_own():
+    assert night_key("rostered_out:1626167:2026-11-28") == "absence:1626167"
+    assert night_key("starter_out:1626167:0022600300") == "absence:1626167"
+    assert night_key("starter_out:1641705:0022600300") == "absence:1641705"
+    for key in ("breakout:1626167:0022600300", "breakout:1641705:0022600300", "trending:6047:"):
+        assert night_key(key) == key
+
+
+def test_rostered_outs_backups_come_in_the_maps_line_order():
+    # Every learned gain of low confidence: the map puts the backups at his position first,
+    # and one of no known position stays last.
+    low = tuple(replace(g, confidence="low") for g in MAP[0].found.gains[:2])
+    found = replace(MAP[0].found, gains=low, backups=(JEVON, NO_START), backups_first=True)
+    (powell,) = rostered_out(team_page(), [replace(MAP[0], found=found)], [], FDATE)
+    assert powell.beneficiaries == ("Jevon Carter", "Coby White", "Ayo Dosunmu", "Emanuel Miller")
+    assert powell.beneficiaries == tuple(x.name for x in found.ordered())
+    assert [line.split(" (")[0] for line in found.lines()] == list(powell.beneficiaries)

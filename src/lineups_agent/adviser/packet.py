@@ -7,7 +7,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from lineups_agent.bbm.identity import match_all
-from lineups_agent.engine.adds import Candidate
+from lineups_agent.engine.adds import Candidate, Estimate
+from lineups_agent.engine.impact import PAST_WEIGHT
 from lineups_agent.engine.notes import Note
 from lineups_agent.models import (
     BENCH,
@@ -17,6 +18,7 @@ from lineups_agent.models import (
     BbmProjections,
     BbmRow,
     Event,
+    Gain,
     LeagueInfo,
     LinkedPost,
     NbaPlayerLine,
@@ -32,6 +34,7 @@ __all__ = [
     "MAX_POST_CHARS",
     "POSTS_NOTE",
     "PROJECTIONS_NOTE",
+    "WHILE_OUT_NOTE",
     "PacketItem",
     "build_add_packet",
     "build_packet",
@@ -139,6 +142,36 @@ def _box_line(p: NbaPlayerLine) -> str:
     )
 
 
+WHILE_OUT_NOTE = (
+    "while_out: per absence a candidate gains from, his estimated rank while that player "
+    "is out against pool, the players this league rosters (teams x roster spots outside IL); "
+    "estimate says it in one line. The rank: his per-game line this season plus the gain "
+    "shrunk by its sample (n / (n + 5) games), ranked by 9-cat z-score among this season's "
+    "players, FG% and FT% at his season rate pulled toward the league's by his attempts. "
+    "value: the gain's 9-cat value shrunk by its sample, as the who-gains map ranks by "
+    "(nine_cat: before the shrink); sample: its games (last season's at half); confidence; "
+    "line: the map's line for him. basis learned: from the gains; unestimated: no estimate "
+    "(why: a position backup, a teammate at his position with no games without him to learn "
+    "from, or another reason); hint: the owner's own call. Weigh a gain with its sample and "
+    "confidence."
+)
+
+
+def _sample(g: Gain) -> dict:
+    """The games behind one teammate's gain: each season's, and the combined sample its
+    confidence comes from (the smaller side of each, last season's at its weight)."""
+    out: dict = {
+        "name": g.name,
+        "this_season": {"without": g.games_without, "with": g.games_with},
+        "combined": min(g.games_without, g.games_with)
+        + PAST_WEIGHT * min(g.past_without, g.past_with),
+        "confidence": g.confidence,
+    }
+    if g.past_without or g.past_with:
+        out["last_season"] = {"without": g.past_without, "with": g.past_with}
+    return out
+
+
 def _event(e: Event, added: Sequence[str]) -> dict:
     out: dict = {
         "key": e.key,
@@ -147,10 +180,41 @@ def _event(e: Event, added: Sequence[str]) -> dict:
         "team": e.team,
         "reason": e.reason,
     }
-    if e.gains is not None:  # starter_out: who gained when he was out before
-        out["gains"] = {"basis": e.gains.basis, "note": e.gains.note, "lines": e.gains.lines()}
+    if e.gains is not None:  # an absence: who gained when he was out before
+        out["gains"] = {
+            "basis": e.gains.basis,
+            "note": e.gains.note,
+            "lines": e.gains.lines(),
+            "samples": [_sample(g) for g in e.gains.gains],
+        }
+    if e.hinted:  # the owner's own "when he is out, they gain"
+        out["owner_hints"] = list(e.hinted)
     if added:  # an add this league already made for this event tonight
         out["added_tonight"] = list(added)
+    return out
+
+
+def _while_out(e: Estimate) -> dict:
+    out: dict = {
+        "event": e.event,
+        "out": e.out,
+        "basis": e.basis,
+        "estimated_rank": e.rank,
+        "pool": e.pool,
+        "estimate": e.summary(),
+    }
+    if e.why:
+        out["why"] = e.why
+    g = e.teammate
+    if isinstance(g, Gain):
+        if g.shrunk is not None:
+            out["value"] = round(g.shrunk, 2)
+        if g.value is not None:
+            out["nine_cat"] = round(g.value, 2)
+        out["sample"] = g.sample()
+        out["confidence"] = g.confidence
+    if e.line:
+        out["line"] = e.line
     return out
 
 
@@ -169,6 +233,7 @@ def _add_candidate(c: Candidate) -> dict:
         "rank_last14": a.rank_l14,
         "events": [e.key for e in c.events],
         "tonight": _box_line(c.tonight) if c.tonight is not None and c.tonight.played else None,
+        **({"while_out": [_while_out(e) for e in c.estimates]} if c.estimates else {}),
     }
 
 
@@ -278,7 +343,8 @@ def build_add_packet(
     pass read of Basketball Monster, None when it read nothing: each candidate and droppable
     player BBM lists gets ``bbm_today`` and ``bbm_ros``, each with its ``ref`` (``<Yahoo
     id>:today`` / ``:ros``), listed in ``projections`` for ``check_sources``, under
-    ``PROJECTIONS_NOTE``.
+    ``PROJECTIONS_NOTE``. Each absence's gains carry each teammate's samples, and a screened
+    candidate (``engine.adds.screen``) his ``while_out`` estimates, under ``WHILE_OUT_NOTE``.
     """
     events = {e.key: e for c in candidates for e in c.events}
     added = added_tonight or {}
@@ -302,6 +368,8 @@ def build_add_packet(
         "posts_note": POSTS_NOTE,
         "posts": [_post(p) for p in posts[:MAX_POSTS]],
     }
+    if any(c.estimates for c in candidates):
+        packet["while_out_note"] = WHILE_OUT_NOTE
     if projections is not None:
         packet["projections_note"] = PROJECTIONS_NOTE
         packet["projections"] = [

@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from helpers import orlando_seasons
 
-from lineups_agent import adds_runner
+from lineups_agent import adds_runner, paths
 from lineups_agent import notify as notify_module
 from lineups_agent.adds_runner import (
     AddedFor,
@@ -56,6 +56,7 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
+from lineups_agent.engine.hints import HintStore
 from lineups_agent.engine.trends import TrendRule
 from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.models import (
@@ -64,10 +65,13 @@ from lineups_agent.models import (
     BbmPage,
     BbmProjections,
     BbmRow,
+    Beneficiaries,
     Event,
+    Gain,
     SocialPost,
     Source,
     WebRead,
+    WhoGains,
 )
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals import health
@@ -775,12 +779,14 @@ def test_a_failing_history_store_falls_back_to_the_position_rule(home, monkeypat
     assert out.decisions[0].decision.add is not None
 
 
-def test_the_history_is_read_for_tonights_teams(home, monkeypatch):
+def test_the_history_is_every_teams_games_of_this_season_and_last(home, monkeypatch):
+    # Who gains reads every team's current roster from this season's games (a trade shows),
+    # and the season lines the league-size cut ranks among are every player's.
     w = World(home)
     asked = []
-    monkeypatch.setattr(w.history, "season", lambda teams: asked.append(teams) or ())
+    monkeypatch.setattr(w.history, "seasons", lambda n, teams=None: asked.append((n, teams)) or ())
     w.run()
-    assert asked == [{"MIL", "OKC"}]
+    assert asked == [(2, None)]
 
 
 def benched(box: dict, name: str, minutes: str, **game: object) -> dict:
@@ -1419,8 +1425,8 @@ def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):
 # --- a replay decides with the night's own history -------------------------------------------
 
 
-def earlier(game_id: str, days: int):
-    box = parse_boxscore(BOX)
+def earlier(game_id: str, days: int, raw: dict = BOX):
+    box = parse_boxscore(raw)
     return replace(box, game=replace(box.game, game_id=game_id, tip=box.game.tip - timedelta(days)))
 
 
@@ -2495,7 +2501,7 @@ def nba(monkeypatch):
     """Tonight's NBA events as the test sets them (``nba["now"]``), for the pass and its
     decision alike."""
     now: dict[str, tuple[Event, ...]] = {"now": (turner_out(),)}
-    monkeypatch.setattr(adds_runner, "detect", lambda games, history, positions: now["now"])
+    monkeypatch.setattr(adds_runner, "detect", lambda games, history, **kw: now["now"])
     return now
 
 
@@ -3277,3 +3283,415 @@ def test_bbm_not_asked_by_any_add_call_is_not_read_and_unset_is_not_configured(h
     unset = World(home / "unset").run(opener=Opener(Yahoo(), enter=BrowserBusy()), bbm=bbm)
     assert unset.source_health[-1].line == "BBM: not configured"
     assert bbm.opened == 0
+
+
+# --- who gains in the add decision: rostered_out, two seasons, the cut (#93) ----------------
+
+ROLLINS = 1641705  # an NBA person id, made up
+ROLLINS_O = (
+    '>Ryan Rollins</a><span class="ysf-player-status Nowrap F-injury Fz-xxs">'
+    '<span class="Pstart-sm" title="Out" alt="Out">O</span></span>'
+)
+ROLLINS_ENTRY = WhoGains(
+    ROLLINS,
+    "Ryan Rollins",
+    "MIL",
+    Beneficiaries(
+        ("Ryan Rollins",),
+        "learned",
+        (
+            Gain(
+                1642000,
+                "Kyle Kuzma",
+                5,
+                9,
+                "medium",
+                9.5,
+                0.03,
+                6.0,
+                2.0,
+                1.5,
+                0.4,
+                0.2,
+                1.1,
+                0.8,
+                0.04,
+                None,
+                past_without=4,
+                past_with=20,
+            ),
+        ),
+        "learned from 5 games without Ryan Rollins (vs 9 with) this season and 4 games "
+        "without Ryan Rollins (vs 20 with) last season, at half weight",
+    ),
+    5,
+    9,
+    4,
+    20,
+    "medium",
+)
+
+
+def rollins_out(w: World) -> Yahoo:
+    """The recorded team page with Ryan Rollins (MIL) shown out, a regular of the map whose
+    backup is Kyle Kuzma; and the owner's hint that Bobby Portis gains too."""
+    # Amen Thompson (HOU), on the roster and not out, is a regular too: never read for it.
+    thompson = replace(ROLLINS_ENTRY, person_id=1, player="Amen Thompson", team="HOU")
+    GainsMap(w.history.path).replace(
+        [ROLLINS_ENTRY, thompson], {"MIL": {ROLLINS: "Ryan Rollins"}}, NOW
+    )
+    HintStore(paths.hints_file()).add("Ryan Rollins", "Bobby Portis", FDATE, {})
+    yahoo = Yahoo()
+    team = urls.team(LID, "5", FDATE)
+    yahoo.pages[team] = yahoo.pages[team].replace(">Ryan Rollins</a>", ROLLINS_O, 1)
+    return yahoo
+
+
+def test_a_regular_yahoo_shows_out_on_the_roto_roster_reaches_the_add_decision(home):
+    w = World(home, posts=(post(30),))
+    result = w.run(yahoo=rollins_out(w))
+    (rollins,) = [e for e in result.events if e.kind == "rostered_out"]
+    assert rollins.key == f"rostered_out:{ROLLINS}:2026-11-28"
+    assert rollins.beneficiaries == ("Kyle Kuzma", "Bobby Portis")
+    packet = w.adviser.packets[0]
+    (event,) = [e for e in packet["events"] if e["kind"] == "rostered_out"]
+    assert event["reason"] == "out by Yahoo's status (O) on the owner's own roster"
+    assert event["owner_hints"] == ["Bobby Portis"]
+    assert event["gains"]["samples"][0]["combined"] == 7.0  # 5 + 4 at half weight
+    (kuzma,) = packet["candidates"]
+    assert rollins.key in kuzma["events"]
+    # No season line of his in an empty history: unestimated, so never cut.
+    (estimate,) = [e for e in kuzma["while_out"] if e["event"] == rollins.key]
+    assert (estimate["basis"], estimate["pool"]) == ("unestimated", 13 * LEAGUE.num_teams)
+    assert result.decisions[0].decision.add.yahoo_id == KUZMA
+
+
+def test_a_replay_of_a_night_with_a_rostered_out_decides_the_same_and_sends_nothing(home):
+    w = World(home, posts=(post(30),))
+    night = w.run(yahoo=rollins_out(w))
+    assert all(m == "GET" for m, _, _ in night.requests)
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.who_gains == (ROLLINS_ENTRY,)
+    assert [(h.out, h.gains, h.until) for h in recorded.inputs.hints] == [
+        ("Ryan Rollins", "Bobby Portis", None)
+    ]
+    assert json.loads((recorded.path / "result.json").read_text())["decisions"][0]["cut"] == []
+    sent, read = len(w.transport.requests), list(w.yahoo.log)
+    # The map and the hints have changed since: the replay decides on the night's own.
+    GainsMap(w.history.path).replace([], {}, NOW)
+    HintStore(paths.hints_file()).remove(1)
+    passes = replay(home / "nights", FDATE, ())
+    assert replay_lines(passes)[0].endswith("[same as the night]")
+    asked = Adviser()
+    replay(home / "nights", FDATE, (), asked)
+    assert any(e["kind"] == "rostered_out" for e in asked.packets[0]["events"])
+    assert (len(w.transport.requests), w.yahoo.log) == (sent, read)  # nothing sent
+
+
+TURNER = 1626167
+
+
+def turner_rostered_out() -> tuple[WhoGains, str]:
+    """Myles Turner (MIL) a regular of the map shown out on the recorded team page, whose
+    backup is Mitchell Robinson; and that page."""
+    found = ROLLINS_ENTRY.found
+    entry = replace(
+        ROLLINS_ENTRY,
+        person_id=TURNER,
+        player="Myles Turner",
+        found=replace(
+            found, out=("Myles Turner",), gains=(replace(found.gains[0], name="Mitchell Robinson"),)
+        ),
+    )
+    team = (ROTO / "live" / "team_2902.html").read_text()
+    return entry, team.replace(
+        ">Ryan Rollins</a>", ROLLINS_O.replace("Ryan Rollins", "Myles Turner"), 1
+    )
+
+
+def test_an_add_made_for_a_rostered_out_is_named_on_the_starter_out_the_absence_becomes(home):
+    """One absence is one event for the night: Yahoo's O raised it before his game's box
+    score did, and the add made for it then stays named once the box score shows him out."""
+    entry, team = turner_rostered_out()
+    players = backups(Yahoo()).pages[urls.free_agents(LID)]
+    early = f"rostered_out:{TURNER}:{FDATE.isoformat()}"
+
+    def decide(games, added_for):
+        inputs = PassInputs(
+            at=NOW,
+            fdate=FDATE,
+            games=games,
+            posts=(),
+            droppable=(Droppable(1, LID, "Aaron Nesmith", "owner", None),),
+            leagues=(LeagueRead(LEAGUE, team, players, len(added_for), added_for=added_for),),
+            adds_tonight=len(added_for),
+            adds_per_league_day=2,
+            adds_per_night=None,
+            who_gains=(entry,),
+        )
+        adviser = Adviser()
+        events, _ = decide_pass(inputs, (), adviser, timeout_s=1)
+        (packet,) = adviser.packets
+        return [e.key for e in events if e.person_id == TURNER], packet
+
+    keys, packet = decide((), ())
+    assert keys == [early] and "added_tonight" not in packet["events"][0]
+    keys, packet = decide((parse_boxscore(BACKUPS_BOX),), (AddedFor(early, "Mitchell Robinson"),))
+    assert keys == [TURNER_OUT]  # the box score now has him: the same absence, its own key
+    assert turner_in(packet)["added_tonight"] == ["Mitchell Robinson"]
+
+
+def test_the_starter_out_a_rostered_out_becomes_reads_no_free_agent_list_again(home, nba):
+    w = World(home, adviser=Adviser(WAIT))  # no add: the league stays open
+    w.run(yahoo=rollins_out(w))  # Turner's event opens Yahoo; Rollins is shown out
+    assert w.yahoo.log == [("GET", TEAM_PAGE), ("GET", FA_LIST)]
+    rollins = rollins_starter_out()
+    nba["now"] = (turner_out(), rollins)  # his box score has him now, the same who gains
+    later = w.run(counted(w), now=NOW + MIN17)
+    assert [e.key for e in later.events if e.person_id == ROLLINS] == [rollins.key]
+    assert w.yahoo.log == []  # the same absence: nothing new to read for
+    nba["now"] = (turner_out(), replace(rollins, beneficiaries=("AJ Green",)))
+    w.run(counted(w), now=NOW + 2 * MIN17)  # who gains changed: read again
+    assert w.yahoo.log == [("GET", FA_LIST)]
+
+
+def test_a_pass_decides_with_both_seasons_and_a_replay_with_the_games_the_pass_had(
+    home, monkeypatch
+):
+    w = World(home)
+    w.history.add(earlier("0022600100", 7))
+    w.history.add(earlier("0022500100", 365))
+    seen = []
+    decide = adds_runner.decide_pass
+
+    def spy(inputs, history, adviser, **kw):
+        seen.append(([b.game.game_id for b in history], [b.game.game_id for b in kw["previous"]]))
+        return decide(inputs, history, adviser, **kw)
+
+    monkeypatch.setattr(adds_runner, "decide_pass", spy)
+    w.run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.previous_ids == ("0022500100",)
+    w.history.add(earlier("0022500101", 364))  # a later backfill
+    replay(home / "nights", FDATE, w.history.seasons(2))
+    assert seen == [(["0022600100"], ["0022500100"])] * 2
+
+
+OTHER = replace(LEAGUE, league_id="777", name="League 777")
+FA_777 = urls.free_agents("777")
+
+
+def rollins_starter_out() -> Event:
+    """Ryan Rollins inactive in his game's box score, with his rostered_out's who gains."""
+    return Event(
+        "starter_out", "Ryan Rollins", ROLLINS, "MIL", MIL_GAME, "inactive", ("Kyle Kuzma",)
+    )
+
+
+@pytest.mark.parametrize("o_in_777", [False, True], ids=["not-rostered", "yielded"])
+def test_a_league_that_never_decided_the_absence_reads_its_list_for_its_starter_out(
+    home, nba, o_in_777
+):
+    """League 777 never decided Rollins' absence: it does not roster him, or it does and a
+    lineup check stopped the pass before its decision. When his box score makes it a
+    starter_out, 777 meets it for the first time and reads its list; 2902, which decided
+    his rostered_out, does not."""
+    w = World(home, adviser=Adviser(WAIT))
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    yahoo = rollins_out(w)
+    page = yahoo.pages[TEAM_PAGE] if o_in_777 else Yahoo().pages[TEAM_PAGE]
+    yahoo.pages[urls.team("777", "5", FDATE)] = page
+    yahoo.pages[FA_777] = yahoo.pages[FA_LIST]
+    leagues = (LEAGUE, OTHER)
+    stop = (lambda: bool(w.adviser.packets)) if o_in_777 else (lambda: False)
+    first = w.run(yahoo, opener=Opener(yahoo, leagues=leagues), must_yield=stop)
+    assert [d.league.league_id for d in first.decisions] == [LID, "777"][: 1 + (not o_in_777)]
+    nba["now"] = (turner_out(), rollins_starter_out())
+    later = two_leagues(counted(w), "777")
+    w.run(later, now=NOW + MIN17, opener=Opener(later, leagues=leagues))
+    assert later.log == [("GET", FA_777)]
+
+
+THOMPSON_O = (
+    '>Amen Thompson</a><span class="ysf-player-status Nowrap F-injury Fz-xxs">'
+    '<span class="Pstart-sm" title="Out" alt="Out">O</span></span>'
+)
+
+
+def test_a_league_keeps_only_its_own_rostered_out_marks_not_another_leagues(home, nba):
+    """2902 shows Ryan Rollins out and 777 shows Amen Thompson out: each decides only its
+    own rostered_out. When Rollins' box score makes him a starter_out, 777 meets his absence
+    for the first time and reads its list; 2902 does not."""
+    w = World(home, adviser=Adviser(WAIT))
+    w.droppable.add("777", "Aaron Nesmith", FDATE)
+    yahoo = rollins_out(w)
+    plain = Yahoo().pages[TEAM_PAGE]
+    yahoo.pages[urls.team("777", "5", FDATE)] = plain.replace(">Amen Thompson</a>", THOMPSON_O, 1)
+    yahoo.pages[FA_777] = yahoo.pages[FA_LIST]
+    leagues = (LEAGUE, OTHER)
+    first = w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    own = {d.league.league_id: sorted(e.player for e in d.rostered) for d in first.decisions}
+    assert own == {LID: ["Ryan Rollins"], "777": ["Amen Thompson"]}
+    nba["now"] = (turner_out(), rollins_starter_out())
+    later = two_leagues(counted(w), "777")
+    later.pages[urls.team("777", "5", FDATE)] = yahoo.pages[urls.team("777", "5", FDATE)]
+    w.run(later, now=NOW + MIN17, opener=Opener(later, leagues=leagues))
+    assert later.log == [("GET", FA_777)]
+
+
+def turner_seasons(box: dict = BOX, gain: tuple[str, ...] = ("Pete Nance",)) -> list:
+    """Myles Turner plays 3 games of ``box`` this season; last season he missed 3, in which
+    each of ``gain`` scored 10 more, and played 3."""
+
+    def turner(box, **line):
+        rows = tuple(replace(p, **line) if p.person_id == TURNER else p for p in box.players)
+        return replace(box, players=rows)
+
+    def missed(box):
+        box = turner(box, status="INACTIVE", not_playing_reason="INACTIVE_INJURY", played=False)
+        box = turner(box, minutes=0.0, points=0)
+        rows = tuple(replace(p, points=p.points + 10) if p.name in gain else p for p in box.players)
+        return replace(box, players=rows)
+
+    return [
+        *(turner(earlier(f"00226001{n:02d}", 7 - n, box), minutes=32.0) for n in range(3)),
+        *(missed(earlier(f"00225001{n:02d}", 365 - n, box)) for n in range(3)),
+        *(turner(earlier(f"00225002{n:02d}", 360 - n, box), minutes=32.0) for n in range(3)),
+    ]
+
+
+def test_a_pass_that_opens_no_yahoo_page_records_a_starter_out_learned_with_last_season(home):
+    w = World(home)
+    for box in turner_seasons():
+        w.history.add(box)
+    w.store.bump("pages:roto", TODAY_LOCAL, 280)  # the lineups' reserve: no Yahoo page
+    result = w.run()
+    assert result.result == adds_runner.PAGE_RESERVE and w.opener.opened == 0
+    (turner,) = [e for e in result.events if e.key == TURNER_OUT]
+    assert turner.beneficiaries == ("Pete Nance",)  # learned from last season's 3 games
+    assert turner.gains.note == (
+        "learned from 3 games without Myles Turner (vs 3 with) last season, at half weight"
+    )
+    (recorded,) = load_night(home / "nights", FDATE)
+    (event,) = [
+        e
+        for e in json.loads((recorded.path / "result.json").read_text())["events"]
+        if e["key"] == TURNER_OUT
+    ]
+    assert event["beneficiaries"] == ["Pete Nance"]
+
+
+def test_the_nights_record_says_which_learned_backup_the_league_size_cut_left_out(home):
+    w = backups_world(home)
+    for box in turner_seasons(BACKUPS_BOX, ("Kyle Kuzma", "Mitchell Robinson")):
+        w.history.add(box)
+    small = replace(LEAGUE, num_teams=1)  # a pool of 13: Kuzma ranks in it, Robinson not
+    yahoo = backups(Yahoo())
+    result = w.run(yahoo, opener=Opener(yahoo, leagues=(small,)))
+    (turner,) = [e for e in result.events if e.key == TURNER_OUT]
+    assert turner.beneficiaries == ("Kyle Kuzma", "Mitchell Robinson")  # both learned
+    (kuzma,) = w.adviser.packets[0]["candidates"]
+    assert (kuzma["name"], kuzma["while_out"][0]["estimate"]) == (
+        "Kyle Kuzma",
+        "estimated rank 2 vs pool 13",
+    )
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert json.loads((recorded.path / "result.json").read_text())["decisions"][0]["cut"] == [
+        "Mitchell Robinson left out for Myles Turner out: estimated rank 19 while he is out, "
+        "outside this league's pool of 13"
+    ]
+
+
+def test_a_history_that_fails_decides_by_position_and_the_pass_goes_on(home, monkeypatch, caplog):
+    w = World(home)
+
+    def broken(n, teams=None):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(w.history, "seasons", broken)
+    with caplog.at_level("WARNING", logger="lineups_agent.adds_runner"):
+        result = w.run()
+    assert result.result == "ok"
+    assert "could not read the seasons (disk I/O error); by position tonight" in caplog.text
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert (recorded.inputs.history_ids, recorded.inputs.previous_ids) == ((), ())
+
+
+def test_an_unreadable_hints_file_or_map_costs_only_the_hints_or_rostered_out(
+    home, monkeypatch, caplog
+):
+    w = World(home, posts=(post(30),))
+    yahoo = rollins_out(w)
+    paths.hints_file().write_text("{not json")
+
+    def broken(self, player):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(GainsMap, "find", broken)
+    with caplog.at_level("WARNING", logger="lineups_agent.adds_runner"):
+        result = w.run(yahoo=yahoo)
+    assert result.result == "ok" and result.decisions[0].decision.add is not None
+    assert not any(e.kind == "rostered_out" for e in result.events)
+    assert "who-gains hints unreadable" in caplog.text
+    assert "who-gains map unreadable (database is locked); no rostered_out tonight" in caplog.text
+
+
+def test_the_owners_hint_for_a_starter_out_reaches_the_packet_and_reads_the_list_again(home):
+    w = World(home, adviser=Adviser(WAIT))  # no add: the league stays open
+    w.run()
+    assert not any(e["kind"] == "starter_out" for e in w.adviser.packets[0]["events"])
+    hints = HintStore(paths.hints_file())
+    hints.add("Myles Turner", "Bobby Portis", FDATE, {})  # a name new to who gains
+    hints.add("Myles Turner", "Kyle Kuzma", FDATE, {})  # a free agent, by position no backup
+    w.run(now=NOW + timedelta(minutes=17))
+    assert ("GET", urls.free_agents(LID)) in w.yahoo.log  # who gains changed: read again
+    (turner,) = [e for e in w.adviser.packets[-1]["events"] if e["kind"] == "starter_out"]
+    assert turner["owner_hints"] == ["Bobby Portis", "Kyle Kuzma"]
+
+
+def test_a_pass_takes_the_owners_hints_in_force_on_its_fantasy_date_and_not_an_expired_one(
+    home,
+):
+    hints = HintStore(paths.hints_file())
+    hints.add(
+        "Myles Turner",
+        "Bobby Portis",
+        FDATE - timedelta(days=3),
+        {},
+        until=FDATE - timedelta(days=1),
+    )
+    hints.add("Myles Turner", "Kyle Kuzma", FDATE, {}, until=FDATE)  # its last day
+    w = World(home)
+    result = w.run()
+    (turner,) = [e for e in result.events if e.key == TURNER_OUT]
+    assert "Bobby Portis" not in turner.beneficiaries
+    (event,) = [e for e in w.adviser.packets[0]["events"] if e["key"] == TURNER_OUT]
+    assert event["owner_hints"] == ["Kyle Kuzma"]
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert [(h.gains, h.until) for h in recorded.inputs.hints] == [("Kyle Kuzma", FDATE)]
+
+
+def test_a_pass_detects_with_last_season_and_screens_with_the_season_lines(home, monkeypatch):
+    World(home).run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    this = [earlier(f"002260010{n}", 7 - n) for n in range(3)]  # three played: a line
+    last = [earlier("0022500100", 365)]
+    seen: dict = {}
+    detect, screen = adds_runner.detect, adds_runner.screen
+
+    def detecting(games, history, **kw):
+        seen["previous"] = kw["previous"]
+        return detect(games, history, **kw)
+
+    def screening(events, agents, games=(), **kw):
+        seen["screen"] = kw
+        return screen(events, agents, games, **kw)
+
+    monkeypatch.setattr(adds_runner, "detect", detecting)
+    monkeypatch.setattr(adds_runner, "screen", screening)
+    decide_pass(recorded.inputs, this, Adviser(), timeout_s=5, previous=last)
+    assert seen["previous"] == last
+    assert seen["screen"]["pool"] == 13 * LEAGUE.num_teams
+    assert set(seen["screen"]["lines"]) == {
+        p.person_id for p in parse_boxscore(BOX).players if p.played
+    }

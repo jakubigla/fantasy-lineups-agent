@@ -1,5 +1,6 @@
-"""The cockpit's HTML: view models in, one page out. Two pages: every league as a tile
-(``home``) and one league (``league``). Every decision reads as the action the agent took,
+"""The cockpit's HTML: view models in, one page out. Three pages: every league as a tile
+(``home``), one league (``league``) and who gains when a regular is out (``gains``). Every
+decision reads as the action the agent took,
 tagged "Dry run" when it only skipped the Yahoo step (shadow).
 
 Every value from the model goes through ``_e`` (``html.escape``). One inline stylesheet,
@@ -20,6 +21,7 @@ from lineups_agent.dashboard.model import (
     Card,
     Cockpit,
     EventView,
+    GainsView,
     Header,
     Judged,
     LeagueView,
@@ -28,12 +30,16 @@ from lineups_agent.dashboard.model import (
     MoveView,
     Outcome,
     PostView,
+    RegularView,
     RowView,
     Side,
     SourceHealthView,
     SourceView,
     Supervised,
+    TeamGains,
 )
+from lineups_agent.engine.hints import Hint
+from lineups_agent.models import Backup, Beneficiaries, Gain
 
 ARROWS = {"sit": "↓", "start": "↑", "shift": "↔", "il": "⇄"}
 MOVE_WORDS = {"sit": "benched", "start": "started", "shift": "moved", "il": "IL swap"}
@@ -639,11 +645,18 @@ def _league_grid(cp: Cockpit) -> str:
     return "".join(out)
 
 
+GAINS_LINK = (
+    '<p class="gains-link"><a href="/gains">Who gains when a regular is out</a>'
+    '<span class="dim">the who-gains map by NBA team, with your hints</span></p>'
+)
+
+
 def home(cp: Cockpit, *, nonce: str) -> str:
-    """Home: the status strip, the night's digest, its sources once a pass read them, and
-    every league as a tile."""
+    """Home: the status strip, the night's digest, its sources once a pass read them, the
+    link to who gains, and every league as a tile."""
     sources = _health_section(cp) if cp.source_health else ""
-    return _shell(cp, "Lineups cockpit", _digest(cp) + sources + _league_grid(cp), nonce)
+    body = _digest(cp) + sources + GAINS_LINK + _league_grid(cp)
+    return _shell(cp, "Lineups cockpit", body, nonce)
 
 
 # -- the night's sources --------------------------------------------------------------------
@@ -845,6 +858,179 @@ def league(cp: Cockpit, v: LeagueView, *, back: str, nonce: str) -> str:
     parts.append(_section("lineup", "Lineup", lineup))
     parts.append(_section("history", "History", _history(v, back, now)))
     return _shell(cp, f"{v.name}: lineups cockpit", "".join(parts), nonce)
+
+
+# -- who gains ------------------------------------------------------------------------------
+
+CONFIDENCE_TAGS = {"high": "t-saved", "medium": "t-live", "low": "t-dry"}
+# A teammate's per-game gain: column, field, scale (the percentages are shares).
+GAIN_COLUMNS = (
+    ("Min", "minutes", 1),
+    ("Pts", "points", 1),
+    ("Reb", "rebounds", 1),
+    ("Ast", "assists", 1),
+    ("3PM", "threes", 1),
+    ("Stl", "steals", 1),
+    ("Blk", "blocks", 1),
+    ("TO", "turnovers", 1),
+    ("FG%", "fg_pct", 100),
+    ("FT%", "ft_pct", 100),
+)
+NOT_BUILT = (
+    "The who-gains map is not built yet: the daemon builds it at a day pass once it holds box"
+    " scores."
+)
+NO_REGULAR = (
+    "No regular here yet: nobody on this team has played 20+ minutes a game over 3+ games this"
+    " season."
+)
+
+
+def team_id(team: str) -> str:
+    """A team's anchor on the who-gains page."""
+    return "t-" + hashlib.sha256(team.encode()).hexdigest()[:8]
+
+
+def _confidence(c: str) -> str:
+    return f'<span class="tag {CONFIDENCE_TAGS.get(c, "t-dry")}">{_e(c)} confidence</span>'
+
+
+def _games(without: int, with_: int) -> str:
+    return f"{without} vs {with_}" if without or with_ else "–"
+
+
+def _delta(value: float | None, scale: int) -> str:
+    if value is None:
+        return "–"
+    return f"{round(value * scale, 1) + 0.0:+.1f}"  # + 0.0: -0.04 reads +0.0, not -0.0
+
+
+def _value(g: Gain) -> str:
+    """His gain's 9-cat value shrunk by sample, which the map ranks by, the unshrunk one in
+    its title; "–" for a gain ranked by minutes."""
+    if g.value is None or g.shrunk is None:
+        return '<td class="num">–</td>'
+    sample = g.sample()
+    games = "game" if sample == 1 else "games"
+    why = f"9-cat {round(g.value, 2) + 0.0:+.2f}, shrunk for {sample:g} {games}"
+    # + 0.0: a value that rounds to 0 reads +0.00, never -0.00
+    return f'<td class="num" title="{_e(why)}">{_e(f"{round(g.shrunk, 2) + 0.0:+.2f}")}</td>'
+
+
+def _gain_row(g: Gain) -> str:
+    cells = "".join(
+        f'<td class="num">{_e(_delta(getattr(g, f), k))}</td>' for _, f, k in GAIN_COLUMNS
+    )
+    return (
+        f'<tr><td class="who">{_e(g.name)}</td>{_value(g)}{cells}'
+        f'<td class="num nowrap">{_e(_games(g.games_without, g.games_with))}</td>'
+        f'<td class="num nowrap">{_e(_games(g.past_without, g.past_with))}</td>'
+        f"<td>{_confidence(g.confidence)}</td></tr>"
+    )
+
+
+def _hint(h: Hint, *, named: bool) -> str:
+    """One of the owner's hints; ``named`` says who is out, outside his own block."""
+    said = f"When {h.out} is out, {h.gains} gains" if named else f"{h.gains} gains"
+    note = f'<span class="dim">{_e(h.note)}</span>' if h.note else ""
+    until = f'<span class="dim">until {_e(_day(h.until))}</span>' if h.until else ""
+    return (
+        f'<li><span class="tag t-trend">your hint</span><span>{_e(said)}</span>{note}{until}</li>'
+    )
+
+
+def _hints(hints: Sequence[Hint], *, named: bool) -> str:
+    if not hints:
+        return ""
+    return f'<ul class="hints">{"".join(_hint(h, named=named) for h in hints)}</ul>'
+
+
+def _backups(found: Beneficiaries, backups: Sequence[Backup]) -> str:
+    """The position backups, each as ``who_gains`` gives his line."""
+    if not backups:
+        return ""
+    items = "".join(
+        f'<li><span class="tag t-dry">position</span><span>{_e(found.line(b))}</span></li>'
+        for b in backups
+    )
+    return f'<ul class="hints backups">{items}</ul>'
+
+
+def _regular(r: RegularView) -> str:
+    e = r.entry
+    found = e.found
+    seasons = [f"missed {e.missed}, played {e.played} this season"]
+    if e.past_missed or e.past_played:
+        seasons.append(f"missed {e.past_missed}, played {e.past_played} last season")
+    meta = "".join(f"<span>{_e(x)}</span>" for x in seasons)
+    # The map's order: the backups before the first learned gain come first (every learned
+    # gain of low confidence), the others after.
+    order = found.ordered()
+    cut = next((i for i, x in enumerate(order) if isinstance(x, Gain)), 0)
+    lead = [x for x in order[:cut] if isinstance(x, Backup)]
+    trail = [x for x in order[cut:] if isinstance(x, Backup)]
+    if not found.gains:  # basis "position": no sample
+        table = f'<p class="note">No sample to learn from: {_e(found.note)}</p>'
+    else:
+        head = "".join(f'<th class="num">{c}</th>' for c, _, _ in GAIN_COLUMNS)
+        rows = "".join(_gain_row(g) for g in found.gains)
+        table = f"""<div class="table-wrap"><table class="gains">
+<thead><tr><th>Teammate</th><th class="num">Value</th>{head}<th class="num">This season</th><th class="num">Last season</th><th>Confidence</th></tr></thead>
+<tbody>{rows}</tbody></table></div>"""
+    body = _backups(found, lead) + table + _backups(found, trail)
+    return f"""<article class="card regular"><header class="card-head"><div>
+<h3>{_e(e.player)} out</h3><p class="meta">{meta}</p></div>
+<p class="tags">{_confidence(e.confidence)}</p></header>{body}{_hints(r.hints, named=False)}</article>"""
+
+
+def _team(t: TeamGains) -> str:
+    regulars = "".join(_regular(r) for r in t.regulars) or f'<p class="note">{NO_REGULAR}</p>'
+    return (
+        f'<section class="part" id="{team_id(t.team)}" aria-labelledby="{team_id(t.team)}-h">'
+        f'<h2 id="{team_id(t.team)}-h">{_e(t.team)}<span class="when">'
+        f"{_e(_s(len(t.regulars), 'regular'))}</span></h2>"
+        f"{regulars}{_hints(t.hints, named=True)}</section>"
+    )
+
+
+def gains(cp: Cockpit, g: GainsView, *, nonce: str) -> str:
+    """Who gains: for each NBA team, each regular's top teammates by value with their games
+    and confidence, his position backups as ``who_gains`` lines them, and the owner's hints
+    marked as theirs."""
+    if g.unreadable:
+        state = '<p class="note bad">The who-gains map could not be read.</p>'
+    elif not g.built:
+        state = f'<p class="note">{NOT_BUILT}</p>'
+    else:
+        state = ""
+    built = f"Built {_when(g.computed_at, cp.now)}" if g.computed_at else ""
+    jump = "".join(f'<a href="#{team_id(t.team)}">{_e(t.team)}</a>' for t in g.teams)
+    nav = f'<nav class="links team-links" aria-label="Teams">{jump}</nav>' if jump else ""
+    hints_bad = (
+        '<p class="note bad">Your hints could not be read.</p>' if g.hints_unreadable else ""
+    )
+    hero = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="/">All leagues</a></nav>
+<section class="hero"><div><h2 class="league-name">Who gains</h2>
+<p class="dim">When a regular is out: the teammates who gained most in the games he missed, this
+season and last (last season's at half weight), ranked by value: their 9-cat gain shrunk by its
+sample. Then bench teammates at his position with no games without him yet to learn from, or
+first when every learned gain is of low confidence. Learned from NBA box scores on this Mac.
+Your hints are marked as yours.</p>
+<p class="dim">{_e(built)}</p></div></section>{nav}"""
+    unplaced = (
+        _section(
+            "unplaced",
+            "Your other hints",
+            '<p class="note">The latest box scores don\'t show both players of these on one team'
+            " yet.</p>" + _hints(g.unplaced, named=True),
+        )
+        if g.unplaced
+        else ""
+    )
+    teams = "".join(_team(t) for t in g.teams)
+    return _shell(
+        cp, "Who gains: lineups cockpit", hero + state + hints_bad + teams + unplaced, nonce
+    )
 
 
 def _shell(cp: Cockpit, title: str, body: str, nonce: str) -> str:
@@ -1191,5 +1377,14 @@ tr.changed td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   .league-name { font-size: 24px; }
   .hero-stats { gap: 24px; }
 }
+.gains-link { margin: 28px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 14px; }
+.gains-link a { font-weight: 600; text-underline-offset: 3px; }
+.team-links { margin-top: 18px; }
+.card.regular::before { background: var(--line-2); }
+.regular .table-wrap { margin-top: 14px; }
+.gains td.who { white-space: nowrap; }
+.hints { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.hints li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.hints .t-trend { margin-left: 0; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 """ + "".join(f".w-{n} {{ width: {n}%; }}" for n in range(0, 101, 5))

@@ -3,8 +3,9 @@
 - It binds 127.0.0.1 on a free port. ``/open?token=<token>`` sets an HttpOnly, SameSite=Strict
   cookie and redirects to ``/``; every other request needs that cookie and a Host of
   ``127.0.0.1:<port>`` or ``localhost:<port>``, else 403.
-- Pages: ``/`` (every league) and ``/league/<account>/<league>`` (one league, 404 for one it
-  does not know); the old ``/saved`` and ``/leagues`` redirect home.
+- Pages: ``/`` (every league), ``/league/<account>/<league>`` (one league, 404 for one it
+  does not know) and ``/gains`` (who gains when a regular is out); the old ``/saved`` and
+  ``/leagues`` redirect home.
 - Verdicts are form POSTs to ``/verdict`` with a redirect back to the page they came from,
   only ever a page of this server.
 - Its state (pid, port, token, started) goes to ``paths.dashboard_file()``; it exits after
@@ -34,6 +35,8 @@ from zoneinfo import ZoneInfo
 from lineups_agent import paths
 from lineups_agent.dashboard import model, render
 from lineups_agent.engine.droppable import Droppable, DroppableStore
+from lineups_agent.engine.hints import Hint, HintStore
+from lineups_agent.gains_map import GainsMap, MapRow
 from lineups_agent.models import Verdict
 from lineups_agent.state import StateStore
 
@@ -130,6 +133,24 @@ def load_cockpit(now: datetime) -> model.Cockpit:
     finally:
         store.close()
     return model.build(snap)
+
+
+def load_gains(now: datetime) -> model.GainsView:
+    """The who-gains map and the owner's hints in force, as they are now. Read only: the
+    hints are not retired here (the chat does that)."""
+    cfg = _settings()
+    rows: list[MapRow] | None
+    try:
+        gains_map = GainsMap()
+        rows, rosters = gains_map.all(), gains_map.rosters()
+    except Exception:  # noqa: BLE001 - the page says so
+        rows, rosters = None, {}
+    hints: list[Hint] | None
+    try:
+        hints = HintStore(paths.hints_file()).all(now.astimezone(cfg.fantasy_tz).date())
+    except Exception:  # noqa: BLE001 - the page says so
+        hints = None
+    return model.who_gains(rows, rosters, hints, cfg.tz)
 
 
 def save_verdict(v: Verdict) -> None:
@@ -238,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
             self._redirect("/")
             return
         match = LEAGUE_PATH.fullmatch(url.path)
-        if url.path != "/" and match is None:
+        if url.path not in ("/", "/gains") and match is None:
             self._message(HTTPStatus.NOT_FOUND, "Not found", _NOT_FOUND)
             return
         cockpit = load_cockpit(self.server.now())
@@ -249,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._message(HTTPStatus.NOT_FOUND, "Not found", _NO_LEAGUE)
                 return
             body = render.league(cockpit, league, back=url.path, nonce=nonce)
+        elif url.path == "/gains":
+            body = render.gains(cockpit, load_gains(self.server.now()), nonce=nonce)
         else:
             body = render.home(cockpit, nonce=nonce)
         self._send(HTTPStatus.OK, body, nonce=nonce)

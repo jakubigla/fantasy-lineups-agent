@@ -9,7 +9,9 @@ import pytest
 from lineups_agent.dashboard import model
 from lineups_agent.dashboard.model import add_key, lineup_key
 from lineups_agent.engine.droppable import Droppable
-from lineups_agent.models import Verdict
+from lineups_agent.engine.hints import Hint
+from lineups_agent.gains_map import MapRow
+from lineups_agent.models import Beneficiaries, Gain, Verdict, WhoGains
 from lineups_agent.state import StateStore
 
 TZ = ZoneInfo("Europe/Warsaw")
@@ -1011,3 +1013,65 @@ def test_bbm_not_read_all_night_says_so(store):
     health_lines(store, FD, [BBM_IDLE], minutes=10)
     (bbm,) = build(store).source_health
     assert bbm.health.line == "BBM: not read: no add call" and not bbm.health.failing
+
+
+# -- who gains -----------------------------------------------------------------------------
+
+
+def gain(name: str) -> Gain:
+    return Gain(1, name, 4, 6, "medium", 6.0, 0.01, 4.0, 2.0, 1.0, 0.2, 0.1, 0.5, 0.3, 0.02, None)
+
+
+def regular(player: str, team: str) -> WhoGains:
+    found = Beneficiaries((player,), "learned", (gain("Teammate T"),), "learned from 4 games")
+    return WhoGains(1, player, team, found, 4, 6, 0, 0, "medium")
+
+
+def hint(id_: int, out: str, team: str | None) -> Hint:
+    return Hint(id_, out, "Teammate T", team=team)
+
+
+BUILT = datetime(2026, 12, 4, 10, 0, tzinfo=UTC)
+
+
+def test_who_gains_lists_every_team_by_code_with_its_regulars_by_name():
+    rows = [
+        MapRow(regular("Zed Zulu", "ORL"), BUILT - timedelta(hours=1)),
+        MapRow(regular("Ádam Able", "ORL"), BUILT),
+        MapRow(regular("Carl Chi", "CHI"), BUILT - timedelta(hours=2)),
+    ]
+    rosters = {"zed zulu": {"ORL"}, "nobody much": {"BKN"}}
+    g = model.who_gains(rows, rosters, [], TZ)
+    assert g.built and not g.unreadable and not g.hints_unreadable
+    assert g.computed_at == BUILT.astimezone(TZ) and g.computed_at.tzinfo == TZ
+    assert [t.team for t in g.teams] == ["BKN", "CHI", "ORL"]
+    bkn, _, orl = g.teams
+    assert bkn.regulars == () and bkn.hints == ()  # a team with no regulars still shows
+    assert [r.entry.player for r in orl.regulars] == ["Ádam Able", "Zed Zulu"]
+    assert g.unplaced == ()
+
+
+def test_each_hint_sits_under_its_regular_else_its_team_else_unplaced():
+    rows = [MapRow(regular("Zed Zulu", "ORL"), BUILT)]
+    hints = [
+        hint(1, "zed  ZULU", "ORL"),  # his, by name
+        hint(2, "Bench Guy", "ORL"),  # out player no regular: the team's
+        hint(3, "Zed Zulu", "MIA"),  # a namesake elsewhere: that team's
+        hint(4, "Far Away", None),  # the box scores don't place it yet
+    ]
+    g = model.who_gains(rows, {}, hints, TZ)
+    teams = {t.team: t for t in g.teams}
+    assert list(teams) == ["MIA", "ORL"]
+    assert [h.id for h in teams["ORL"].regulars[0].hints] == [1]
+    assert [h.id for h in teams["ORL"].hints] == [2]
+    assert [h.id for h in teams["MIA"].hints] == [3] and teams["MIA"].regulars == ()
+    assert [h.id for h in g.unplaced] == [4]
+
+
+def test_a_map_not_built_or_unreadable_and_unreadable_hints_say_so():
+    empty = model.who_gains([], {}, [hint(1, "Bench Guy", "ORL")], TZ)
+    assert not empty.built and not empty.unreadable and empty.computed_at is None
+    assert [t.team for t in empty.teams] == ["ORL"]  # the hint's team still shows
+    broken = model.who_gains(None, {}, None, TZ)
+    assert not broken.built and broken.unreadable and broken.hints_unreadable
+    assert broken.teams == () and broken.unplaced == ()

@@ -15,7 +15,13 @@ from datetime import datetime
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.adviser.packet import build_add_packet
 from lineups_agent.config import AddsConfig
-from lineups_agent.engine.adds import candidates, droppable_rows, has_open_spot
+from lineups_agent.engine.adds import (
+    SeasonLine,
+    droppable_rows,
+    has_open_spot,
+    league_pool,
+    screen,
+)
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.events import link_posts
 from lineups_agent.engine.validate import add_blocked, check_sources, validate_add
@@ -54,6 +60,8 @@ class AddDecision:
     packet: Mapping | None = field(default=None, compare=False, repr=False)
     # Claude's sources, each checked against the packet and the call's tool log.
     sources: tuple[Source, ...] = ()
+    # The learned backups the league-size cut left out, each with why (``engine.adds.Cut``).
+    cut: tuple[str, ...] = ()
 
 
 def _posts(
@@ -86,6 +94,7 @@ def decide_add(
     added_tonight: Mapping[str, Sequence[str]] | None = None,
     projections: Callable[[], BbmProjections | None] | None = None,
     must_yield: Callable[[], bool] | None = None,
+    lines: Mapping[int, SeasonLine] | None = None,
 ) -> AddDecision:
     """At most one add for ``league``, checked against ``page`` and ``free_agents``, the
     team page and free-agent list just read.
@@ -98,9 +107,11 @@ def decide_add(
     only when an add could pass. ``projections`` gives Basketball Monster's projections, and
     is called only then, just before the packet is built (a pass reads BBM only for a call).
     ``must_yield()`` true after that read (a lineup check is due) raises ``Yielded``: the
-    call is not made.
+    call is not made. ``lines`` (``engine.adds.season_lines``) apply the league-size cut
+    (``engine.adds.screen``) in a league of ``league_pool(league)`` players.
     """
     lid = league.league_id
+    cut: tuple[str, ...] = ()
 
     def none(
         reason: str,
@@ -110,15 +121,18 @@ def decide_add(
     ) -> AddDecision:
         cited = check_sources(answer.sources, packet, answer.web) if answer and packet else ()
         return AddDecision(
-            lid, None, None, answer, reason, tuple(problems), packet=packet, sources=cited
+            lid, None, None, answer, reason, tuple(problems), packet=packet, sources=cited, cut=cut
         )
 
     blocked = add_blocked(league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps)
     if blocked:
         return none("no add: " + "; ".join(blocked))
-    found = candidates(events, free_agents, games)
+    screened = screen(events, free_agents, games, lines=lines, pool=league_pool(league))
+    found = screened.candidates
+    cut = tuple(c.line() for c in screened.cut)
     if not found:
-        return none("no add: no free agent stands to gain from tonight's events")
+        why = "; left out by league size: " + "; ".join(cut) if cut else ""
+        return none("no add: no free agent stands to gain from tonight's events" + why)
     drops = tuple(
         r for r in droppable_rows(page, droppable) if not r.locked and r.slot not in IL_SLOTS
     )
@@ -173,4 +187,5 @@ def decide_add(
         events=keys,
         packet=packet,
         sources=check_sources(answer.sources, packet, answer.web),
+        cut=cut,
     )

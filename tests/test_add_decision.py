@@ -21,20 +21,24 @@ from lineups_agent.adviser.packet import (
     MAX_TAG_CHARS,
     POSTS_NOTE,
     PROJECTIONS_NOTE,
+    WHILE_OUT_NOTE,
     _tag,
     build_add_packet,
 )
 from lineups_agent.config import AddsConfig, ClaudeConfig
 from lineups_agent.engine import events as nba_events
-from lineups_agent.engine.adds import Candidate, candidates
+from lineups_agent.engine.adds import Candidate, SeasonLine, candidates
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import NO_SOURCE
 from lineups_agent.models import (
     AddAnswer,
     AnalystTag,
+    Backup,
     BbmLine,
     BbmProjections,
     BbmRow,
+    Beneficiaries,
+    Gain,
     LinkedPost,
     SocialPost,
     TeamPage,
@@ -404,7 +408,12 @@ def test_the_add_packet_carries_ranks_lines_gains_and_standings():
     assert cand["percent_rostered_change"] == 3 and cand["events"] == [gained.key]
     assert cand["tonight"].startswith("31 min, 30 pts, 13 reb")
     (event,) = packet["events"]
-    assert event["gains"] == {"basis": "learned", "note": "learned from 4 games", "lines": ()}
+    assert event["gains"] == {
+        "basis": "learned",
+        "note": "learned from 4 games",
+        "lines": (),
+        "samples": [],
+    }
     assert packet["droppable"][0]["rank_current"] == 250
     assert packet["droppable"][0]["game"] is None
     assert packet["standings"] == {"PTS": 3} and packet["open_spot"] is True
@@ -680,3 +689,180 @@ def test_no_call_to_make_never_asks_whether_to_yield():
         raise AssertionError("asked with no call to make")
 
     decide(FakeAdviser(answer()), adds_today=2, must_yield=must_yield)
+
+
+# --- the league-size cut and who gains in the packet (#93) ------------------------------------
+
+# Five players of 1 to 5 points a game, alike in every other category; Backup (100) scores
+# none of his own and gains half a point while Turner is out: 6th of the six.
+LINES = {pid: SeasonLine(10, pid, 5, 2, 1, 1, 1, 1, 5, 10, 2, 4) for pid in range(1, 6)}
+LINES[100] = SeasonLine(10, 0, 5, 2, 1, 1, 1, 1, 5, 10, 2, 4)
+BACKUP = make_free_agent("Backup", yahoo_id="b1")
+
+
+def learned(pid: int, name: str, **kw) -> Gain:
+    """Half a point a game more, and nothing else."""
+    stats = dict.fromkeys(("rebounds", "assists", "steals", "blocks", "threes", "turnovers"), 0.0)
+    return Gain(pid, name, 4, 9, "low", 6.0, None, 0.5, **stats, fg_pct=None, ft_pct=None, **kw)
+
+
+TURNER = replace(
+    EVENTS[0],
+    beneficiaries=("Backup",),
+    gains=Beneficiaries(("Myles Turner",), "learned", (learned(100, "Backup"),), "learned"),
+)
+
+
+def sized(teams: int):
+    """make_league's league (3 spots outside IL) with ``teams`` teams: a pool of 3 x teams."""
+    return replace(make_league(), num_teams=teams, slot_counts={"C": 1, "BN": 2, "IL": 1})
+
+
+def test_a_backup_ranked_outside_the_leagues_pool_is_left_out_and_the_record_says_why():
+    adviser = FakeAdviser(answer())
+    small = decide(adviser, league=sized(1), events=(TURNER,), free_agents=(BACKUP,), lines=LINES)
+    line = (
+        "Backup left out for Myles Turner out: estimated rank 6 while he is out, outside "
+        "this league's pool of 3"
+    )
+    assert small.add is None and small.cut == (line,)
+    assert small.reason == (
+        "no add: no free agent stands to gain from tonight's events; left out by league "
+        f"size: {line}"
+    )
+    assert adviser.packets == []
+    # Two teams: a pool of 6, and he is in it.
+    big = decide(adviser, league=sized(2), events=(TURNER,), free_agents=(BACKUP,), lines=LINES)
+    assert big.cut == () and [c["name"] for c in adviser.packets[0]["candidates"]] == ["Backup"]
+
+
+def test_a_cut_backup_is_never_offered_and_claude_choosing_him_is_refused():
+    adviser = FakeAdviser(answer(add="b1"))
+    d = decide(
+        adviser,
+        league=sized(1),
+        events=(TURNER, *EVENTS),
+        free_agents=(BACKUP, *FREE_AGENTS),
+        lines=LINES,
+    )
+    assert [c["name"] for c in adviser.packets[0]["candidates"]] == ["Kel'el Ware"]
+    assert (
+        d.add is None
+        and d.problems
+        and d.cut
+        == (
+            "Backup left out for Myles Turner out: estimated rank 6 while he is out, outside "
+            "this league's pool of 3",
+        )
+    )
+    kept = decide(
+        FakeAdviser(answer()),
+        league=sized(1),
+        events=(TURNER, *EVENTS),
+        free_agents=(BACKUP, *FREE_AGENTS),
+        lines=LINES,
+    )
+    assert kept.add == WARE and kept.cut == d.cut
+
+
+def test_the_packet_gives_each_candidate_his_estimate_and_each_gain_its_samples():
+    adviser = FakeAdviser(answer(add=None, drop=None))
+    hinted = replace(
+        TURNER,
+        beneficiaries=("Backup", "Kel'el Ware"),
+        gains=replace(
+            TURNER.gains,
+            gains=(
+                learned(100, "Backup", past_without=3, past_with=8, value=0.9049, shrunk=0.47391),
+            ),
+        ),
+        hinted=("Kel'el Ware",),
+    )
+    decide(adviser, league=sized(2), events=(hinted,), free_agents=(BACKUP, WARE), lines=LINES)
+    packet = adviser.packets[0]
+    assert packet["while_out_note"] == WHILE_OUT_NOTE
+    backup, ware = packet["candidates"]
+    # The value, sample and confidence as the map shows them, with his rank against the pool.
+    assert backup["while_out"] == [
+        {
+            "event": hinted.key,
+            "out": "Myles Turner",
+            "basis": "learned",
+            "estimated_rank": 6,
+            "pool": 6,
+            "estimate": "estimated rank 6 vs pool 6",
+            "value": 0.47,
+            "nine_cat": 0.9,
+            "sample": 5.5,
+            "confidence": "low",
+            "line": hinted.gains.lines()[0],
+        }
+    ]
+    assert backup["while_out"][0]["line"].startswith("Backup (learned): value +0.47 (9-cat +0.90")
+    assert ware["while_out"] == [
+        {
+            "event": hinted.key,
+            "out": "Myles Turner",
+            "basis": "hint",
+            "estimated_rank": None,
+            "pool": 6,
+            "estimate": "unestimated: the owner's hint",
+            "why": "the owner's hint",
+        }
+    ]
+    (event,) = packet["events"]
+    assert event["owner_hints"] == ["Kel'el Ware"]
+    # 4 without (vs 9 with) this season, 3 (vs 8) last season at half weight: 4 + 1.5.
+    assert event["gains"]["samples"] == [
+        {
+            "name": "Backup",
+            "this_season": {"without": 4, "with": 9},
+            "last_season": {"without": 3, "with": 8},
+            "combined": 5.5,
+            "confidence": "low",
+        }
+    ]
+    assert "last season, at half weight, low confidence" in event["gains"]["lines"][0]
+
+
+def test_a_position_backup_reaches_the_packet_unestimated_with_its_line():
+    adviser = FakeAdviser(answer(add=None, drop=None))
+    backup = Backup(100, "Backup", "C", 14.0, 0, 0)
+    rostered = replace(
+        TURNER,
+        kind="rostered_out",
+        game_id="2026-11-28",
+        gains=Beneficiaries(("Myles Turner",), "position", (), "0 missed", (backup,)),
+    )
+    decide(adviser, league=sized(1), events=(rostered,), free_agents=(BACKUP,), lines=LINES)
+    (offered,) = adviser.packets[0]["candidates"]
+    assert offered["while_out"] == [
+        {
+            "event": rostered.key,
+            "out": "Myles Turner",
+            "basis": "unestimated",
+            "estimated_rank": None,
+            "pool": 3,
+            "estimate": "unestimated: position backup",
+            "why": "position backup",
+            "line": "Backup (position, C): 14.0 min per game this season, no games without "
+            "Myles Turner yet",
+        }
+    ]
+
+
+def test_an_unestimated_candidate_says_why_and_no_estimate_leaves_the_note_out():
+    adviser = FakeAdviser(answer(add=None, drop=None))
+    decide(adviser, league=sized(1), events=(TURNER,), free_agents=(BACKUP,), lines={})
+    (backup,) = adviser.packets[0]["candidates"]
+    assert backup["while_out"][0]["why"] == "no line of his this season to rank"
+    assert backup["while_out"][0]["basis"] == "unestimated"
+    # A gain ranked by minutes has no value to show; its sample and confidence it has.
+    assert "value" not in backup["while_out"][0] and "nine_cat" not in backup["while_out"][0]
+    assert (backup["while_out"][0]["sample"], backup["while_out"][0]["confidence"]) == (4, "low")
+    (sample,) = adviser.packets[0]["events"][0]["gains"]["samples"]
+    assert sample["combined"] == 4 and "last_season" not in sample  # this season's alone
+    decide(adviser, league=sized(1), events=(TURNER,), free_agents=(BACKUP,))
+    assert "while_out" not in adviser.packets[1]["candidates"][0]
+    assert "while_out_note" not in adviser.packets[1]
+    assert "owner_hints" not in adviser.packets[1]["events"][0]

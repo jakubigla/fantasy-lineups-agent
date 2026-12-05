@@ -127,6 +127,12 @@ uv run lineups dashboard             # opens your browser; --no-open prints the 
   raised (rank floor, games-played pace), then the history of earlier actions. Press **Agree**
   or **I'd do it differently**, with an optional note, on any action. A lineup the agent changes
   after you judged it comes back as a new card.
+- **Who gains** (linked from home): the who-gains map by NBA team. For each regular, the
+  teammates who gained most when he was out, by value (their 9-cat gain shrunk by its sample,
+  the unshrunk value on hover), with minutes and the 9 categories, the games without and with
+  him this season and last, and the confidence; then his position backups, each with its line
+  as `who_gains` gives it (first when every learned gain is of low confidence); your hints
+  beside them, marked as yours. Read only; a map not built yet says so.
 
 At the top: the mode, the daemon, both logins, Claude calls and Yahoo pages used today, and only
 the alerts you must act on. The page is served from your Mac only (127.0.0.1, opened by a private
@@ -340,6 +346,23 @@ or too few on a side to learn from; his line says which. A regular with no start
 backups. When every gain listed is of low confidence, the backups at his position come first; one
 with no known position stays last. The day pass rebuilds it whole once the backfill added finals;
 `who_gains` in chat reads it, with your own hints beside it.
+
+The overnight adds read who gains the same way. A starter out in tonight's box score has his
+backups computed on the spot (several out at once together) and ranked and kept as the map ranks
+and keeps them: by value shrunk by sample, teammates with 3 games this season and a value above 0,
+the best 3 available tonight. A regular on your own roto roster whom Yahoo shows out (`O`, `INJ`,
+`NA`) raises a `rostered_out` once a night, with his map entry as it stands (the learned gains,
+then the position backups, in its order) and your hints. It is the same absence as the
+`starter_out` his game's box score raises later: an add made for one is named on the other, and
+the switch reads no free-agent list again. Each learned backup then gets an
+estimated rank while the player is out: his per-game line this season plus the gain shrunk by its
+sample, n / (n + 5), as the map shrinks it, so a 4-game split can't lift him far, valued the
+standard 9-cat way among this season's players with 3 games (FG% and FT% at his season make rate
+pulled toward the league's, as in the map, on his attempts). A league's pool is its teams times
+its roster spots outside IL; a learned backup ranked outside it is no candidate there, and the
+night's record says why. A position backup has no estimate and stays a candidate, labelled so,
+and your hints are never cut. Claude sees each candidate's value, sample and confidence as the
+map shows them, with his estimated rank and the pool.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
 registered with the guard, posted once (a rejected save once more at most), and re-read on

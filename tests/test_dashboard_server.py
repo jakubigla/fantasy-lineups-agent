@@ -5,6 +5,7 @@ import json
 import os
 import runpy
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
@@ -14,11 +15,14 @@ from urllib.parse import urlencode
 import pytest
 
 from lineups_agent import paths
-from lineups_agent.dashboard import launch, server
+from lineups_agent.dashboard import launch, render, server
 from lineups_agent.dashboard.model import lineup_key
 from lineups_agent.dashboard.render import card_id
 from lineups_agent.dashboard.server import COOKIE, CockpitServer, ServerState
 from lineups_agent.engine.droppable import DroppableStore
+from lineups_agent.engine.hints import HintStore
+from lineups_agent.gains_map import GainsMap
+from lineups_agent.models import Beneficiaries, Gain, WhoGains
 from lineups_agent.state import StateStore
 
 TOKEN = "test-token"
@@ -214,6 +218,59 @@ def test_a_broken_config_still_shows_the_page(live, db, home):
         "scoring": "roto",
     }))  # fmt: skip
     assert "<strong>0 of 2</strong>" in request(live, path="/league/roto/2001")[2]  # defaults
+
+
+def who(player: str, team: str) -> WhoGains:
+    g = Gain(
+        1, "Teammate T", 4, 6, "medium", 6.0, 0.01, 4.0, 2.0, 1.0, 0.2, 0.1, 0.5, 0.3, None, None
+    )
+    return WhoGains(
+        1, player, team, Beneficiaries((player,), "learned", (g,), "n"), 4, 6, 0, 0, "low"
+    )
+
+
+def test_who_gains_shows_the_map_by_team_with_the_owners_hints(live):
+    gains = GainsMap()  # in the history store's file
+    rosters = {"ORL": {1: "Teammate T"}, "BKN": {2: "Bench Guy", 3: "Wing W"}}
+    gains.replace([who("<b>Zed</b> Zulu", "ORL")], rosters, NOW)
+    hints, today = HintStore(paths.hints_file()), date(2026, 12, 4)
+    hints.add("Bench Guy", "Wing W", today, gains.rosters(), note="hot hand")
+    hints.add("Far Away", "Near By", today, gains.rosters())
+    status, _, body = request(live, path="/gains")
+    assert status == 200 and "&lt;b&gt;Zed&lt;/b&gt; Zulu out" in body and "<b>Zed" not in body
+    bkn = body.split('id="t-')[2]  # BKN, ORL by code
+    assert "BKN" in bkn and "0 regulars" in bkn and "When Bench Guy is out, Wing W gains" in bkn
+    assert "Your other hints" in body and "When Far Away is out, Near By gains" in body
+
+
+def test_who_gains_keeps_a_hint_through_its_last_fantasy_date():
+    late = datetime(2026, 12, 5, 5, 0, tzinfo=UTC)  # 4 Dec, 21:00 on Yahoo's fantasy day
+    HintStore(paths.hints_file()).add(
+        "Bench Guy", "Wing W", date(2026, 12, 4), {}, until=date(2026, 12, 4)
+    )
+    httpd = CockpitServer(TOKEN, now=lambda: late)
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.start()
+    try:
+        assert "When Bench Guy is out, Wing W gains" in request(httpd, path="/gains")[2]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
+
+
+def test_who_gains_says_when_the_map_is_not_built_or_unreadable(live, monkeypatch):
+    status, _, body = request(live, path="/gains")
+    assert status == 200 and render.NOT_BUILT in body
+    paths.hints_file().parent.mkdir(parents=True, exist_ok=True)
+    paths.hints_file().write_text("not json")
+
+    def broken(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(GainsMap, "all", broken)
+    body = request(live, path="/gains")[2]
+    assert "The who-gains map could not be read" in body and "Your hints could not be read" in body
 
 
 # -- verdicts ------------------------------------------------------------------------------
