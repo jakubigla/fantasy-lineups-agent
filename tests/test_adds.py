@@ -179,6 +179,14 @@ def test_a_percentage_counts_by_the_attempts_behind_it():
     assert estimated_rank(lines, 1, gain(pid=1)) == 1
 
 
+def test_a_percentage_gain_counts_on_his_own_attempts():
+    assert estimated_rank({1: line(10, 4), 2: line(10, 5)}, 1, gain()) == 2
+    assert estimated_rank({1: line(10, 4), 2: line(10, 5)}, 1, gain(fg_pct=0.2)) == 1
+    free_throws = {1: line(10, ftm=2, fta=4), 2: line(10, ftm=3, fta=4)}
+    assert estimated_rank(free_throws, 1, gain()) == 2
+    assert estimated_rank(free_throws, 1, gain(ft_pct=0.5)) == 1
+
+
 @pytest.mark.parametrize(
     ("lines", "deltas"),
     [
@@ -300,6 +308,15 @@ def test_the_owners_hint_is_never_cut_and_a_backup_with_no_estimate_stays_labell
             "no line of his this season to rank",
         ),
     )
+
+
+def test_each_backup_is_estimated_on_his_own_gain():
+    # The first learned teammate, who gains nothing, ranks far below the pool; Backup is
+    # estimated on his own +21.5 points.
+    first = replace(gain(5000, name="Other"), points=0.0)
+    two = replace(TURNER_OUT, gains=replace(LEARNED, gains=(first, *LEARNED.gains)))
+    (backup,) = screen([two], [fa("Backup")], lines=RANKED | {5000: line(0)}, pool=260).candidates
+    assert backup.estimates[0].rank == 180
 
 
 def test_a_league_of_unknown_size_cuts_nobody_and_without_lines_nothing_is_estimated():

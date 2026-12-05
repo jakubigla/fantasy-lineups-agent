@@ -400,14 +400,14 @@ def _learned(
 
 def _hinted(hints: Sequence[Hint], player: str, team: str) -> tuple[str, ...]:
     """Who the owner's ``hints`` say gains when ``player`` of ``team`` is out: a hint for him
-    whose team is ``team`` or not known yet, each name once, in the hints' order."""
+    whose team is ``team`` or not known yet, in the hints' order (``HintStore`` keeps one
+    per pair)."""
     key = normalize_name(player)
-    found = [
+    return tuple(
         h.gains
         for h in hints
         if normalize_name(h.out) == key and (h.team is None or h.team.upper() == team.upper())
-    ]
-    return tuple(dict.fromkeys(found))
+    )
 
 
 def _plus(names: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:
@@ -445,7 +445,7 @@ def rostered_out(
     is one event a night. A player who already raised a ``starter_out`` in ``tonight``'s
     events raises none: that one stands."""
     t = thresholds or EventThresholds()
-    by_name = {(normalize_name(w.player), w.team.upper()): w for w in regulars}
+    by_name = {(normalize_name(w.player), w.team): w for w in regulars}  # NBA.com's tricodes
     seen = {e.person_id for e in tonight if e.kind == "starter_out"}
     events: list[Event] = []
     for row in page.rows:

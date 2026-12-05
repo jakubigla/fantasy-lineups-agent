@@ -1462,6 +1462,9 @@ def test_the_owners_hints_join_a_starter_outs_backups_and_are_marked():
     assert with_hints(found, []) == found
     others = [e for e in found if e.kind != "starter_out"]
     assert [e for e in with_hints(found, hints) if e.kind != "starter_out"] == others
+    # Only an absence has backups: a breakout's player stands to gain himself.
+    franz = Event("breakout", "Franz Wagner", FRANZ, "ORL", "g", "30 pts", ("Franz Wagner",))
+    assert with_hints([franz], hints) == (franz,)
 
 
 ROTO_TEAM = FIXTURES / "yahoo" / "roto" / "live" / "team_50004.html"
