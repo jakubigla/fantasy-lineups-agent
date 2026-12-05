@@ -1344,28 +1344,34 @@ def test_a_backups_latest_five_are_his_own_games_played_not_the_teams():
 
 
 def test_a_backups_latest_five_are_games_the_regular_played_too():
-    """Star (C) misses days 7 and 8 of 10, too few for a split. Newcomer (15 a game) started
-    both, at 36 minutes: that is the gain, and over the latest 5 games he played with Star
-    (days 3-6 and 9) he started none, so he is a backup. Other started each of those 5 at
-    30 with Star playing (18.5 for the season): no backup."""
+    """Star (C) is out on day 6 and rested (a coach's DNP) on days 7 and 8. Newcomer started
+    those 3, at 45, 30 and 30, and plays 10 otherwise (17.5 for the season): that is the
+    gain. Over his latest 5 games played with Star on the floor (days 2-5 and 9) he started
+    none at 10 a game, so he is a backup; over his latest 5 overall he started 3 at 25.0,
+    and over those with Star merely available, 2. Other started each of the 5 with Star
+    playing, at 30 (19.0 for the season): no backup."""
+    absent = {6: 45, 7: 30, 8: 30}
+    with_star = (2, 3, 4, 5, 9)
+
+    def star_row(d: int) -> NbaPlayerLine:
+        if d == 6:
+            return star(d, True)
+        if d in absent:
+            return line(STAR, status="ACTIVE", reason="DNP_COACH")
+        return started(STAR, "C", 32)
 
     def newcomer(d: int) -> NbaPlayerLine:
-        if d in (7, 8):
-            return started(5, "C", 36)
-        return started(5, "C", 15) if d == 0 else line(5, 15)
+        return started(5, "C", absent[d]) if d in absent else line(5, 10)
 
     def other(d: int) -> NbaPlayerLine:
-        if d in (3, 4, 5, 6, 9):
+        if d in with_star:
             return started(OTHER, "C", 30)
-        return line(OTHER, 5 if d < 3 else 10)
+        return line(OTHER, 5 if d < 2 else 10)
 
-    def star_(d: int) -> NbaPlayerLine:
-        return star(d, True) if d in (7, 8) else started(STAR, "C", 32)
-
-    this = [game(d, star_(d), newcomer(d), other(d)) for d in range(10)]
+    this = [game(d, star_row(d), newcomer(d), other(d)) for d in range(10)]
     (entry, *_), _ = standing_map(this, settings=FLAT)
-    assert (entry.player, entry.missed, entry.found.basis) == ("Star", 2, "position")
-    assert [(b.name, b.minutes) for b in entry.found.backups] == [("Newcomer", 19.2)]
+    assert (entry.player, entry.missed, entry.found.basis) == ("Star", 1, "position")
+    assert [(b.name, b.minutes) for b in entry.found.backups] == [("Newcomer", 17.5)]
 
 
 def test_a_two_family_listing_matches_either_and_at_most_two_backups_show():
