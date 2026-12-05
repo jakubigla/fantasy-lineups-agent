@@ -227,6 +227,7 @@ def _map_row(row: MapRow) -> dict[str, Any]:
     return {
         "player": e.player,
         "team": e.team,
+        "position": e.position,
         "basis": e.found.basis,
         "note": e.found.note,
         "lines": list(e.found.lines()),
@@ -241,11 +242,17 @@ def _map_row(row: MapRow) -> dict[str, Any]:
 
 @mcp.tool()
 def who_gains(player: str) -> dict:
-    """Who gains when ``player`` (full name) is out: the map's learned teammates, best first,
-    each as a line (minutes, the 9 categories, usage, over how many games without him this
-    season and last, confidence), his own sample and confidence, and the owner's hints marked
-    as the owner's. Says so for a player who is not a regular or has no sample. Learned from
-    NBA box scores on this Mac; reads local files only."""
+    """Who gains when ``player`` (full name) is out: the map's learned teammates, best first by
+    9-cat value shrunk by sample, each as a "(learned)" line (the value, minutes, the 9
+    categories, usage, over how many games without him this season and last, confidence), and up
+    to 2 "(position)" lines: bench teammates at his position (under 20 minutes a game this
+    season; at most 1 start and under 25 minutes a game over his latest 5 games with him) with
+    no learned gain, by minutes, with either no games without him yet or too few to learn from
+    (the line says which); none for a regular with no known position. The position lines come
+    after the learned ones, or first when every learned line is of low confidence (one of no
+    known position stays last). His own position, sample and confidence, and the owner's hints
+    marked as the owner's. Says so for a player who is not a regular or has no sample. Learned
+    from NBA box scores on this Mac; reads local files only."""
     try:
         today = fantasy_date(_now(), load_config().fantasy_day_tz)
         gains_map = GainsMap()
