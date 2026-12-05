@@ -3,11 +3,11 @@ until the injury happens. Shown beside the learned map (``gains_map``), marked a
 
 A local JSON file beside the droppable list. Nothing here touches Yahoo. Players are matched by
 ``normalize_name``. A hint records the team the two share as the box scores' current rosters
-show it (``rosters``: each player's teams by normalized name, the team his latest row this
-season is for), when they show both; one for a player they don't show yet waits, and takes
-the team once both show on it. A hint lasts until
-the owner removes it, through its ``until`` fantasy date when one is given, or until either
-player has left that team (``retire``), so a pair split by a trade never shows again.
+show it (``rosters``: each player's teams by normalized name, ``impact.current_rosters``), when
+they show both. One for a player they don't show yet waits: it takes the team once both show
+on one, and goes once both show with no team in common. A hint lasts until the owner removes
+it, through its ``until`` fantasy date when one is given, or until either player has left that
+team (``retire``), so a pair split by a trade or a waiver never shows again.
 
 The daemon and the owner's plugin may change the file from different processes: every change
 re-reads it under an exclusive lock on a file beside it, so neither loses the other's.
@@ -137,8 +137,10 @@ class HintStore:
 
     def retire(self, rosters: Rosters) -> list[Hint]:
         """Upkeep against the current ``rosters``: a hint whose players both show on one team
-        takes that team; one with a team either player is no longer on is removed. Returns
-        the removed. No rosters (the map not built yet) changes nothing."""
+        takes that team; one with a team either player is no longer on is removed, and so is
+        one with no team yet whose players both show with no team in common (``add`` would
+        refuse it now). Returns the removed. No rosters (the map not built yet) changes
+        nothing."""
         if not rosters:
             return []
         with self._locked():
@@ -146,10 +148,12 @@ class HintStore:
             kept: list[Hint] = []
             gone: list[Hint] = []
             for h in hints:
-                shared = _shared(rosters, h.out, h.gains) or set()
-                if h.team is None:
-                    kept.append(replace(h, team=min(shared)) if shared else h)
-                elif h.team in shared:
+                shared = _shared(rosters, h.out, h.gains)
+                if h.team is None and shared is None:
+                    kept.append(h)  # the rosters don't show both yet
+                elif h.team is None and shared:
+                    kept.append(replace(h, team=min(shared)))
+                elif h.team is not None and h.team in (shared or ()):
                     kept.append(h)
                 else:
                     gone.append(h)

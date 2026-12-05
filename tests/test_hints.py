@@ -89,3 +89,11 @@ def test_the_file_keeps_dates_and_the_next_id(hints, tmp_path):
     raw = json.loads((tmp_path / "hints.json").read_text())
     assert raw["next_id"] == 3 and raw["hints"][0]["until"] == "2026-12-09"
     assert HintStore(tmp_path / "hints.json").all(TODAY)[0].until == date(2026, 12, 9)
+
+
+def test_a_hint_stored_before_the_rosters_goes_once_they_show_two_teams(hints):
+    hint = hints.add("Star", "Backup", TODAY, {})  # before the map's first build
+    assert hint.team is None
+    assert hints.retire({"star": {"AAA"}}) == []  # Backup not shown yet: it waits
+    assert hints.retire({"star": {"AAA"}, "backup": {"BBB"}}) == [hint]
+    assert hints.when_out("Star", TODAY) == []
