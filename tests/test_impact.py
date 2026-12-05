@@ -1153,6 +1153,9 @@ def test_a_position_is_the_one_listed_most_often_over_his_starts_in_either_seaso
     last = last_season([game(d, started(STAR, "PF"), started(WING, "SF")) for d in range(3)])
     # Star: PF 4 (1 this season, 3 last), C 2. Wing: SF 4. Bench: no start.
     assert start_positions([*this, *last]) == {STAR: "PF", WING: "SF"}
+    # A row with a position that is no start does not count.
+    bench = replace(started(BENCH, "C"), starter=False)
+    assert start_positions([game(0, bench)]) == {}
     # A tie goes to his latest start's.
     assert start_positions(this[:2]) == {STAR: "PF", WING: "SG"}
     assert start_positions([this[0], this[0]]) == {STAR: "C", WING: "SF"}  # one game
@@ -1238,3 +1241,26 @@ def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
         "Rookie (position, no start in either season): 18.0 min per game this season, "
         "no split to learn from: 2 games without Star this season, 0 last season"
     )
+    # Last season Star missed 2 games with Rookie there: too few for a split, but counted.
+    last = last_season(season(range(8, 10), 10, lambda d: line(ROOKIE, 18)))
+    (star_, *_), _ = standing_map(this, last, settings=FLAT)
+    (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
+    assert (rookie.games_without, rookie.past_without) == (2, 2)
+
+
+def test_shots_combine_across_seasons_like_the_categories():
+    """Backup's FGA: +4 over 3 games without (vs 5 with) this season, +10 over 4 (vs 6) last
+    season: (3 x 4 + 2 x 10) / 5. The value reads them: 6.4 FGA at a rate of 0.5, none made."""
+
+    def shots(d: int, missed: range, more: int) -> NbaPlayerLine:
+        return line(BACKUP, 20, fga=2 + more if d in missed else 2)
+
+    this = [game(d, star(d, d >= 5), shots(d, range(5, 8), 4), line(WING, 30)) for d in range(8)]
+    last = [game(d, star(d, d >= 6), shots(d, range(6, 10), 10), line(WING, 30)) for d in range(10)]
+    spreads = Spreads(fg=1.0, fg_rate=0.5)
+    result = beneficiaries(
+        this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last_season(last), spreads=spreads
+    )
+    backup = by_name(result)["Backup"]
+    assert (backup.fga, backup.fgm) == pytest.approx((6.4, 0.0))
+    assert backup.value == pytest.approx(-0.5 * 6.4)

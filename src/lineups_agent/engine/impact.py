@@ -703,7 +703,7 @@ def start_positions(games: Iterable[NbaBoxScore]) -> dict[int, str]:
 
 def _families(position: str | None) -> set[str]:
     """G, F or C; a G-F or F-C listing is in both; none for no position."""
-    return {_FAMILIES[x] for x in (position or "").upper().split("-") if x in _FAMILIES}
+    return {_FAMILIES[x] for x in (position or "").split("-") if x in _FAMILIES}
 
 
 def _backups(
