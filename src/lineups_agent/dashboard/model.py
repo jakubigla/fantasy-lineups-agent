@@ -20,7 +20,8 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
 - The night's sources (``adds_sources``, ``signals/health.py``): each post source's latest
   line that night, with its failures earlier that night.
 - Who gains (``who_gains``): the who-gains map (``gains_map``) by NBA team, each regular with
-  his top teammates, and the owner's hints (``engine.hints``) beside them, read only.
+  his top teammates by value and his position backups, and the owner's hints
+  (``engine.hints``) beside them, read only.
 """
 
 from __future__ import annotations

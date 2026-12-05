@@ -39,7 +39,7 @@ from lineups_agent.dashboard.model import (
     TeamGains,
 )
 from lineups_agent.engine.hints import Hint
-from lineups_agent.models import Gain
+from lineups_agent.models import Backup, Beneficiaries, Gain
 
 ARROWS = {"sit": "↓", "start": "↑", "shift": "↔", "il": "⇄"}
 MOVE_WORDS = {"sit": "benched", "start": "started", "shift": "moved", "il": "IL swap"}
@@ -905,12 +905,24 @@ def _delta(value: float | None, scale: int) -> str:
     return f"{round(value * scale, 1) + 0.0:+.1f}"  # + 0.0: -0.04 reads +0.0, not -0.0
 
 
+def _value(g: Gain) -> str:
+    """His gain's 9-cat value shrunk by sample, which the map ranks by, the unshrunk one in
+    its title; "–" for a gain ranked by minutes."""
+    if g.value is None or g.shrunk is None:
+        return '<td class="num">–</td>'
+    sample = g.sample()
+    games = "game" if sample == 1 else "games"
+    why = f"9-cat {round(g.value, 2) + 0.0:+.2f}, shrunk for {sample:g} {games}"
+    # + 0.0: a value that rounds to 0 reads +0.00, never -0.00
+    return f'<td class="num" title="{_e(why)}">{_e(f"{round(g.shrunk, 2) + 0.0:+.2f}")}</td>'
+
+
 def _gain_row(g: Gain) -> str:
     cells = "".join(
         f'<td class="num">{_e(_delta(getattr(g, f), k))}</td>' for _, f, k in GAIN_COLUMNS
     )
     return (
-        f'<tr><td class="who">{_e(g.name)}</td>{cells}'
+        f'<tr><td class="who">{_e(g.name)}</td>{_value(g)}{cells}'
         f'<td class="num nowrap">{_e(_games(g.games_without, g.games_with))}</td>'
         f'<td class="num nowrap">{_e(_games(g.past_without, g.past_with))}</td>'
         f"<td>{_confidence(g.confidence)}</td></tr>"
@@ -933,20 +945,39 @@ def _hints(hints: Sequence[Hint], *, named: bool) -> str:
     return f'<ul class="hints">{"".join(_hint(h, named=named) for h in hints)}</ul>'
 
 
+def _backups(found: Beneficiaries, backups: Sequence[Backup]) -> str:
+    """The position backups, each as ``who_gains`` gives his line."""
+    if not backups:
+        return ""
+    items = "".join(
+        f'<li><span class="tag t-dry">position</span><span>{_e(found.line(b))}</span></li>'
+        for b in backups
+    )
+    return f'<ul class="hints backups">{items}</ul>'
+
+
 def _regular(r: RegularView) -> str:
     e = r.entry
+    found = e.found
     seasons = [f"missed {e.missed}, played {e.played} this season"]
     if e.past_missed or e.past_played:
         seasons.append(f"missed {e.past_missed}, played {e.past_played} last season")
     meta = "".join(f"<span>{_e(x)}</span>" for x in seasons)
-    if not e.found.gains:  # basis "position": no sample
-        body = f'<p class="note">No sample to learn from: {_e(e.found.note)}</p>'
+    # The map's order: the backups before the first learned gain come first (every learned
+    # gain of low confidence), the others after.
+    order = found.ordered()
+    cut = next((i for i, x in enumerate(order) if isinstance(x, Gain)), 0)
+    lead = [x for x in order[:cut] if isinstance(x, Backup)]
+    trail = [x for x in order[cut:] if isinstance(x, Backup)]
+    if not found.gains:  # basis "position": no sample
+        table = f'<p class="note">No sample to learn from: {_e(found.note)}</p>'
     else:
         head = "".join(f'<th class="num">{c}</th>' for c, _, _ in GAIN_COLUMNS)
-        rows = "".join(_gain_row(g) for g in e.found.gains)
-        body = f"""<div class="table-wrap"><table class="gains">
-<thead><tr><th>Teammate</th>{head}<th class="num">This season</th><th class="num">Last season</th><th>Confidence</th></tr></thead>
+        rows = "".join(_gain_row(g) for g in found.gains)
+        table = f"""<div class="table-wrap"><table class="gains">
+<thead><tr><th>Teammate</th><th class="num">Value</th>{head}<th class="num">This season</th><th class="num">Last season</th><th>Confidence</th></tr></thead>
 <tbody>{rows}</tbody></table></div>"""
+    body = _backups(found, lead) + table + _backups(found, trail)
     return f"""<article class="card regular"><header class="card-head"><div>
 <h3>{_e(e.player)} out</h3><p class="meta">{meta}</p></div>
 <p class="tags">{_confidence(e.confidence)}</p></header>{body}{_hints(r.hints, named=False)}</article>"""
@@ -963,8 +994,9 @@ def _team(t: TeamGains) -> str:
 
 
 def gains(cp: Cockpit, g: GainsView, *, nonce: str) -> str:
-    """Who gains: for each NBA team, each regular's top teammates by gain with their games
-    and confidence, and the owner's hints marked as theirs."""
+    """Who gains: for each NBA team, each regular's top teammates by value with their games
+    and confidence, his position backups as ``who_gains`` lines them, and the owner's hints
+    marked as theirs."""
     if g.unreadable:
         state = '<p class="note bad">The who-gains map could not be read.</p>'
     elif not g.built:
@@ -979,9 +1011,11 @@ def gains(cp: Cockpit, g: GainsView, *, nonce: str) -> str:
     )
     hero = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="/">All leagues</a></nav>
 <section class="hero"><div><h2 class="league-name">Who gains</h2>
-<p class="dim">When a regular is out: the teammates who gained most per game in the games he
-missed, this season and last (last season's at half weight). Learned from NBA box scores on this
-Mac. Your hints are marked as yours.</p>
+<p class="dim">When a regular is out: the teammates who gained most in the games he missed, this
+season and last (last season's at half weight), ranked by value: their 9-cat gain shrunk by its
+sample. Then bench teammates at his position with no games without him yet to learn from, or
+first when every learned gain is of low confidence. Learned from NBA box scores on this Mac.
+Your hints are marked as yours.</p>
 <p class="dim">{_e(built)}</p></div></section>{nav}"""
     unplaced = (
         _section(

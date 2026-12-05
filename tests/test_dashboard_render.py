@@ -9,7 +9,7 @@ import pytest
 from lineups_agent.dashboard import model, render
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.hints import Hint
-from lineups_agent.models import Beneficiaries, Gain, WhoGains
+from lineups_agent.models import Backup, Beneficiaries, Gain, WhoGains
 
 TZ = ZoneInfo("Europe/Warsaw")
 NOW = datetime(2026, 12, 4, 13, 0, tzinfo=TZ)
@@ -806,8 +806,10 @@ def gain(name="Teammate T", **over) -> Gain:
 GAIN = gain()
 
 
-def regular(player="Regular R", gains=(GAIN,), basis="learned", **over) -> WhoGains:
-    found = Beneficiaries((player,), basis, gains, "learned from 4 games")
+def regular(
+    player="Regular R", gains=(GAIN,), basis="learned", backups=(), first=False, **over
+) -> WhoGains:
+    found = Beneficiaries((player,), basis, gains, "learned from 4 games", backups, first)
     w = WhoGains(1, player, "ORL", found, 4, 6, 0, 0, "high")
     return replace(w, **over)
 
@@ -856,8 +858,10 @@ def test_a_regular_shows_his_teammates_gains_games_and_confidence():
     assert "missed 4, played 6 this season" in body and "missed 3, played 7 last season" in body
     row = body.split('<td class="who">Teammate T</td>')[1].split("</tr>")[0]
     cells = [c.split(">", 1)[1].split("<")[0] for c in row.split("<td")[1:]]
-    # Min, Pts, Reb, Ast, 3PM, Stl, Blk, TO, FG% (a share: 0.05 is 5 points), FT% (none)
-    assert cells[:10] == [
+    # Value (none: ranked by minutes), Min, Pts, Reb, Ast, 3PM, Stl, Blk, TO, FG% (a share:
+    # 0.05 is 5 points), FT% (none)
+    assert cells[:11] == [
+        "–",
         "+6.2",
         "+4.0",
         "-2.0",
@@ -869,7 +873,7 @@ def test_a_regular_shows_his_teammates_gains_games_and_confidence():
         "+5.0",
         "–",
     ]
-    assert cells[10:12] == ["4 vs 6", "2 vs 5"]
+    assert cells[11:13] == ["4 vs 6", "2 vs 5"]
     assert 'class="tag t-live">medium confidence' in row
     assert 'class="tag t-saved">high confidence' in body
     one = regular(gains=(gain(games_without=0, games_with=0),))
@@ -885,6 +889,51 @@ def test_a_regulars_own_hint_sits_in_his_block_without_repeating_his_name():
     block = body.split("<h3>Regular R out</h3>")[1].split("</article>")[0]
     assert "your hint</span><span>Wing W gains</span>" in block and "hot hand" in block
     assert "When Regular R is out" not in body
+
+
+def test_a_gains_value_is_shown_shrunk_with_the_unshrunk_one_in_its_title():
+    valued = regular(gains=(gain(value=0.9049, shrunk=0.47391, past_without=3, past_with=8),))
+    body = gains_page(gains_view([team(regulars=[model.RegularView(valued, ())])]))
+    assert '<th class="num">Value</th><th class="num">Min</th>' in body
+    row = body.split('<td class="who">Teammate T</td>')[1].split("</tr>")[0]
+    # 4 vs 6 this season, 3 vs 8 last at half weight: 4 + 1.5 games.
+    assert row.startswith('<td class="num" title="9-cat +0.90, shrunk for 5.5 games">+0.47</td>')
+    one = regular(gains=(gain(value=-0.004, shrunk=-0.0001, games_without=1),))
+    body = gains_page(gains_view([team(regulars=[model.RegularView(one, ())])]))
+    assert 'title="9-cat +0.00, shrunk for 1 game">+0.00</td>' in body  # never "-0.00"
+
+
+JEVON = Backup(6, "Jevon <b>Carter</b>", "PG", 14.04, 0, 0)
+NO_START = Backup(7, "Emanuel Miller", None, 9.0, 2, 1)
+
+
+def test_a_regulars_position_backups_follow_his_learned_gains_as_who_gains_lines_them():
+    entry = regular(backups=(JEVON, NO_START))
+    body = gains_page(gains_view([team(regulars=[model.RegularView(entry, ())])]))
+    block = body.split("<h3>Regular R out</h3>")[1].split("</article>")[0]
+    assert "<b>" not in block
+    first, second = (entry.found.line(b) for b in (JEVON, NO_START))
+    assert first.startswith("Jevon <b>Carter</b> (position, PG): 14.0 min per game")
+    escaped = first.replace("<", "&lt;").replace(">", "&gt;")
+    assert block.index("</table>") < block.index(escaped) < block.index(second)
+    assert 'class="tag t-dry">position</span><span>' + escaped in block
+
+
+def test_backups_come_first_when_the_map_puts_them_first():
+    low = regular(gains=(gain(confidence="low"),), backups=(JEVON, NO_START), first=True)
+    body = gains_page(gains_view([team(regulars=[model.RegularView(low, ())])]))
+    block = body.split("<h3>Regular R out</h3>")[1].split("</article>")[0]
+    # Jevon Carter (a known position) leads; Emanuel Miller, of none, stays after.
+    assert block.index("Jevon &lt;b&gt;Carter") < block.index("<table")
+    assert block.index("</table>") < block.index("Emanuel Miller (position, no start")
+
+
+def test_a_regular_with_no_sample_lists_his_position_backups():
+    alone = regular(basis="position", gains=(), backups=(JEVON,), first=True)
+    body = gains_page(gains_view([team(regulars=[model.RegularView(alone, ())])]))
+    block = body.split("<h3>Regular R out</h3>")[1].split("</article>")[0]
+    assert block.index("No sample to learn from") < block.index("Jevon &lt;b&gt;Carter")
+    assert "<table" not in block
 
 
 def test_a_regular_with_no_sample_says_why():
