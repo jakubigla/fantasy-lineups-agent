@@ -3659,6 +3659,116 @@ def test_disable_features_args_name_each_feature_once():
     assert merged == "--disable-features=" + ",".join([*playwrights, "Extra"])
 
 
+class _CountingPlaywright:
+    """sync_playwright() that counts the Playwrights started and stopped, gives each
+    profile's launch its own fake Chrome (``chromes``, by profile name) and fails to
+    launch on the profiles in ``failing``."""
+
+    def __init__(self) -> None:
+        self.starts = self.stops = 0
+        self.chromes: dict[str, _FakeChrome] = {}
+        self.failing: set[str] = set()
+
+    @property
+    def running(self) -> int:
+        return self.starts - self.stops
+
+    def launch(self, profile, **options):
+        name = Path(profile).name
+        if name in self.failing:
+            raise PlaywrightError(f"{name}: Chrome did not start")
+        self.chromes[name] = _FakeChrome(_FakeCdp())
+        return self.chromes[name].launch(profile, **options)
+
+    def stop(self) -> None:
+        self.stops += 1
+
+    def start(self):
+        self.starts += 1
+        chromium = SimpleNamespace(launch_persistent_context=self.launch)
+        return SimpleNamespace(chromium=chromium, stop=self.stop)
+
+
+@pytest.fixture
+def counting(home, monkeypatch) -> _CountingPlaywright:
+    playwright = _CountingPlaywright()
+    monkeypatch.setattr(session_mod, "sync_playwright", lambda: playwright)
+    return playwright
+
+
+def test_a_lone_session_starts_its_own_playwright_and_stops_it_on_close(counting):
+    with BrowserSession("h2h", OWN, FAST):
+        assert (counting.starts, counting.stops) == (1, 0)
+    assert (counting.starts, counting.stops) == (1, 1)
+    with BrowserSession("h2h", OWN, FAST):
+        assert counting.running == 1  # the next session on the thread starts a new one
+    assert (counting.starts, counting.stops) == (2, 2)
+
+
+def test_a_session_nested_on_the_thread_takes_its_running_playwright(counting):
+    """A second sync Playwright on a thread whose first still runs fails ("using
+    Playwright Sync API inside the asyncio loop"): the bbm session opened inside the
+    roto one takes the thread's running Playwright, with its own Chrome and profile."""
+    with BrowserSession("roto", OWN, FAST):
+        with bbm_session():
+            assert (counting.starts, counting.stops) == (1, 0)
+            assert set(counting.chromes) == {"roto", "bbm"}
+            assert counting.chromes["roto"].context is not counting.chromes["bbm"].context
+        # The inner one closed its own Chrome only, and left Playwright running.
+        assert counting.chromes["bbm"].cdp.log[-1] == "close"
+        assert "close" not in counting.chromes["roto"].cdp.log
+        assert counting.running == 1
+        with bbm_session():  # the outer session's Playwright still serves the thread
+            assert counting.starts == 1
+        assert counting.running == 1
+    assert (counting.starts, counting.stops) == (1, 1)  # the last one out stops it
+
+
+def test_a_failure_inside_a_nested_sessions_enter_leaves_the_outer_one_working(counting):
+    counting.failing.add("bbm")
+    with BrowserSession("roto", OWN, FAST):
+        with pytest.raises(PlaywrightError, match="bbm"):
+            bbm_session().__enter__()
+        assert (counting.starts, counting.stops) == (1, 0)
+        assert not profile_locked(paths.profile_dir("bbm"))  # its lock went too
+        counting.failing.clear()
+        with bbm_session():
+            assert counting.starts == 1  # still the outer session's Playwright
+    assert counting.running == 0
+
+
+def test_a_failure_inside_a_lone_sessions_enter_stops_its_playwright(counting):
+    counting.failing.add("h2h")
+    with pytest.raises(PlaywrightError, match="h2h"):
+        BrowserSession("h2h", OWN, FAST).__enter__()
+    assert (counting.starts, counting.stops) == (1, 1)
+    with BrowserSession("roto", OWN, FAST):
+        assert counting.starts == 2  # nothing of the failed one is reused
+
+
+def test_a_session_on_another_thread_starts_that_threads_own_playwright(counting):
+    seen: list[int] = []
+
+    def other_thread() -> None:
+        with bbm_session():
+            seen.append(counting.starts)
+
+    with BrowserSession("roto", OWN, FAST):
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join()
+        assert seen == [2] and counting.running == 1
+    assert (counting.starts, counting.stops) == (2, 2)
+
+
+def profile_locked(profile: Path) -> bool:
+    try:
+        with ProfileLock(profile):
+            return False
+    except BrowserBusy:
+        return True
+
+
 def chrome_recording_argv(folder: Path) -> tuple[Path, Path]:
     """A stand-in Chrome that writes the arguments it was started with to a file and exits,
     so a launch fails right after: (the executable, that file)."""
@@ -5167,6 +5277,32 @@ def test_browser_a_bbm_postback_with_a_field_outside_the_list_never_leaves(home,
             session.postback(BBM_DAILY, "PlayerFilterControl")
     assert stub.posts == []
     assert any(m == "POST" and "savebutton" in reason for m, _, reason in blocks)
+
+
+@pytest.mark.browser
+def test_browser_a_bbm_session_opened_inside_the_roto_one_reads_with_its_own_guard(home, proxy):
+    """A watch pass reads Basketball Monster inside the open roto session (#100): both
+    run on the thread's one Playwright, each Chrome on its own profile and guard."""
+    roto_page = TEAM_HTML.replace("</body>", f"<script>fetch('{BBM_DAILY}');</script></body>")
+    roto_stub = Stub({TEAM_URL: html(roto_page)})
+    bbm_stub = Stub({BBM_DAILY: html(BBM_FORM_PAGE.replace("EXTRA", ""))})
+    roto_blocks: list = []
+    bbm_blocks: list = []
+    with open_session(roto_stub, proxy, roto_blocks, account="roto") as roto:
+        roto_result = roto.fetch(TEAM_URL)
+        pump_until(roto, lambda: roto_blocks)
+        with open_session(bbm_stub, proxy, bbm_blocks, account="bbm", daily_pages=10) as bbm:
+            bbm_result = bbm.fetch(BBM_DAILY)
+            pump_until(bbm, lambda: bbm_blocks)
+        again = roto.fetch(TEAM_URL)  # the outer session still reads once the inner closed
+    assert 'name="6057"' in roto_result.html and 'name="6057"' in again.html
+    assert 'id="form1"' in bbm_result.html
+    # The Yahoo guard stopped the roto page's fetch to BBM; the bbm guard the BBM page's
+    # fetch to Yahoo. Neither saw the other's requests.
+    assert {(m, u) for m, u, _ in roto_blocks} == {("GET", BBM_DAILY)}
+    assert {(m, u) for m, u, _ in bbm_blocks} == {("GET", TEAM_URL)}
+    assert not any("basketballmonster" in s for s in roto_stub.seen)
+    assert not any("yahoo" in s for s in bbm_stub.seen)
 
 
 def test_a_bbm_load_of_a_logged_out_page_needs_login():
