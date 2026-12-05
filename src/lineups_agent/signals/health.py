@@ -63,8 +63,6 @@ class SourceHealth:
             return f"{self.source}: {posts}"
         if self.status == NOT_CONFIGURED:
             return f"{self.source}: not configured"
-        if self.status == NOT_READ:
-            return f"{self.source}: not read: {self.reason}"
         gave = f"{posts}, " if self.count else ""
         return f"{self.source}: {gave}{self.status}: {self.reason}"
 
