@@ -211,3 +211,15 @@ def test_a_hint_naming_a_player_waived_since_is_retired(stores, tmp_path):
     assert hints.retire(built.rosters()) == [hint]
     (row,) = built.find("Wendell Carter Jr.")
     assert "Jonathan Isaac" not in [g.name for g in row.entry.found.gains]
+
+
+def test_the_order_of_backups_and_learned_gains_is_kept_in_the_store(stores):
+    history, built = stores
+    fill(history, *orlando_seasons())
+    rebuild(history, built, AT)
+    (row,) = built.find("Wendell Carter Jr.")
+    assert not row.entry.found.backups_first
+    flipped = replace(row.entry, found=replace(row.entry.found, backups_first=True))
+    built.replace([flipped], {"ORL": {WCJ: "Wendell Carter Jr."}}, AT)
+    (row,) = built.find("Wendell Carter Jr.")
+    assert row.entry == flipped

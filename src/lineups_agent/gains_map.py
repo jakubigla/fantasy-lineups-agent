@@ -124,6 +124,7 @@ def _entry(body: str) -> WhoGains | None:
                     gains=tuple(Gain(**g) for g in found["gains"]),
                     note=found["note"],
                     backups=tuple(Backup(**b) for b in found["backups"]),
+                    backups_first=found["backups_first"],
                 ),
             }
         )
