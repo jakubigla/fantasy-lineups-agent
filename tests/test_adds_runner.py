@@ -22,6 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from helpers import orlando_seasons
 
 from lineups_agent import adds_runner
 from lineups_agent import notify as notify_module
@@ -56,6 +57,7 @@ from lineups_agent.config import AddsConfig, Config
 from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.trends import TrendRule
+from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.models import (
     AddAnswer,
     BbmLine,
@@ -1245,6 +1247,106 @@ def test_a_backfill_stopped_for_a_check_goes_on_with_the_next_pass(home):
     assert (done["remaining"], done["stopped"]) == (0, False)
     assert not second.backfill_left and second.result == "ok"
     assert len(w.history.game_ids()) == len(boxes)
+
+
+class Rebuilds:
+    """Counts the map rebuilds a watcher starts, and runs them unless told to fail."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.calls = 0
+        self.fail = fail
+
+    def __call__(self, history, gains_map, at):
+        self.calls += 1
+        if self.fail:
+            raise ZeroDivisionError("a bug in the map")
+        return rebuild(history, gains_map, at)
+
+
+def backfills(monkeypatch, *results) -> None:
+    it = iter(results)
+    monkeypatch.setattr(adds_runner, "backfill", lambda *a, **kw: next(it))
+
+
+def test_the_who_gains_map_is_rebuilt_after_a_backfill_that_added_finals(home, monkeypatch):
+    w = World(home)
+    for games in orlando_seasons():
+        for box in games:
+            w.history.add(box)
+    rebuilds = Rebuilds()
+    monkeypatch.setattr(adds_runner, "rebuild", rebuilds)
+    past = PastSeasonResult("25", held=10, fetched=4)
+    backfills(
+        monkeypatch,
+        adds_runner.BackfillResult(2, 0, None),  # new finals
+        adds_runner.BackfillResult(0, 0, None),  # none: the map stands
+        adds_runner.BackfillResult(0, 0, None, past=past),  # last season's
+    )
+    w.run(backfill=True)
+    assert rebuilds.calls == 1
+    (row,) = GainsMap(w.history.path).find("Wendell Carter Jr.")
+    assert row.computed_at == NOW
+    w.run(backfill=True)
+    assert rebuilds.calls == 1
+    w.run(backfill=True)
+    assert rebuilds.calls == 2
+    w.run()  # not a day pass: no backfill, no rebuild
+    assert rebuilds.calls == 2
+
+
+def test_an_empty_map_is_built_with_the_next_day_pass(home, monkeypatch):
+    w = World(home)
+    rebuilds = Rebuilds()
+    monkeypatch.setattr(adds_runner, "rebuild", rebuilds)
+    backfills(monkeypatch, *[adds_runner.BackfillResult(0, 0, None)] * 3)
+    w.run(backfill=True)  # an empty store gives an empty map, so it is tried again
+    assert rebuilds.calls == 1
+    for games in orlando_seasons():
+        for box in games:
+            w.history.add(box)
+    w.run(backfill=True)
+    w.run(backfill=True)
+    assert rebuilds.calls == 2
+    assert not GainsMap(w.history.path).empty()
+
+
+def test_a_backfill_stopped_for_a_check_rebuilds_the_map_once_it_finishes(home, monkeypatch):
+    w = World(home)
+    rebuilds = Rebuilds()
+    monkeypatch.setattr(adds_runner, "rebuild", rebuilds)
+    GainsMap(w.history.path).replace([], {"ORL": {1: "Someone"}}, NOW)
+    monkeypatch.setattr(GainsMap, "empty", lambda self: False)
+    backfills(
+        monkeypatch,
+        adds_runner.BackfillResult(3, 5, None, stopped=True),
+        adds_runner.BackfillResult(0, 0, None),
+    )
+    assert w.run(backfill=True).backfill_left
+    assert rebuilds.calls == 0
+    w.run(backfill=True)  # finished: the finals of the stopped run are learned now
+    assert rebuilds.calls == 1
+
+
+def test_a_rebuild_that_fails_keeps_the_old_map_and_is_tried_again(home, monkeypatch, caplog):
+    w = World(home)
+    for games in orlando_seasons():
+        for box in games:
+            w.history.add(box)
+    rebuild(w.history, GainsMap(w.history.path), NOW - timedelta(days=1))
+    rebuilds = Rebuilds(fail=True)
+    monkeypatch.setattr(adds_runner, "rebuild", rebuilds)
+    backfills(
+        monkeypatch, adds_runner.BackfillResult(1, 0, None), adds_runner.BackfillResult(0, 0, None)
+    )
+    result = w.run(backfill=True)
+    assert result.result == "ok"
+    assert "who-gains map: rebuild failed (a bug in the map)" in caplog.text
+    (row,) = GainsMap(w.history.path).find("Wendell Carter Jr.")
+    assert row.computed_at == NOW - timedelta(days=1)
+    rebuilds.fail = False
+    w.run(backfill=True)
+    assert rebuilds.calls == 2
+    assert GainsMap(w.history.path).find("Wendell Carter Jr.")[0].computed_at == NOW
 
 
 def test_a_backfill_resumed_across_passes_keeps_to_one_cap(home, monkeypatch):

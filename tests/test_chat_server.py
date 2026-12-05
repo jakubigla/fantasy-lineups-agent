@@ -3,10 +3,13 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from helpers import ISAAC, VUCEVIC, WCJ, nba_game, nba_line, orlando_seasons
 
 from lineups_agent import chat_server as cs
 from lineups_agent import paths
 from lineups_agent.config import Limits
+from lineups_agent.gains_map import GainsMap, rebuild
+from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.state import StateStore
 
 
@@ -474,3 +477,118 @@ def test_status_says_how_far_last_season_has_come():
         "of": 1230,
         "error": "could not read y",
     }
+
+
+# --- who gains and the owner's hints ---------------------------------------------------------
+
+WHEN = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
+
+
+def built_map() -> None:
+    """The constructed Orlando history in the scratch home's store, and its map."""
+    history = BoxScoreStore()
+    for games in orlando_seasons():
+        for box in games:
+            history.add(box)
+    rebuild(history, GainsMap(), WHEN)
+
+
+def test_who_gains_returns_the_learned_teammates_best_first_and_the_owners_hint(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: WHEN)
+    built_map()
+    hint = cs.add_hint("Wendell Carter Jr.", "Jonathan Isaac", note="minutes at the 4")["hint"]
+    assert hint == {
+        "id": 1,
+        "out": "Wendell Carter Jr.",
+        "gains": "Jonathan Isaac",
+        "note": "minutes at the 4",
+        "until": None,
+        "team": "ORL",
+        "by": "owner",
+    }
+
+    r = cs.who_gains("Wendell Carter Jr.")
+    (entry,) = r["map"]
+    assert (entry["player"], entry["team"], entry["basis"]) == (
+        "Wendell Carter Jr.",
+        "ORL",
+        "learned",
+    )
+    assert [line.split(":")[0] for line in entry["lines"]] == [
+        "Goga Bitadze",
+        "Nikola Vučević",
+        "Franz Wagner",
+        "Jonathan Isaac",
+    ]
+    assert entry["lines"][0].startswith("Goga Bitadze: +")
+    assert "this season and 3 (vs 7 with) last season, at half weight" in entry["lines"][0]
+    assert entry["sample"] == {
+        "this_season": {"missed": 4, "played": 6},
+        "last_season": {"missed": 3, "played": 7},
+    }
+    assert entry["confidence"] == "medium"
+    assert entry["computed_at"] == WHEN.isoformat()
+    assert entry["note"].startswith("learned from 4 games without Wendell Carter Jr.")
+    assert r["hints"] == [hint]
+
+
+def test_who_gains_says_when_a_player_is_no_regular_or_has_no_sample(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: WHEN)
+    built_map()
+    bench = cs.who_gains("Goga Bitadze")
+    assert bench["map"] == [] and "not a regular" in bench["message"]
+    (franz,) = cs.who_gains("franz wagner")["map"]
+    assert franz["basis"] == "position" and franz["lines"] == []
+    assert franz["message"] == (
+        "no sample to learn from: Franz Wagner: 0 games missed, 10 played this season, "
+        "0 games missed, 10 played last season (needs 3 of each)"
+    )
+
+
+def test_who_gains_before_the_map_is_built_still_shows_the_owners_hints():
+    cs.add_hint("Tyrese Haliburton", "Andrew Nembhard")
+    r = cs.who_gains("Tyrese Haliburton")
+    assert r["map"] is None and "not built yet" in r["message"]
+    assert [h["gains"] for h in r["hints"]] == ["Andrew Nembhard"]
+
+
+@pytest.mark.parametrize("first", ["who_gains", "list_hints"])
+def test_a_hint_whose_teammate_has_left_no_longer_shows(monkeypatch, first):
+    monkeypatch.setattr(cs, "_now", lambda: WHEN)
+    built_map()
+    cs.add_hint("Wendell Carter Jr.", "Nikola Vucevic")
+    assert [h["gains"] for h in cs.list_hints()["hints"]] == ["Nikola Vucevic"]
+    # Vučević is traded: his newest row is for Chicago, and the map is rebuilt.
+    history = BoxScoreStore()
+    history.add(
+        nba_game("26", 10, nba_line(WCJ, 30), nba_line(ISAAC, 8), nba_line(VUCEVIC, 20, "CHI"))
+    )
+    rebuild(history, GainsMap(), WHEN)
+    reads = {
+        "who_gains": lambda: cs.who_gains("Wendell Carter Jr.")["hints"],
+        "list_hints": lambda: cs.list_hints()["hints"],
+    }
+    assert reads[first]() == []  # either tool retires it
+    assert [read() for read in reads.values()] == [[], []]
+
+
+def test_hint_tools_add_list_remove_and_refuse(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 2, 2, 0, tzinfo=UTC))
+    built_map()
+    assert cs.add_hint("A B", "C D", until="tonight")["hint"]["until"] == "2026-12-01"
+    assert "already past" in cs.add_hint("A B", "E F", until="2026-11-30")["error"]
+    assert "error" in cs.add_hint("A B", "E F", until="soon")
+    assert "his own absence" in cs.add_hint("A B", "a b")["error"]
+    assert [h["id"] for h in cs.list_hints()["hints"]] == [1]
+    assert cs.remove_hint(1) == {"removed": True, "id": 1}
+    assert cs.remove_hint(1) == {"removed": False, "id": 1}
+    assert cs.list_hints()["hints"] == []
+
+
+def test_hint_tools_report_an_unreadable_file(home):
+    (home / ".local/share/fantasy-lineups-agent/hints.json").mkdir(parents=True)
+    assert "could not store hint" in cs.add_hint("A B", "C D")["error"]
+    assert "error" in cs.list_hints()
+    assert "error" in cs.who_gains("A B")
+    r = cs.remove_hint(1)
+    assert r["removed"] is False and "error" in r

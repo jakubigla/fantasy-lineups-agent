@@ -145,6 +145,7 @@ touch only local files, never Yahoo.
 - *"Lineup status."* / *"Is the lineup agent running?"*
 - *"Go live."* / *"Back to shadow."*
 - *"Open the dashboard."* / *"Show me what you'd do."*
+- *"Who gains if Wendell Carter Jr. is out?"* / *"When Haliburton is out, Nembhard gains."*
 
 | Tool | What it does |
 |---|---|
@@ -155,6 +156,8 @@ touch only local files, never Yahoo.
 | `last_night` | The latest nightly summary |
 | `set_mode` | Switch between `shadow` and `live`, only when you ask; with `target="adds"`, overnight adds `off`, `shadow` or `live` |
 | `open_dashboard` | Open the cockpit in your browser (starting its local server if needed) and return its URL |
+| `who_gains` | Who gained when a regular was out, best first, from this season's box scores and last season's at half weight, with his sample, its confidence, and your hints |
+| `add_hint`, `list_hints`, `remove_hint` | Your own "X out, Y gains", shown beside the learned ones until either player leaves the team |
 
 Notes work from the terminal too:
 
@@ -317,6 +320,12 @@ Who gains when a player is out is learned from NBA box scores kept on your Mac. 
 fetches this season's new finals, then last season's games, at most 400 a day pass (about four
 nights for its 1230), one a second from NBA.com. `lineups status` shows how many of last
 season's games it holds (`history: last season: 812/1230`).
+
+From them it keeps a who-gains map: for each regular (20 minutes a game over at least 3 games this
+season), the 5 teammates on his team now who gained most in the games he missed, against those he
+played, in minutes, usage and the 9 categories. Each season is weighed by its own sample, last
+season's games at half, and only games both played for the team count. The day pass rebuilds it
+whole once the backfill added finals; `who_gains` in chat reads it, with your own hints beside it.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
 registered with the guard, posted once (a rejected save once more at most), and re-read on

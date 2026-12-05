@@ -94,6 +94,7 @@ from lineups_agent.engine.events import detect
 from lineups_agent.engine.trends import Trend, TrendRule
 from lineups_agent.engine.trends import events as trend_events
 from lineups_agent.engine.validate import normalize_url
+from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.models import (
     AddAnswer,
     BbmProjections,
@@ -952,6 +953,7 @@ class AddsWatcher:
         *,
         droppable: DroppableStore,
         history: BoxScoreStore,
+        gains_map: GainsMap | None = None,
         nights: Path | None = None,
         adviser: Callable[[Config], _Adviser] | None = None,
         transport: Transport | None = None,
@@ -965,6 +967,8 @@ class AddsWatcher:
         self._store = store
         self._droppable = droppable
         self._history = history
+        self._gains_map = gains_map or GainsMap(history.path)  # in the history's file
+        self._map_stale = False  # a backfill added finals the map has not learned from
         self._nights = nights or paths.data_dir() / "nights"
         self._make_adviser = adviser or (
             lambda cfg: AddAdviser(cfg.claude, store, cfg.adds.claude_daily_cap)
@@ -1536,13 +1540,30 @@ class AddsWatcher:
             # status doesn't say it was never reached.
             payload["past"] = _past(self._store.value("adds:backfill"))
         self._store.set_value("adds:backfill", json.dumps({"at": now.isoformat(), **payload}))
+        if done is not None and (done.fetched or (done.past is not None and done.past.fetched)):
+            self._map_stale = True
         if done is None or not done.stopped:
             self._backfill_tried = self._past_tried = 0
+            self._refresh_map(now)
             return False
         self._backfill_tried += done.fetched + len(done.failed)
         if done.past is not None:
             self._past_tried += done.past.fetched + len(done.past.failed)
         return True
+
+    def _refresh_map(self, now: datetime) -> None:
+        """Rebuild the who-gains map once a backfill added finals, or while it is empty. A
+        failed rebuild leaves the old map and is tried again with the next day pass."""
+        try:
+            if not (self._map_stale or self._gains_map.empty()):
+                return
+            started = time.monotonic()
+            regulars = rebuild(self._history, self._gains_map, now)
+        except Exception as e:  # noqa: BLE001 - the map only informs: the pass goes on
+            log.warning("who-gains map: rebuild failed (%s); the old map stays", e)
+            return
+        self._map_stale = False
+        log.info("who-gains map: %d regulars in %.1f s", regulars, time.monotonic() - started)
 
     def _season(self, teams: set[str]) -> tuple[NbaBoxScore, ...]:
         """The season's box scores of ``teams``; none when the store fails, so who gains
