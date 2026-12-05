@@ -272,18 +272,16 @@ def _estimate(
     hint = key in {normalize_name(h) for h in event.hinted}
     rank = None if gain is None else estimated_rank(lines, gain.person_id, gain)
 
-    def estimate(basis: EstimateBasis, rank: int | None = None, why: str = "") -> Estimate:
-        return Estimate(event.key, event.player, basis, rank, pool, why, mate, line)
-
-    if hint:
-        return estimate("hint", rank)
     if isinstance(mate, Backup):
-        return estimate("unestimated", why="position backup")
-    if gain is None:
-        return estimate("unestimated", why="by position")
-    if rank is None:
-        return estimate("unestimated", why="no line of his this season to rank")
-    return estimate("learned", rank)
+        why = "position backup"
+    elif gain is None:
+        why = "the owner's hint" if hint else "by position"
+    elif rank is None:
+        why = "no line of his this season to rank"
+    else:
+        why = ""
+    basis: EstimateBasis = "hint" if hint else "unestimated" if rank is None else "learned"
+    return Estimate(event.key, event.player, basis, rank, pool, why, mate, line)
 
 
 # --- candidates ------------------------------------------------------------------------------

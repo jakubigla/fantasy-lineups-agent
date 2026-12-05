@@ -395,6 +395,7 @@ def test_a_maps_position_backup_stays_a_candidate_labelled_with_its_line():
         screen([hinted], [fa("Jevon Carter")], lines=lines, pool=130).candidates[0].estimates
     )
     assert (estimate.basis, estimate.rank, estimate.teammate) == ("hint", None, JEVON)
+    assert estimate.summary() == "unestimated: position backup"
 
 
 def test_an_estimates_summary_without_a_known_pool_or_reason():

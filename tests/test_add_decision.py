@@ -806,7 +806,8 @@ def test_the_packet_gives_each_candidate_his_estimate_and_each_gain_its_samples(
             "basis": "hint",
             "estimated_rank": None,
             "pool": 6,
-            "estimate": "unestimated",
+            "estimate": "unestimated: the owner's hint",
+            "why": "the owner's hint",
         }
     ]
     (event,) = packet["events"]
