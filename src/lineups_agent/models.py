@@ -424,11 +424,9 @@ class Gain:
     # ``games_with`` are then this season's alone); 0 when only this season counted.
     past_without: int = 0
     past_with: int = 0
-    # Shots made and attempted, per-game deltas like the categories above: what the value
-    # weighs FG% and FT% by (``engine.impact.fantasy_value``).
-    fgm: float = 0.0
+    # Shots attempted, per-game deltas like the categories above: the value counts FG% and
+    # FT% by this volume, at his own make rate this season (``engine.impact.fantasy_value``).
     fga: float = 0.0
-    ftm: float = 0.0
     fta: float = 0.0
     # The 9-cat value of the deltas (each category over its spread across the league's
     # regulars), and that value shrunk by the sample (``engine.impact``), which ranks the
@@ -522,8 +520,8 @@ def _gain_line(g: Gain, without: str) -> str:
     if g.value is not None and g.shrunk is not None:
         sample = g.sample()
         head = (
-            f"{g.name} (learned): value {g.shrunk:+.2f} (9-cat {g.value:+.2f}, shrunk for "
-            f"{sample:g} {'game' if sample == 1 else 'games'})"
+            f"{g.name} (learned): value {g.shrunk:+.2f} (9-cat {g.value:+.2f}, shooting by "
+            f"volume, shrunk for {sample:g} {'game' if sample == 1 else 'games'})"
         )
     if not (g.past_without or g.past_with):
         return (

@@ -36,19 +36,21 @@ from the combined sample, last season's games counting half.
 
 ``standing_map`` runs that over every regular of every team: the who-gains map. There each
 gain gets a 9-cat value (``fantasy_value``: each category's per-game delta over its spread
-across the league's regulars this season, ``league_spreads``; FG% and FT% as the made shots
-above the league's rate, so weighted by the attempts; turnovers negative), shrunk by its
+across the league's regulars this season, ``league_spreads``; FG% and FT% by volume only,
+the change in attempts at his own make rate this season against the league's, since his rate
+over a few games is noise; turnovers negative), shrunk by its
 sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that. Without spreads (the
 box-score event's split of this season alone) they rank by minutes. After the learned gains
-come up to ``MAP_BACKUPS`` teammates at his position with no learned gain, by minutes this
-season (``Backup``): those who joined since his absences, or saw too few of them. A player's
+come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
+``backup_min_minutes`` a game, by minutes this season (``Backup``): those who joined since his
+absences, or saw too few of them. A player's
 position is the one NBA.com lists most often over his starts in either season
 (``start_positions``), compared by family: G, F or C, a G-F or F-C listing in two.
 """
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from statistics import pstdev
 
 from lineups_agent.models import (
@@ -112,6 +114,8 @@ class ImpactSettings:
     # A gain's value is shrunk by its sample n (``Gain.sample``) as n / (n + shrink_games):
     # half at that many games. Positive.
     shrink_games: float = 5.0
+    # A position backup plays at least this many minutes per game played this season.
+    backup_min_minutes: float = 8.0
 
 
 class _Team:
@@ -244,9 +248,7 @@ def _gain(team: _Team, pid: int, split: _Split, s: ImpactSettings) -> Gain | Non
         turnovers=per_game("turnovers"),
         fg_pct=share(stat("fgm"), stat("fga")),
         ft_pct=share(stat("ftm"), stat("fta")),
-        fgm=per_game("fgm"),
         fga=per_game("fga"),
-        ftm=per_game("ftm"),
         fta=per_game("fta"),
     )
 
@@ -268,8 +270,10 @@ def _gains(
 
 # The 9 categories' counting ones, turnovers (the one that counts against) last.
 _CATEGORIES = ("points", "rebounds", "assists", "steals", "blocks", "threes", "turnovers")
+_ATTEMPTS = ("fga", "fta")
 _SHOTS = ("fgm", "fga", "ftm", "fta")
-_SUMMED = ("minutes", *_CATEGORIES, *_SHOTS)
+_SUMMED = ("minutes", *_CATEGORIES, *_ATTEMPTS)
+_PAIRS = (("fgm", "fga"), ("ftm", "fta"))
 _OPTIONAL = ("usage", "fg_pct", "ft_pct")
 
 
@@ -299,7 +303,8 @@ class Spreads:
     """Each of the 9 categories' spread across the league's regulars this season: the
     population standard deviation of their per-game values. FG% and FT% are spread as the
     shots made above the regulars' rate, (made - rate x attempts) per game, so a percentage
-    counts as much as its attempts. 0 where there is no spread (fewer than two regulars)."""
+    counts as much as its attempts. 0 where there is no spread (fewer than two regulars).
+    With them, each player's own make rates this season, which value his shooting."""
 
     points: float = 0.0
     rebounds: float = 0.0
@@ -312,11 +317,15 @@ class Spreads:
     ft: float = 0.0
     fg_rate: float = 0.0  # the regulars' made over attempted
     ft_rate: float = 0.0
+    # Person id -> his FG and FT make rates over his games played this season, any team;
+    # None for a kind of shot he has not attempted.
+    rates: Mapping[int, tuple[float | None, float | None]] = field(default_factory=dict)
 
 
 def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None = None) -> Spreads:
     """The spreads over this season's final ``games``: each regular (``regular_minutes`` per
-    game played over at least ``min_games``, whatever his team) counted once, per game played."""
+    game played over at least ``min_games``, whatever his team) counted once, per game played;
+    and every player's own make rates."""
     s = settings or ImpactSettings()
     totals: dict[int, Counter[str]] = {}
     seen: set[str] = set()
@@ -330,13 +339,17 @@ def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None
                 t["games"] += 1
                 for f in ("minutes", *_CATEGORIES, *_SHOTS):
                     t[f] += getattr(p, f)
+    rates = {
+        pid: tuple(t[made] / t[tried] if t[tried] else None for made, tried in _PAIRS)
+        for pid, t in totals.items()
+    }
     regulars = [
         t
         for t in totals.values()
         if t["games"] >= s.min_games and t["minutes"] / t["games"] >= s.regular_minutes
     ]
     if not regulars:
-        return Spreads()
+        return Spreads(rates=rates)
 
     def rate(made: str, tried: str) -> float:
         attempts = sum(t[tried] for t in regulars)
@@ -345,31 +358,37 @@ def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None
     def spread(value: Callable[[Counter[str]], float]) -> float:
         return pstdev(value(t) / t["games"] for t in regulars)
 
-    fg_rate, ft_rate = rate("fgm", "fga"), rate("ftm", "fta")
+    fg_rate, ft_rate = (rate(made, tried) for made, tried in _PAIRS)
     return Spreads(
         **{c: spread(lambda t, c=c: t[c]) for c in _CATEGORIES},
         fg=spread(lambda t: t["fgm"] - fg_rate * t["fga"]),
         ft=spread(lambda t: t["ftm"] - ft_rate * t["fta"]),
         fg_rate=fg_rate,
         ft_rate=ft_rate,
+        rates=rates,
     )
 
 
 def fantasy_value(g: Gain, spreads: Spreads) -> float:
     """The 9-cat value of a gain: each category's per-game delta over its spread, summed,
-    turnovers negative. FG% and FT% count as the change in shots made above the league's
-    rate (made - rate x attempted), so a percentage moved over a few attempts counts little.
-    A category with no spread counts 0."""
+    turnovers negative. FG% and FT% count by volume only: (his make rate this season - the
+    league's) x the change in attempts per game, so more shots from a good shooter help and
+    from a poor one hurt, while his rate over the few games of the split, which is noise,
+    counts nothing. With no attempt this season his rate is the league's: 0. A category with
+    no spread counts 0."""
 
     def part(delta: float, spread: float) -> float:
         return delta / spread if spread > 0 else 0.0
 
+    fg, ft = spreads.rates.get(g.person_id, (None, None))
+    fg_rate = spreads.fg_rate if fg is None else fg
+    ft_rate = spreads.ft_rate if ft is None else ft
     counting = sum(part(getattr(g, c), getattr(spreads, c)) for c in _CATEGORIES[:-1])
     return (
         counting
         - part(g.turnovers, spreads.turnovers)
-        + part(g.fgm - spreads.fg_rate * g.fga, spreads.fg)
-        + part(g.ftm - spreads.ft_rate * g.fta, spreads.ft)
+        + part((fg_rate - spreads.fg_rate) * g.fga, spreads.fg)
+        + part((ft_rate - spreads.ft_rate) * g.fta, spreads.ft)
     )
 
 
@@ -712,9 +731,11 @@ def _backups(
     roster: Mapping[int, str],
     learned: Iterable[int],
     positions: Mapping[int, str],
+    s: ImpactSettings,
 ) -> tuple[Backup, ...]:
-    """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who played
-    for the team this season, at his position: those whose position matches his by
+    """Up to ``MAP_BACKUPS`` teammates on the ``roster`` with no ``learned`` gain who play
+    ``backup_min_minutes`` per game for the team this season, at his position: those whose
+    position matches his by
     minutes, then those with no position by minutes. With no position of his own, every
     teammate is in the second group."""
     (now, mine), (past, theirs) = seasons
@@ -723,7 +744,7 @@ def _backups(
     ranked = []
     for q, name in roster.items():
         minutes = now.minutes_per_game(q)
-        if q in skip or minutes is None:
+        if q in skip or minutes is None or minutes < s.backup_min_minutes:
             continue
         their = _families(positions.get(q))
         if his and their and not his & their:
@@ -768,7 +789,7 @@ def standing_map(
             found = _two_seasons(now, past, team, roster, {pid: name}, s, spreads)
             mine, theirs = _split(now, [pid]), _split(past, [pid])
             learned = [g.person_id for g in found.gains]
-            backups = _backups(((now, mine), (past, theirs)), pid, roster, learned, positions)
+            backups = _backups(((now, mine), (past, theirs)), pid, roster, learned, positions, s)
             sample = sum(
                 weight * min(len(split.without), len(split.with_))
                 for split, weight in ((mine, 1.0), (theirs, PAST_WEIGHT))

@@ -964,7 +964,8 @@ def test_the_spreads_are_over_this_seasons_regulars_per_game_played():
     """Starter and Bench are regulars, Rookie (10 min) is not. Per game: Starter 10 pts,
     4/8 FG, 2/2 FT, 1 to; Bench 20 pts, 8/10 FG, 4/5 FT, 3 to. Rates over the regulars:
     FG 36/54, FT 18/21. Made above the rate per game: FG 4 - 2/3 x 8 = -4/3 and
-    8 - 2/3 x 10 = 4/3; FT 2 - 6/7 x 2 = 2/7 and 4 - 6/7 x 5 = -2/7."""
+    8 - 2/3 x 10 = 4/3; FT 2 - 6/7 x 2 = 2/7 and 4 - 6/7 x 5 = -2/7. Each player's own
+    rates count whether or not he is a regular; Rookie took no shot."""
 
     def rows(d: int) -> tuple[NbaPlayerLine, ...]:
         return (
@@ -979,8 +980,11 @@ def test_the_spreads_are_over_this_seasons_regulars_per_game_played():
     assert (s.points, s.turnovers, s.assists) == pytest.approx((5.0, 1.0, 0.0))
     assert (s.fg_rate, s.ft_rate) == pytest.approx((36 / 54, 18 / 21))
     assert (s.fg, s.ft) == pytest.approx((4 / 3, 2 / 7))
-    assert league_spreads(games[:2]) == Spreads()  # 2 games played: nobody is a regular yet
-    assert league_spreads([*games[:2], games[0]]) == Spreads()  # a game listed twice is one
+    rates = {STARTER: (0.5, 1.0), BENCH: (0.8, 0.8), ROOKIE: (None, None)}
+    assert s.rates == rates
+    few = league_spreads(games[:2])  # 2 games played: nobody is a regular yet
+    assert few == Spreads(rates=rates)
+    assert league_spreads([*games[:2], games[0]]) == few  # a game listed twice is one
     assert league_spreads([]) == Spreads()
 
 
@@ -1019,6 +1023,7 @@ SPREADS = Spreads(
     ft=0.35,
     fg_rate=0.5,
     ft_rate=0.8,
+    rates={STARTER: (0.5, None), BENCH: (1 / 3, 0.9)},  # their own rates this season
 )
 
 
@@ -1031,26 +1036,29 @@ def test_the_value_sums_each_categorys_delta_over_its_spread_turnovers_against()
         blocks=-0.5,
         threes=0.5,
         turnovers=0.4,
-        fgm=2.0,
-        fga=3.0,  # 2 - 0.5 x 3 = 0.5 made above the rate
-        ftm=1.0,
-        fta=2.0,  # 1 - 0.8 x 2 = -0.6
+        fg_pct=0.3,  # his rate over the split: not valued
+        fga=3.0,  # (1/3 - 0.5) x 3 = -0.5 made above the rate
+        ft_pct=-0.2,
+        fta=2.0,  # (0.9 - 0.8) x 2 = 0.2
     )
     by_hand = 4 / 5 + 1 / 2.5 + 3 / 2 + 0.2 / 0.4 - 0.5 / 0.5 + 0.5 / 1 - 0.4 / 0.8
-    by_hand += 0.5 / 0.7 - 0.6 / 0.35
+    by_hand += -0.5 / 0.7 + 0.2 / 0.35
     assert fantasy_value(g, SPREADS) == pytest.approx(by_hand)
     # A category with no spread counts nothing.
     assert fantasy_value(g, Spreads(points=5.0)) == pytest.approx(0.8)
 
 
-def test_a_percentage_counts_by_its_attempts():
-    """The same +50 FG% points: on one attempt a game it is 0.5 made, on four it is 2."""
-    few = gain(fg_pct=0.5, fgm=0.5, fga=0.0)
-    many = gain(fg_pct=0.5, fgm=2.0, fga=0.0)
-    assert fantasy_value(few, SPREADS) == pytest.approx(0.5 / 0.7)
-    assert fantasy_value(many, SPREADS) == pytest.approx(2 / 0.7)
-    # More shots at the league's rate moves nothing.
-    assert fantasy_value(gain(fgm=1.0, fga=2.0), SPREADS) == pytest.approx(0.0)
+def test_shooting_counts_by_volume_at_his_own_season_rate():
+    """+4 FGA a game: from a 60% shooter (league 50%) it is +0.4 made above the rate, from a
+    40% one -0.4. His FG% over the split moves nothing, and with no attempt this season his
+    rate is the league's."""
+    rates = {BENCH: (0.6, None), STARTER: (0.4, None)}
+    spreads = replace(SPREADS, rates=rates)
+    assert fantasy_value(gain(fga=4.0), spreads) == pytest.approx(0.4 / 0.7)
+    assert fantasy_value(gain(fga=4.0, person_id=STARTER), spreads) == pytest.approx(-0.4 / 0.7)
+    assert fantasy_value(gain(fg_pct=0.5, ft_pct=-0.5), spreads) == pytest.approx(0.0)
+    assert fantasy_value(gain(fga=4.0, fta=3.0, person_id=ROOKIE), spreads) == pytest.approx(0.0)
+    assert fantasy_value(gain(fta=3.0), spreads) == pytest.approx(0.0)  # no FT this season
 
 
 def test_shrink_pulls_a_value_toward_zero_by_its_sample():
@@ -1122,9 +1130,10 @@ def starter_and_bench(d: int) -> list[NbaPlayerLine]:
 
 
 def test_a_starter_whose_gain_is_assists_and_usage_outranks_a_bench_player_with_more_minutes():
-    """With SPREADS (rate 0.5): Starter +4 pts, +3 ast, FG made above the rate
-    +1 - 0.5 x 2 = 0: 4/5 + 3/2 = 2.3. Bench +3 pts, +2 reb, FG +1 - 0.5 x 3 = -0.5:
-    3/5 + 2/2.5 - 0.5/0.7 = 0.686. Both over 5 games, shrunk by 5 / 10."""
+    """With SPREADS (league rate 0.5): Starter +4 pts, +3 ast, +2 FGA at his season's 50%:
+    (0.5 - 0.5) x 2 = 0, so 4/5 + 3/2 = 2.3. Bench +3 pts, +2 reb, +3 FGA at his season's
+    1/3: (1/3 - 0.5) x 3 = -0.5, so 3/5 + 2/2.5 - 0.5/0.7 = 0.686. Both over 5 games,
+    shrunk by 5 / 10."""
     games = [game(d, *starter_and_bench(d)) for d in range(10)]
     result = beneficiaries(games, "AAA", {STAR: "Star"}, settings=FLAT, spreads=SPREADS)
     starter, bench = result.gains
@@ -1134,7 +1143,8 @@ def test_a_starter_whose_gain_is_assists_and_usage_outranks_a_bench_player_with_
     assert (starter.value, bench.value) == pytest.approx((2.3, 0.6 + 0.8 - 0.5 / 0.7))
     assert (starter.shrunk, bench.shrunk) == pytest.approx((1.15, (0.6 + 0.8 - 0.5 / 0.7) / 2))
     assert result.lines()[0] == (
-        "Starter (learned): value +1.15 (9-cat +2.30, shrunk for 5 games): +1.0 min, "
+        "Starter (learned): value +1.15 (9-cat +2.30, shooting by volume, shrunk for 5 "
+        "games): +1.0 min, "
         "+4.0 pts, +0.0 reb, +3.0 ast, +0.0 3pm, +0.0 stl, +0.0 blk, +0.0 to, +0.0 fg%, "
         "+0.05 usage/min per game over 5 games without Star (vs 5 with), medium confidence"
     )
@@ -1231,6 +1241,8 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
             started(CENTER, "C", 14),
             line(WING, 30),
             line(BENCH, status="ACTIVE", reason="DNP_COACH"),  # never played: no backup
+            line(ROOKIE, 7.9),  # under 8 minutes a game: no backup
+            line(OTHER, 8),
         )
         for d in range(8)
     ]
@@ -1243,10 +1255,17 @@ def test_a_teammate_who_joined_since_his_absences_is_a_backup_after_the_learned_
     entries, _ = standing_map(this, last, settings=FLAT)
     star_ = next(e for e in entries if e.player == "Star")
     assert [g.name for g in star_.found.gains] == ["Backup", "Wing"]
-    assert star_.found.backups == (Backup(CENTER, "Center", "C", 14.0, 0, 0),)
-    assert star_.found.lines()[-1] == (
+    assert star_.found.backups == (
+        Backup(CENTER, "Center", "C", 14.0, 0, 0),
+        Backup(OTHER, "Other", None, 8.0, 0, 0),
+    )
+    assert star_.found.lines()[-2] == (
         "Center (position, C): 14.0 min per game this season, no games without Star yet"
     )
+    fewer = ImpactSettings(half_life_days=1e9, backup_min_minutes=8.5)
+    entries, _ = standing_map(this, last, settings=fewer)
+    star_ = next(e for e in entries if e.player == "Star")
+    assert [b.name for b in star_.found.backups] == ["Center"]  # fewer than 2 is fine
 
 
 def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
@@ -1268,8 +1287,8 @@ def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
 
 def test_shots_combine_across_seasons_like_the_categories():
     """Backup's FGA and FTA: +4 over 3 games without (vs 5 with) this season, +10 over 4
-    (vs 6) last season: (3 x 4 + 2 x 10) / 5. The value reads them: 6.4 more of each at a
-    rate of 0.5, none made, over spreads of 1 and 2."""
+    (vs 6) last season: (3 x 4 + 2 x 10) / 5. The value reads them at his own rates this
+    season against the league's 0.5: FG (0.25 - 0.5) x 6.4 / 1, FT (0.75 - 0.5) x 6.4 / 2."""
 
     def shots(d: int, missed: range, more: int) -> NbaPlayerLine:
         return line(
@@ -1278,13 +1297,13 @@ def test_shots_combine_across_seasons_like_the_categories():
 
     this = [game(d, star(d, d >= 5), shots(d, range(5, 8), 4), line(WING, 30)) for d in range(8)]
     last = [game(d, star(d, d >= 6), shots(d, range(6, 10), 10), line(WING, 30)) for d in range(10)]
-    spreads = Spreads(fg=1.0, fg_rate=0.5, ft=2.0, ft_rate=0.5)
+    spreads = Spreads(fg=1.0, fg_rate=0.5, ft=2.0, ft_rate=0.5, rates={BACKUP: (0.25, 0.75)})
     result = beneficiaries(
         this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last_season(last), spreads=spreads
     )
     backup = by_name(result)["Backup"]
-    assert (backup.fga, backup.fgm, backup.fta, backup.ftm) == pytest.approx((6.4, 0, 6.4, 0))
-    assert backup.value == pytest.approx(-0.5 * 6.4 - 0.5 * 6.4 / 2)
+    assert (backup.fga, backup.fta) == pytest.approx((6.4, 6.4))
+    assert backup.value == pytest.approx(-0.25 * 6.4 + 0.25 * 6.4 / 2)
 
 
 def test_a_backup_seen_only_last_season_says_so():

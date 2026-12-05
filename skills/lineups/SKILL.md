@@ -60,7 +60,8 @@ a gain is worth an add depends on the league's size.
 - "who gains if X is out", "who benefits when X sits", "who replaces X" -> `who_gains(player=...)`
   with the full name. Relay each of `map[].lines` as it is, best first, with the `sample` (games
   he missed and played, this season and last) and `confidence`. A `(learned)` line is ranked by
-  its value (the 9 categories against the league's spread, shrunk for a small sample); a
+  its value (the 9 categories against the league's spread, shooting by volume at his season
+  percentage, shrunk for a small sample); the raw fg%/ft% deltas on the line are not valued; a
   `(position)` line is a teammate at his position with no games without him yet, by minutes,
   not a learned gain. Then any `hints`, saying they are the owner's, not learned. If an entry has `message` (no sample), or `map` is empty (not a
   regular) or null (not built yet), say so plainly, and still give the owner's hints.

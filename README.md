@@ -326,10 +326,11 @@ season), the 5 teammates on his team now who gained most in the games he missed,
 played, in minutes, usage and the 9 categories. Each season is weighed by its own sample, last
 season's games at half, and only games both played for the team count. They rank by fantasy
 value: each category's gain over its spread across the league's regulars this season (FG% and FT%
-by the shots made above the league's rate, so by attempts; turnovers against), shrunk by the
-sample n as n / (n + 5), so 4 games count for less than 25. After them come up to 2 teammates at
-his position (the one NBA.com lists most often over his starts) with no games without him yet,
-such as one who joined since, by minutes. The day pass rebuilds it whole once the backfill added
+by volume only: the change in attempts at his own make rate this season against the league's,
+since his rate over a few games is noise; turnovers against), shrunk by the sample n as
+n / (n + 5), so 4 games count for less than 25. After them come up to 2 teammates at his
+position (the one NBA.com lists most often over his starts) who play 8 minutes a game or more
+and have no games without him yet, such as one who joined since, by minutes. The day pass rebuilds it whole once the backfill added
 finals; `who_gains` in chat reads it, with your own hints beside it.
 
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
