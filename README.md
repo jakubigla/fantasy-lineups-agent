@@ -303,8 +303,8 @@ page that loads without its roster (Yahoo's anti-adblock page) is loaded once mo
 lineup passes do, and a team page read fine ends the run; Yahoo or the browser failing (a
 refused connection, a 5xx, a timeout) never skips a league. A pass reads
 no Yahoo page once the day's count is within the lineups' reserve of `yahoo_daily_pages`: the
-pages the lineups read on the second busiest of the last 7 days (the account's pages less the
-watch passes'), plus `page_reserve_margin`, and never under `page_reserve`, so one heavy day
+pages the lineups read on the second busiest of the last 7 days that had any (the account's
+pages less the watch passes'; with one such day only, that day), plus `page_reserve_margin`, and never under `page_reserve`, so one heavy day
 doesn't shut the watch passes out for the week. `lineups status` shows the watch passes' pages
 today against the budget and that reserve, says so when the reserve leaves them no page, and
 the summary shows the night's.

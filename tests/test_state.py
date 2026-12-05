@@ -172,9 +172,9 @@ WEEK_TO_4_DEC = {1: 569, 2: 100, 3: 180, 4: 286, 5: 137, 6: 221, 7: 308}
         (WEEK_TO_4_DEC, 348),  # 308 + 40, not 569 + 40
         ({1: 300}, 340),  # one day with pages (a fresh install, a week off): it counts
         ({5: 300, 6: 0}, 340),  # a day without pages is no day to rank
-        ({1: 100, 7: 308}, 140),  # the week's last day still counts
-        ({1: 100, 8: 308}, 140),  # older days do not
-        ({0: 308, 1: 100}, 140),  # nor does today, still under way
+        ({1: 300, 7: 200}, 240),  # the week's last day still counts (alone, 300 would: 340)
+        ({1: 300, 8: 200}, 340),  # older days do not (counted, 200 would: 240)
+        ({0: 200, 1: 300}, 340),  # nor does today, still under way (counted: 240)
     ],
 )
 def test_the_lineups_reserve_is_their_second_busiest_day_this_week_plus_a_margin(
