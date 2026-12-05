@@ -41,8 +41,8 @@ the change in attempts at his own make rate this season against the league's, si
 over a few games is noise, and that season rate pulled toward the league's by his attempts as
 (made + k x league) / (attempts + k), k ``fg_shrink_attempts`` or ``ft_shrink_attempts``;
 turnovers negative), shrunk by its
-sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that. Without spreads (the
-box-score event's split of this season alone) they rank by minutes. After the learned gains
+sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that; ``listed`` keeps those
+the map lists, which tonight's box-score events use too. Without spreads they rank by minutes. After the learned gains
 come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
 ``backup_min_minutes`` a game and less than ``regular_minutes`` this season, and over his latest
 ``backup_recent_games`` played alongside the regular at most ``backup_recent_starts`` starts and
@@ -81,6 +81,7 @@ __all__ = [
     "current_rosters",
     "fantasy_value",
     "league_spreads",
+    "listed",
     "shrink",
     "standing_map",
     "start_positions",
@@ -446,6 +447,29 @@ def _ranked(gains: list[Gain], spreads: Spreads | None, s: ImpactSettings) -> tu
             valued.append(replace(g, value=value, shrunk=shrink(value, g.sample(), s.shrink_games)))
         gains = valued
     return tuple(sorted(gains, key=lambda g: (-(g.shrunk or 0.0), -g.minutes, -g.points, g.name)))
+
+
+def _listed(gains: Iterable[Gain], now: _Team, s: ImpactSettings) -> tuple[Gain, ...]:
+    """The ``gains`` a list shows: each teammate's who has played ``min_games`` for the team
+    this season (``now``), with a shrunk value above 0."""
+    return tuple(
+        g
+        for g in gains
+        if now.games_played(g.person_id) >= s.min_games and (g.shrunk or 0.0) > _NOISE
+    )
+
+
+def listed(
+    gains: Iterable[Gain],
+    games: Sequence[NbaBoxScore],
+    team: str,
+    settings: ImpactSettings | None = None,
+) -> tuple[Gain, ...]:
+    """The ``gains`` the map would list for ``team``, in their order: each teammate's who has
+    played ``min_games`` for it in this season's ``games``, with a shrunk value above 0 (a
+    gain ranked by minutes, with no value, has none)."""
+    s = settings or ImpactSettings()
+    return _listed(gains, _Team(games, team, s.half_life_days), s)
 
 
 def _split(team: _Team, out: list[int]) -> _Split:
@@ -849,11 +873,7 @@ def standing_map(
             found = _two_seasons(now, past, team, roster, {pid: name}, s, spreads)
             mine, theirs = _split(now, [pid]), _split(past, [pid])
             learned = [g.person_id for g in found.gains]
-            listed = tuple(
-                g
-                for g in found.gains
-                if now.games_played(g.person_id) >= s.min_games and (g.shrunk or 0.0) > _NOISE
-            )[:top]
+            shown = _listed(found.gains, now, s)[:top]
             backups = _backups(((now, mine), (past, theirs)), pid, roster, learned, positions, s)
             sample = sum(
                 weight * min(len(split.without), len(split.with_))
@@ -867,9 +887,9 @@ def standing_map(
                     team=team,
                     found=replace(
                         found,
-                        gains=listed,
+                        gains=shown,
                         backups=backups,
-                        backups_first=bool(listed) and all(g.confidence == "low" for g in listed),
+                        backups_first=bool(shown) and all(g.confidence == "low" for g in shown),
                     ),
                     missed=len(mine.without),
                     played=len(mine.with_),

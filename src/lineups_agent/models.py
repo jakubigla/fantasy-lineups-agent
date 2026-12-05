@@ -437,7 +437,7 @@ class Gain:
     fta: float = 0.0
     # The 9-cat value of the deltas (each category over its spread across the league's
     # regulars), and that value shrunk by the sample (``engine.impact``), which ranks the
-    # gains. None when ranked by minutes: the box-score event's split of this season alone.
+    # gains. None when ranked by minutes (``engine.impact.beneficiaries`` without spreads).
     value: float | None = None
     shrunk: float | None = None
 
@@ -480,16 +480,24 @@ class Beneficiaries:
     # learned gain listed is of low confidence. One of no known position stays after them.
     backups_first: bool = False
 
-    def lines(self) -> tuple[str, ...]:
-        """One line per teammate, for Claude and the summary: the learned gains, then the
-        position backups; with ``backups_first``, those of a known position first."""
-        joined = " and ".join(self.out)
-        without = f"{joined}, each one's added up" if self.basis == "summed" else joined
-        learned = tuple(_gain_line(g, without) for g in self.gains)
+    def ordered(self) -> tuple[Gain | Backup, ...]:
+        """Every teammate listed, best first: the learned gains, then the position backups;
+        with ``backups_first``, those of a known position first."""
         first = tuple(b for b in self.backups if self.backups_first and b.position)
         after = tuple(b for b in self.backups if b not in first)
-        lead = tuple(_backup_line(b, joined) for b in first)
-        return lead + learned + tuple(_backup_line(b, joined) for b in after)
+        return first + self.gains + after
+
+    def line(self, teammate: Gain | Backup) -> str:
+        """One teammate's line, for Claude, the summary and the cockpit."""
+        joined = " and ".join(self.out)
+        if isinstance(teammate, Backup):
+            return _backup_line(teammate, joined)
+        without = f"{joined}, each one's added up" if self.basis == "summed" else joined
+        return _gain_line(teammate, without)
+
+    def lines(self) -> tuple[str, ...]:
+        """One line per teammate, in ``ordered``'s order."""
+        return tuple(self.line(x) for x in self.ordered())
 
 
 @dataclass(frozen=True)
