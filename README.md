@@ -116,18 +116,24 @@ Yahoo's reason. Ask Claude to *"open the dashboard"*, or run:
 uv run lineups dashboard             # opens your browser; --no-open prints the URL
 ```
 
-- **Home:** the night in a few figures (watch passes, adds, lineup changes, actions not judged
-  yet, leagues it could not read), then every league as a tile, roto first: the night's add
-  ("Added X, dropped Y") or why there was none, the next lineup change, and your agreement rate.
-- **A league's page:** for roto, the night's adds first, each with Claude's reason and what it
-  decided on (the add and the drop side by side with their ranks, % rostered, status and news,
-  the events, the posts it read), or the night's passes grouped by why they added nobody, and
-  the adds used against the cap; then the league's droppable list. For both kinds: the lineup
-  changes with a reason per move, the roster before and after and the problems the last pass
-  raised (rank floor, games-played pace), then the history of earlier actions. Press **Agree**
-  or **I'd do it differently**, with an optional note, on any action. A lineup the agent changes
-  after you judged it comes back as a new card.
-- **Who gains** (linked from home): the who-gains map by NBA team. For each regular, the
+- **Tonight (home):** a top bar with the modes, the daemon, Claude calls and Yahoo pages against
+  their caps, and any failing source; what needs you (the actions left to judge, with a link to
+  the first league to judge, a source down since when, a league it could not read); the night in
+  four figures; then every league as a row, roto first, filtered by All, Roto, H2H or To judge:
+  the night's add or why there was none, the next lineup change, and what is left to judge.
+  Leagues with nothing tonight are dimmed.
+- **A league's page:** tabs for Tonight, History and (roto) Droppable, with the adds used against
+  the cap, the last pass and the droppable list beside them. Tonight: for roto, each add as a
+  card (the player in against the player out, with their ranks, % rostered, status and news,
+  Claude's reason and the sources it cited, and what it acted on folded underneath), or why it
+  added nobody; then the lineup changes with a reason per move, the problems the last pass raised
+  (rank floor, games-played pace) and the whole roster folded. History: earlier actions, newest
+  first, each folded with its outcome. Press **Agree** or **I'd do it differently**, with an
+  optional note, on any action. A lineup the agent changes after you judged it comes back as a
+  new card.
+- **Who gains** (in the top bar): tonight's absences first (each linked to its team's map,
+  yours marked), then one NBA team at a time, picked from the team links, or a search for any
+  player across the map. For each regular, most games missed first, the
   teammates who gained most when he was out, by value (their 9-cat gain shrunk by its sample,
   the unshrunk value on hover), with minutes and the 9 categories, the games without and with
   him this season and last, and the confidence; then his position backups, each with its line

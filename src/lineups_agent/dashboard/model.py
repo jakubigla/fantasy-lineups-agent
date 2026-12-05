@@ -19,9 +19,13 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each post source's latest
   line that night, with its failures earlier that night.
+- Out tonight: the regulars the night's add calls saw out (``starter_out``, and
+  ``rostered_out`` on the owner's roto rosters, marked his), from each decision's ``inputs``.
 - Who gains (``who_gains``): the who-gains map (``gains_map``) by NBA team, each regular with
   his top teammates by value and his position backups, and the owner's hints
-  (``engine.hints``) beside them, read only.
+  (``engine.hints``) beside them, read only; the night's absences paired with their entries.
+- The pages' choices (``show``, ``tab``, ``team``, ``q``) are picked here: anything unknown is
+  the default.
 """
 
 from __future__ import annotations
@@ -74,6 +78,11 @@ PLAIN_REASONS = (
     ("adds in this league today, cap", "cap reached"),
     ("no source backs it", "no verified source"),
 )
+# Tonight's league filters, and a league page's tabs (droppable: roto only); the first is the
+# default.
+SHOWS = ("all", "roto", "h2h", "judge")
+TABS = ("tonight", "history", "droppable")
+ABSENCES = ("starter_out", "rostered_out")  # the event kinds of a regular out tonight
 Direction = Literal["sit", "start", "shift", "il"]
 # What became of an action: shadow only skipped the Yahoo step.
 Outcome = Literal["dry_run", "on_yahoo", "rejected", "unconfirmed", "not_sent"]
@@ -386,6 +395,36 @@ class LeagueView:
     def cards(self) -> tuple[Card, ...]:
         return (*self.adds, *self.lineup, *self.history)
 
+    @property
+    def quiet(self) -> bool:
+        """Nothing tonight: no add, no unread Yahoo page, no lineup change and nothing to
+        judge. Tonight's table dims its row."""
+        return not (self.adds or self.unread or self.lineup or self.rate.to_judge)
+
+    @property
+    def tabs(self) -> tuple[str, ...]:
+        return TABS if self.roto else TABS[:2]
+
+    def to_judge_on(self, tab: str, today: date) -> int:
+        """How many cards left to judge ``tab`` holds: Tonight its adds and lineups, History
+        the earlier ones (a night's add stays to judge the next day, under History)."""
+        cards = {TABS[0]: (*self.adds, *self.lineup), TABS[1]: self.history}.get(tab, ())
+        return sum(1 for c in cards if is_open(c, today))
+
+    def judge_tab(self, today: date) -> str:
+        """The tab holding the first card left to judge: History when only it holds one,
+        else Tonight."""
+        if self.to_judge_on(TABS[1], today) and not self.to_judge_on(TABS[0], today):
+            return TABS[1]
+        return TABS[0]
+
+    def tab(self, raw: str | None, today: date) -> str:
+        """The tab ``?tab=`` names, when this league has it; else Tonight while tonight's
+        Yahoo page could not be read (its card says why), else ``judge_tab``."""
+        if raw in self.tabs:
+            return raw
+        return TABS[0] if self.unread else self.judge_tab(today)
+
 
 @dataclass(frozen=True)
 class Night:
@@ -416,6 +455,8 @@ class SourceHealthView:
     earlier: tuple[SourceFailure, ...]  # latest first; never the latest line itself
     # Not read yet tonight (tonight's first pass stopped before it): the night before's line.
     carried: bool = False
+    # Failing: the pass it began failing at, after its last ok line; None when it is not.
+    since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -453,6 +494,17 @@ class Header:
 
 
 @dataclass(frozen=True)
+class Absence:
+    """A player the night's add calls saw out: a ``starter_out``, or a ``rostered_out`` on
+    the owner's own roto roster (``yours``)."""
+
+    player: str
+    team: str  # NBA.com's tricode
+    yours: bool
+    reason: str
+
+
+@dataclass(frozen=True)
 class Cockpit:
     header: Header
     cards: tuple[Card, ...]  # newest fantasy date first
@@ -464,15 +516,35 @@ class Cockpit:
     source_health: tuple[
         SourceHealthView, ...
     ] = ()  # the night's post sources, as the last pass read them
+    out_tonight: tuple[Absence, ...] = ()  # the owner's players first, then by team and name
 
     def card(self, key: str) -> Card | None:
         return next((c for c in self.cards if c.key == key), None)
+
+    def shown(self, show: str) -> tuple[LeagueView, ...]:
+        """The leagues a Tonight filter shows: every one, roto, H2H, or those with something
+        to judge."""
+        if show == "judge":
+            return tuple(v for v in self.leagues if v.rate.to_judge)
+        if show in ("roto", "h2h"):
+            return tuple(v for v in self.leagues if v.roto == (show == "roto"))
+        return self.leagues
+
+    def judge_split(self) -> tuple[int, int, int]:
+        """What is left to judge: adds, lineups, and in how many leagues."""
+        left = [c for c in self.cards if is_open(c, self.today)]
+        adds = sum(1 for c in left if c.kind == "add")
+        return adds, len(left) - adds, len({(c.account, c.league) for c in left})
+
+    def first_to_judge(self) -> LeagueView | None:
+        """The first league, in the page's order, with something left to judge."""
+        return next((v for v in self.leagues if v.rate.to_judge), None)
 
     def league(self, account: str, league: str) -> LeagueView | None:
         return next((v for v in self.leagues if (v.account, v.league) == (account, league)), None)
 
     def to_judge(self) -> int:
-        return sum(1 for c in self.cards if _open(c, self.today))
+        return sum(1 for c in self.cards if is_open(c, self.today))
 
 
 @dataclass(frozen=True)
@@ -492,6 +564,11 @@ class Snapshot:
     droppable: Sequence[Droppable] | None = ()
     adds_cap: int = ADDS_CAP
     on_ac: bool = True  # the Mac is on AC power now: a battery alert is over
+
+
+def pick_show(raw: str | None) -> str:
+    """Tonight's filter ``?show=``; anything unknown shows every league."""
+    return raw if raw in SHOWS else SHOWS[0]
 
 
 def snapshot(
@@ -523,7 +600,7 @@ def snapshot(
     )
 
 
-def _open(card: Card, today: date) -> bool:
+def is_open(card: Card, today: date) -> bool:
     """Still to judge: no verdict, and its fantasy date has not passed. A night's adds stay
     to judge through the next fantasy date: the owner judges them the morning after."""
     since = today - timedelta(days=1) if card.kind == "add" else today
@@ -572,7 +649,28 @@ def build(snap: Snapshot) -> Cockpit:
         now=snap.now.astimezone(tz),
         today=today,
         source_health=_source_health(events, night.fdate),
+        out_tonight=_out_tonight(events, night.fdate),
     )
+
+
+def _out_tonight(events: Sequence[dict], night: date | None) -> tuple[Absence, ...]:
+    """Each player out on ``night`` as the night's add calls saw him (the events in each
+    decision's ``inputs``), once: his, when any of them is a ``rostered_out``."""
+    tonight = night.isoformat() if night else None
+    found: dict[tuple[str, str], Absence] = {}
+    for e in events:
+        p = e["payload"]
+        if e["kind"] != "adds_decision" or p.get("fdate") != tonight:
+            continue
+        raw = p.get("inputs") if isinstance(p.get("inputs"), dict) else {}
+        for x in raw.get("events") or ():
+            if not isinstance(x, dict) or x.get("kind") not in ABSENCES or not x.get("player"):
+                continue
+            player, team = str(x["player"]), str(x.get("team") or "")
+            key = (normalize_name(player), team)
+            yours = x["kind"] == "rostered_out" or (key in found and found[key].yours)
+            found[key] = Absence(player, team, yours, str(x.get("reason") or ""))
+    return tuple(sorted(found.values(), key=lambda a: (not a.yours, a.team, a.player)))
 
 
 # -- leagues -------------------------------------------------------------------------------
@@ -642,12 +740,22 @@ def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHe
             key=lambda f: f.last,
             reverse=True,
         )
-        views.append(SourceHealthView(latest, at, tuple(earlier)))
+        views.append(SourceHealthView(latest, at, tuple(earlier), since=_since(seen, latest)))
     if lines:  # tonight has begun: a source not read yet keeps the night before's line
         for source, seen in _health_lines(passes, before).items():
             if source not in lines:
-                views.append(SourceHealthView(seen[-1][1], seen[-1][0], (), carried=True))
+                at, h = seen[-1]
+                since = at if h.failing else None
+                views.append(SourceHealthView(h, at, (), carried=True, since=since))
     return tuple(sorted(views, key=lambda v: v.at, reverse=True))
+
+
+def _since(seen: Sequence[tuple[datetime, SourceHealth]], latest: SourceHealth) -> datetime | None:
+    """When a failing source began failing: its first failing line after its last ok one."""
+    if not latest.failing:
+        return None
+    ok = max((i for i, (_, h) in enumerate(seen) if h.status == health.OK), default=-1)
+    return next((when for when, h in seen[ok + 1 :] if h.failing), None)
 
 
 def _health_lines(
@@ -1188,7 +1296,7 @@ def _rates(
         tally[0] += 1
         tally[1] += v.verdict == "agree"
     for c in cards:
-        if _open(c, today):
+        if is_open(c, today):
             judged[(c.account, c.league)][2] += 1
     return {(a, lg): Rate(a, lg, _name(names, a, lg), *t) for (a, lg), t in judged.items()}
 
@@ -1268,12 +1376,25 @@ class RegularView:
     entry: WhoGains  # his top teammates, best first, and his own sample
     hints: tuple[Hint, ...]  # the owner's, for him out
 
+    @property
+    def names(self) -> tuple[str, ...]:
+        """His name, then each teammate's the map lists for him: what a search matches."""
+        return (self.entry.player, *(x.name for x in self.entry.found.ordered()))
+
 
 @dataclass(frozen=True)
 class TeamGains:
     team: str
-    regulars: tuple[RegularView, ...]  # by name; none for a team without one
+    regulars: tuple[RegularView, ...]  # most games missed first; none for a team without one
     hints: tuple[Hint, ...]  # the owner's, for an out player who is no regular here
+
+
+@dataclass(frozen=True)
+class OutCard:
+    """A player out tonight, with his entry in the map; None when the map has none."""
+
+    absence: Absence
+    regular: RegularView | None
 
 
 @dataclass(frozen=True)
@@ -1286,6 +1407,32 @@ class GainsView:
     teams: tuple[TeamGains, ...]  # by team code
     unplaced: tuple[Hint, ...]  # hints the box scores don't place on a team yet
     hints_unreadable: bool  # the hints file could not be read
+    out_tonight: tuple[OutCard, ...] = ()
+
+    def team(self, raw: str | None) -> TeamGains | None:
+        """The team ``?team=`` names; else the first out-tonight player's, else the first."""
+        by = {t.team: t for t in self.teams}
+        if raw in by:
+            return by[raw]
+        out = next((o.absence.team for o in self.out_tonight if o.absence.team in by), None)
+        return by[out] if out else next(iter(by.values()), None)
+
+    def search(self, q: str) -> tuple[tuple[str, RegularView], ...]:
+        """Each regular, in every team, whose name or a listed teammate's holds ``q``."""
+        key = normalize_name(q)
+        if not key:
+            return ()
+        return tuple(
+            (t.team, r)
+            for t in self.teams
+            for r in t.regulars
+            if any(key in normalize_name(n) for n in r.names)
+        )
+
+
+def _missed_first(r: RegularView) -> tuple:
+    e = r.entry
+    return (-e.missed, -e.past_missed, normalize_name(e.player))
 
 
 def who_gains(
@@ -1293,10 +1440,12 @@ def who_gains(
     rosters: Mapping[str, Iterable[str]],
     hints: Sequence[Hint] | None,
     tz: ZoneInfo,
+    absences: Sequence[Absence] = (),
 ) -> GainsView:
     """The map's ``rows`` (None: unreadable) by team, every team the ``rosters`` (each
     player's teams now) or a hint names, and the ``hints`` in force (None: unreadable), each
-    under the regular it is for, else under its team, else unplaced."""
+    under the regular it is for, else under its team, else unplaced. Each of the night's
+    ``absences`` comes with his entry, matched by name and team."""
     owner = list(hints or ())
     teams: dict[str, list[RegularView]] = {t: [] for ts in rosters.values() for t in ts}
     for h in owner:
@@ -1313,6 +1462,9 @@ def who_gains(
         placed.update(h.id for h in mine)
         teams.setdefault(e.team, []).append(RegularView(e, mine))
     latest = max((r.computed_at for r in rows or ()), default=None)
+    entries = {
+        (normalize_name(r.entry.player), team): r for team, regs in teams.items() for r in regs
+    }
     return GainsView(
         built=bool(rows),
         unreadable=rows is None,
@@ -1320,11 +1472,14 @@ def who_gains(
         teams=tuple(
             TeamGains(
                 team,
-                tuple(sorted(regs, key=lambda r: normalize_name(r.entry.player))),
+                tuple(sorted(regs, key=_missed_first)),
                 tuple(h for h in owner if h.team == team and h.id not in placed),
             )
             for team, regs in sorted(teams.items())
         ),
         unplaced=tuple(h for h in owner if h.team is None),
         hints_unreadable=hints is None,
+        out_tonight=tuple(
+            OutCard(a, entries.get((normalize_name(a.player), a.team))) for a in absences
+        ),
     )

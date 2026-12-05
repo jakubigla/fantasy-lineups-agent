@@ -3,11 +3,12 @@
 - It binds 127.0.0.1 on a free port. ``/open?token=<token>`` sets an HttpOnly, SameSite=Strict
   cookie and redirects to ``/``; every other request needs that cookie and a Host of
   ``127.0.0.1:<port>`` or ``localhost:<port>``, else 403.
-- Pages: ``/`` (every league), ``/league/<account>/<league>`` (one league, 404 for one it
-  does not know) and ``/gains`` (who gains when a regular is out); the old ``/saved`` and
-  ``/leagues`` redirect home.
+- Pages: ``/`` (tonight; ``?show=`` filters the leagues), ``/league/<account>/<league>`` (one
+  league, ``?tab=``; 404 for one it does not know) and ``/gains`` (who gains when a regular is
+  out; ``?team=``, ``?q=``, ``?open=``); the old ``/saved`` and ``/leagues`` redirect home.
+  The model picks each choice, and anything unknown is its default.
 - Verdicts are form POSTs to ``/verdict`` with a redirect back to the page they came from,
-  only ever a page of this server.
+  only ever a page of this server (a league page keeps its tab).
 - Its state (pid, port, token, started) goes to ``paths.dashboard_file()``; it exits after
   ``IDLE_S`` without a request. It runs in its own process, never inside the daemon.
 """
@@ -22,7 +23,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from http import HTTPStatus
@@ -45,6 +46,7 @@ IDLE_S = 2 * 3600
 COOKIE = "lineups_cockpit"
 PING = b"lineups-cockpit"
 MAX_FORM = 4096
+MAX_QUERY = 100  # a search's length
 GONE = ("/saved", "/leagues")  # earlier pages, now home and the league pages
 LEAGUE_PATH = re.compile(rf"/league/({'|'.join(model.ACCOUNTS)})/([0-9]+)")
 
@@ -135,9 +137,9 @@ def load_cockpit(now: datetime) -> model.Cockpit:
     return model.build(snap)
 
 
-def load_gains(now: datetime) -> model.GainsView:
-    """The who-gains map and the owner's hints in force, as they are now. Read only: the
-    hints are not retired here (the chat does that)."""
+def load_gains(now: datetime, absences: Sequence[model.Absence] = ()) -> model.GainsView:
+    """The who-gains map and the owner's hints in force, as they are now, with the night's
+    ``absences``. Read only: the hints are not retired here (the chat does that)."""
     cfg = _settings()
     rows: list[MapRow] | None
     try:
@@ -150,7 +152,7 @@ def load_gains(now: datetime) -> model.GainsView:
         hints = HintStore(paths.hints_file()).all(now.astimezone(cfg.fantasy_tz).date())
     except Exception:  # noqa: BLE001 - the page says so
         hints = None
-    return model.who_gains(rows, rosters, hints, cfg.tz)
+    return model.who_gains(rows, rosters, hints, cfg.tz, absences)
 
 
 def save_verdict(v: Verdict) -> None:
@@ -264,16 +266,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         cockpit = load_cockpit(self.server.now())
         nonce = _nonce()
+        query = parse_qs(url.query)
+
+        def arg(name: str) -> str:
+            return query.get(name, [""])[0][:MAX_QUERY]
+
         if match is not None:
             league = cockpit.league(*match.groups())
             if league is None:
                 self._message(HTTPStatus.NOT_FOUND, "Not found", _NO_LEAGUE)
                 return
-            body = render.league(cockpit, league, back=url.path, nonce=nonce)
+            body = render.league(cockpit, league, back=url.path, nonce=nonce, tab=arg("tab"))
         elif url.path == "/gains":
-            body = render.gains(cockpit, load_gains(self.server.now()), nonce=nonce)
+            g = load_gains(self.server.now(), cockpit.out_tonight)
+            body = render.gains(
+                cockpit, g, nonce=nonce, team=arg("team"), q=arg("q"), open_=arg("open")
+            )
         else:
-            body = render.home(cockpit, nonce=nonce)
+            body = render.home(cockpit, nonce=nonce, show=arg("show"))
         self._send(HTTPStatus.OK, body, nonce=nonce)
 
     def _open(self, query: str) -> None:
@@ -332,12 +342,16 @@ def _nonce() -> str:
 
 
 def _back(raw: str) -> str:
-    """A redirect target on this server only: one of its pages, by path alone."""
+    """A redirect target on this server only: one of its pages, by path alone, but for a
+    league page's tab."""
     url = urlsplit(raw)
     if url.scheme or url.netloc:
         return "/"
-    if url.path == "/" or LEAGUE_PATH.fullmatch(url.path):
+    if url.path == "/":
         return url.path
+    if LEAGUE_PATH.fullmatch(url.path):
+        tab = parse_qs(url.query).get("tab", [""])[0]
+        return f"{url.path}?tab={tab}" if tab in model.TABS else url.path
     return "/"
 
 
