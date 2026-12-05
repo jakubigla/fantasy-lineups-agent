@@ -126,7 +126,7 @@ def normalize_host(host: str | None) -> str:
     return (host or "").lower().removesuffix(".")
 
 
-def _decode_fully(text: str) -> str | None:
+def decode_fully(text: str) -> str | None:
     """Percent-decode until stable so %2564 cannot hide a pattern; None if it never settles."""
     for _ in range(MAX_DECODE_ROUNDS):
         decoded = unquote(text)
@@ -210,7 +210,7 @@ def is_alarming(req: RequestInfo, rules: GuardRules, *, top_frame: bool) -> bool
     except Exception:  # noqa: BLE001 - an unparsable URL is suspicious only up top
         return bool(req.is_navigation and top_frame)
     if host == rules.post_host:
-        path, query = _decode_fully(parts.path), _decode_fully(parts.query)
+        path, query = decode_fully(parts.path), decode_fully(parts.query)
         if path is None or query is None:
             return True
         target = path.lower() + ("?" + query.lower() if query else "")
@@ -262,8 +262,8 @@ def _decide(
     if scheme != "https":
         return _deny("Yahoo requests must use https")
 
-    decoded_path = _decode_fully(parts.path)
-    decoded_query = _decode_fully(parts.query)
+    decoded_path = decode_fully(parts.path)
+    decoded_query = decode_fully(parts.query)
     if decoded_path is None or decoded_query is None:
         return _deny("URL percent-encoding does not decode to a stable form")
 

@@ -373,6 +373,22 @@ def test_status_prints_the_last_watch_pass(capsys, counts, leagues):
     ) in capsys.readouterr().out
 
 
+def test_status_says_how_the_last_passs_bbm_read_went(capsys):
+    from lineups_agent.state import StateStore
+
+    st = StateStore(paths.state_db())
+    last = '{"at": "2026-12-03T02:14:00+01:00", "result": "ok", "leagues": 1, "adds": 0'
+    st.set_value("adds:last_pass", last + "}")
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert "adds BBM" not in capsys.readouterr().out  # no read asked for
+    st = StateStore(paths.state_db())
+    st.set_value("adds:last_pass", last + ', "bbm": "needs login: run `lineups login bbm`"}')
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert "adds BBM:  needs login: run `lineups login bbm`" in capsys.readouterr().out
+
+
 def test_status_prints_the_watch_passes_pages_today_and_the_lineups_reserve(capsys, monkeypatch):
     from lineups_agent import chat_server as cs
     from lineups_agent.state import StateStore, watch_pages

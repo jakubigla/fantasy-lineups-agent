@@ -479,6 +479,24 @@ def test_login_opens_plain_chrome_on_the_account_profile(chrome_env, capsys):
     assert "Login session saved" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("tty", [True, False])
+def test_login_bbm_opens_basketball_monsters_login_on_its_own_profile(chrome_env, capsys, tty):
+    binary, launched, _ = chrome_env
+    assert login_mod.login("bbm", stdin_is_tty=tty, read_line=lambda _: None) == 0
+    [proc] = launched
+    assert proc.argv[1] == f"--user-data-dir={paths.profile_dir('bbm')}"
+    assert proc.argv[-1] == "https://basketballmonster.com/login.aspx"
+    assert "yahoo" not in " ".join(proc.argv)
+    assert "Log into Basketball Monster in the Chrome window" in capsys.readouterr().out
+
+
+def test_cli_login_takes_the_bbm_profile(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "login", lambda account: seen.append(account) or 0)
+    assert cli.main(["login", "bbm"]) == 0
+    assert seen == ["bbm"]
+
+
 def test_login_missing_chrome_exits_1(home, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("LINEUPS_AGENT_CHROME", str(tmp_path / "no-such-chrome"))
     monkeypatch.setattr(
@@ -4892,3 +4910,273 @@ def test_other_navigation_errors_do_not_wait():
     with pytest.raises(FetchFailed), session._navigation():
         raise PlaywrightError("net::ERR_CONNECTION_RESET")
     assert page.waited == []
+
+
+# -- the bbm profile (#75): Basketball Monster, read-only but for projection postbacks ------
+
+BBM_DAILY = "https://basketballmonster.com/dailyprojections.aspx"
+BBM_ROS = "https://basketballmonster.com/Projections.aspx"
+
+
+def bbm_session(**kw) -> BrowserSession:
+    kw.setdefault("daily_pages", 40)
+    return BrowserSession("bbm", frozenset(), FAST, **kw)
+
+
+@pytest.mark.parametrize(
+    "kw", [{"daily_pages": None}, {"adds_mode": "live"}, {"adds_mode": "shadow"}]
+)
+def test_the_bbm_profile_needs_its_own_page_cap_and_never_an_adds_mode(kw):
+    with pytest.raises(ValueError, match="bbm profile"):
+        bbm_session(**kw)
+
+
+def test_the_bbm_route_hook_lets_out_basketball_monster_reads_only():
+    blocked = []
+    session = bbm_session(on_block=lambda *b: blocked.append(b))
+    assert route_once(session, _FakeRequest(BBM_DAILY)) == ["fallback"]
+    assert route_once(session, _FakeRequest(TEAM_URL)) == ["abort:blockedbyclient"]
+    [(method, url, reason, alarming)] = blocked
+    assert (method, url, alarming) == ("GET", TEAM_URL, True)  # a top-frame load off BBM
+    assert "foreign host" in reason
+
+
+def test_the_bbm_route_hook_judges_a_postback_by_the_bbm_rules():
+    session = bbm_session(on_block=lambda *b: None)
+    body = urlencode([("__EVENTTARGET", "PlayerFilterControl"), ("__VIEWSTATE", "x")])
+    ok = _FakeRequest(BBM_DAILY, "POST", post_data=body)
+    assert route_once(session, ok) == ["fallback"]
+    stray = _FakeRequest(BBM_DAILY, "POST", post_data=body + "&SaveButton=1")
+    assert route_once(session, stray) == ["abort:blockedbyclient"]
+    framed = _FakeRequest(BBM_DAILY, "POST", post_data=body, frame=SUBFRAME)
+    assert route_once(session, framed) == ["abort:blockedbyclient"]
+
+
+def test_a_bbm_session_never_lets_out_a_yahoo_write_whatever_is_armed():
+    """No Yahoo grant reaches the bbm guard: an armed add page, a registered and loading
+    add/drop, a lineup save, each still a foreign host; and it never registers one."""
+    blocked = []
+    session = bbm_session(on_block=lambda *b: blocked.append(b))
+    session._armed_add_page = ADD_PAGE_URL
+    session._armed_add_drop = session._loading_add_drop = PAIR
+    assert route_once(session, _FakeRequest(ADD_PAGE_URL)) == ["abort:blockedbyclient"]
+    add_drop = _FakeRequest(ADD_POST_URL, "POST", post_data=ADD_DROP_BODY, headers=FORM_HEADERS)
+    assert route_once(session, add_drop) == ["abort:blockedbyclient"]
+    save = _FakeRequest(TEAM_URL, "POST", post_data="ret=sv", headers=FORM_HEADERS)
+    assert route_once(session, save) == ["abort:blockedbyclient"]
+    assert all("foreign host" in b[2] for b in blocked) and len(blocked) == 3
+    with pytest.raises(ValueError, match="never adds or drops"):
+        session.expect_add_drop("2902", ADD, DROP)
+
+
+def test_a_yahoo_profile_never_lets_out_basketball_monster():
+    blocked = []
+    session = BrowserSession("roto", OWN, FAST, lambda *b: blocked.append(b))
+    assert route_once(session, _FakeRequest(BBM_DAILY)) == ["abort:blockedbyclient"]
+    assert "foreign host" in blocked[0][2]
+
+
+def test_the_bbm_hop_guard_denies_a_hop_to_yahoo_and_lets_a_bbm_read_on():
+    session = bbm_session()
+    methods, _, blocked = pause(paused(TEAM_URL), session=session)
+    assert methods == [FAIL] and "foreign host" in blocked[0][2]
+    assert blocked[0][3] is True  # the top frame sent off Basketball Monster
+    methods, sent, _ = pause(paused(BBM_ROS), session=bbm_session())
+    assert methods == [CONTINUE] and sent == [("GET", BBM_ROS)]
+
+
+def test_the_bbm_hop_guard_judges_a_first_request_and_a_preflight_by_the_bbm_rules():
+    session = bbm_session()
+    assert pause(first_request(BBM_DAILY), session=session)[0] == [CONTINUE]
+    methods, _, blocked = pause(
+        first_request(TEAM_URL, "OPTIONS", headers=PREFLIGHT, network_id="n9"), session=session
+    )
+    assert methods == [FAIL] and blocked[0][2].startswith("preflight: foreign host")
+
+
+def test_a_bbm_chain_through_a_yahoo_page_fails_and_one_through_its_login_needs_login():
+    with pytest.raises(FetchFailed, match="unsafe redirect"):
+        bbm_session()._check_redirects(chain(("GET", BBM_DAILY), ("GET", TEAM_URL)))
+    login = "https://basketballmonster.com/login.aspx?ReturnUrl=%2fdailyprojections.aspx"
+    with pytest.raises(NeedsLogin, match="bbm needs login"):
+        bbm_session()._check_redirects(chain(("GET", BBM_DAILY), ("GET", login)))
+    bbm_session()._check_redirects(
+        chain(("GET", "https://www.basketballmonster.com/"), ("GET", BBM_DAILY))
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "page", "reason"),
+    [
+        ("https://basketballmonster.com/Login.aspx", "<p>sign in</p>", "redirected to login"),
+        (BBM_DAILY, "<p>Projections are Available with a membership</p>", "logged out"),
+        (BBM_DAILY, "<p>Please verify you are human</p>", "captcha"),
+        (BBM_DAILY, "<table><th>Name</th></table>", None),
+    ],
+)
+def test_a_bbm_page_tells_when_the_profile_is_logged_out(url, page, reason):
+    problem = bbm_session()._auth_problem(url, page)
+    assert (problem is None) if reason is None else (reason in problem)
+    # the Yahoo profiles keep Yahoo's checks
+    assert BrowserSession("roto", OWN, FAST)._auth_problem(TEAM_URL, page) == (
+        "captcha" if reason == "captcha" else None
+    )
+
+
+def test_the_bbm_profile_spends_its_own_daily_page_cap():
+    counts = InMemoryPageCounter()
+    session = bbm_session(daily_pages=2, page_counter=counts)
+    session._pace()
+    session._last_load = None
+    session._pace()
+    session._last_load = None
+    with pytest.raises(PageBudgetExceeded, match="bbm: daily page budget"):
+        session._pace()
+    assert counts("roto") == 1  # the Yahoo profiles count apart
+
+
+class _PostbackPage:
+    """The page and the load under ``postback``: records each script and navigation."""
+
+    def __init__(self, session: BrowserSession, url: str, *, status=200, fail_on=None):
+        self.url, self.status, self.fail_on = url, status, fail_on
+        self.log: list = []
+        session._page, session._load = self, self._load
+        session.fetch = lambda url: (self.log.append(("fetch", url)), setattr(self, "url", url))
+
+    def evaluate(self, script, arg):
+        if self.fail_on is not None and arg == self.fail_on:
+            raise PlaywrightError("value x not accepted by GAMEDATE")
+        self.log.append((script, arg))
+
+    @contextmanager
+    def expect_navigation(self, wait_until):
+        yield SimpleNamespace(value="response")
+        self.log.append(("navigated", wait_until))
+
+    def _load(self, url, navigate):
+        self.log.append(("load", url, navigate()))
+        return self.status, f"page {url}"
+
+
+def test_postback_sets_only_the_asked_fields_and_posts_back_once():
+    session = bbm_session()
+    page = _PostbackPage(session, BBM_DAILY)
+    select = {"GAMEDATE": "2026-11-25", "PlayerFilterControl": "AllPlayers"}
+    assert session.postback(BBM_DAILY, "PlayerFilterControl", select) == f"page {BBM_DAILY}"
+    assert page.log == [
+        (session_mod.SET_POSTBACK_FIELD_JS, ["GAMEDATE", "2026-11-25"]),
+        (session_mod.SET_POSTBACK_FIELD_JS, ["PlayerFilterControl", "AllPlayers"]),
+        (session_mod.POSTBACK_JS, "PlayerFilterControl"),
+        ("navigated", "domcontentloaded"),
+        ("load", BBM_DAILY, "response"),
+    ]
+
+
+def test_postback_loads_the_page_first_when_the_browser_is_elsewhere():
+    session = bbm_session()
+    page = _PostbackPage(session, "about:blank")
+    session.postback(BBM_ROS, "pageTitleRowLeague", {"pageTitleRowLeague": "703"})
+    assert page.log[0] == ("fetch", BBM_ROS)
+
+
+@pytest.mark.parametrize(
+    ("target", "select", "why"),
+    [
+        ("DarkToggle", {}, "event target"),
+        ("DateNextButton", {}, "event target"),  # a button, never fired by the session
+        ("PlayerFilterControl", {"__EVENTARGUMENT": "x"}, "may not be set"),
+        ("PlayerFilterControl", {"TeamFilterControl": "BOS"}, "may not be set"),
+    ],
+)
+def test_postback_refuses_an_unapproved_target_or_field_before_touching_the_page(
+    target, select, why
+):
+    session = bbm_session()
+    page = _PostbackPage(session, BBM_DAILY)
+    with pytest.raises(FetchFailed, match=why):
+        session.postback(BBM_DAILY, target, select)
+    assert page.log == []
+
+
+def test_postback_is_the_bbm_profiles_only():
+    with pytest.raises(ValueError, match="never posts back"):
+        BrowserSession("roto", OWN, FAST).postback(BBM_DAILY, "PlayerFilterControl")
+
+
+def test_postback_fails_when_the_page_refuses_a_value_or_answers_an_error():
+    session = bbm_session()
+    page = _PostbackPage(session, BBM_DAILY, fail_on=["GAMEDATE", "bad"])
+    with pytest.raises(FetchFailed, match="postback field"):
+        session.postback(BBM_DAILY, "PlayerFilterControl", {"GAMEDATE": "bad"})
+    assert page.log == []  # nothing posted
+    session = bbm_session()
+    _PostbackPage(session, BBM_DAILY, status=500)
+    with pytest.raises(FetchFailed, match="500"):
+        session.postback(BBM_DAILY, "PlayerFilterControl")
+
+
+BBM_FORM_PAGE = """<!doctype html><html><body>
+<form id="form1" method="post" action="./dailyprojections.aspx">
+<input type="hidden" name="__EVENTTARGET" value="">
+<input type="hidden" name="__EVENTARGUMENT" value="">
+<input type="hidden" name="__VIEWSTATE" value="X">
+<input type="date" name="GAMEDATE" value="2026-11-25">
+<select name="PlayerFilterControl" onchange="__doPostBack('PlayerFilterControl','')">
+<option value="AvailableAndMyPlayers" selected>Top</option>
+<option value="AllPlayers">All</option></select>
+EXTRA
+</form>
+<script>
+function __doPostBack(target, argument) {
+  const form = document.getElementById('form1');
+  form.__EVENTTARGET.value = target;
+  form.__EVENTARGUMENT.value = argument;
+  form.submit();
+}
+fetch('https://basketball.fantasysports.yahoo.com/nba/51006/9');
+</script></body></html>"""
+
+
+@pytest.mark.browser
+def test_browser_a_bbm_postback_leaves_and_the_page_cannot_reach_yahoo(home, proxy):
+    stub = Stub({BBM_DAILY: html(BBM_FORM_PAGE.replace("EXTRA", ""))})
+    blocks: list = []
+    with open_session(stub, proxy, blocks, account="bbm", daily_pages=10) as session:
+        session.fetch(BBM_DAILY)
+        session.postback(BBM_DAILY, "PlayerFilterControl", {"PlayerFilterControl": "AllPlayers"})
+        pump_until(session, lambda: len(blocks) >= 2)
+    [(url, body, _)] = stub.posts
+    assert url == BBM_DAILY
+    form = parse_qs(body, keep_blank_values=True)
+    assert form["__EVENTTARGET"] == ["PlayerFilterControl"]
+    assert form["PlayerFilterControl"] == ["AllPlayers"]
+    assert form["GAMEDATE"] == ["2026-11-25"]  # posted as the page rendered it
+    assert not any("yahoo" in s for s in stub.seen)  # the page's fetch never left
+    assert {(m, u) for m, u, _ in blocks} >= {("GET", TEAM_URL)}
+
+
+@pytest.mark.browser
+def test_browser_a_bbm_postback_with_a_field_outside_the_list_never_leaves(home, proxy):
+    extra = '<input type="hidden" name="SaveButton" value="Save">'
+    stub = Stub({BBM_DAILY: html(BBM_FORM_PAGE.replace("EXTRA", extra))})
+    blocks: list = []
+    with open_session(stub, proxy, blocks, account="bbm", daily_pages=10) as session:
+        session.fetch(BBM_DAILY)
+        with pytest.raises(FetchFailed, match="blocked by guard"):
+            session.postback(BBM_DAILY, "PlayerFilterControl")
+    assert stub.posts == []
+    assert any(m == "POST" and "savebutton" in reason for m, _, reason in blocks)
+
+
+def test_a_bbm_load_of_a_logged_out_page_needs_login():
+    session = bbm_session()
+    response = chain(("GET", BBM_DAILY))
+    response.url, response.status = BBM_DAILY, 200
+    session._page = SimpleNamespace(
+        url=BBM_DAILY,
+        wait_for_load_state=lambda state: None,
+        content=lambda: "<p>Projections are available with a membership</p>",
+    )
+    with pytest.raises(NeedsLogin, match="logged out of Basketball Monster"):
+        session._load(BBM_DAILY, lambda: response)

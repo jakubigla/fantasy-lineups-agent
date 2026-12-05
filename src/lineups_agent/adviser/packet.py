@@ -6,11 +6,16 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
+from lineups_agent.bbm.identity import match_all
 from lineups_agent.engine.adds import Candidate
 from lineups_agent.engine.notes import Note
 from lineups_agent.models import (
     BENCH,
     IL_SLOTS,
+    AnalystTag,
+    BbmLine,
+    BbmProjections,
+    BbmRow,
     Event,
     LeagueInfo,
     LinkedPost,
@@ -26,6 +31,7 @@ __all__ = [
     "MAX_POST_FIELD_CHARS",
     "MAX_POST_CHARS",
     "POSTS_NOTE",
+    "PROJECTIONS_NOTE",
     "PacketItem",
     "build_add_packet",
     "build_packet",
@@ -192,6 +198,63 @@ def _post(lp: LinkedPost) -> dict:
     }
 
 
+PROJECTIONS_NOTE = (
+    "bbm_today and bbm_ros: Basketball Monster's projected stats and minutes, the same in "
+    "every league, read at read_at. games: in the scope (today 0: no game; ros: games left); "
+    "minutes: BBM's projected minutes; line: per game. Cite one as kind projection with its "
+    "ref."
+)
+MAX_TAG_CHARS = 200  # an analyst's note, as BBM's tooltip gives it
+# A projection's scope as its ref and the packet name it: today's game, rest of season.
+SCOPES = (("today", "bbm_today"), ("ros", "bbm_ros"))
+
+
+def _line(line: BbmLine) -> str:
+    return (
+        f"{line.pts:g} pts, {line.tpm:g} 3pm, {line.reb:g} reb, {line.ast:g} ast, "
+        f"{line.stl:g} stl, {line.blk:g} blk, {line.to:g} to, "
+        f"{line.fg_pct:.1%} fg on {line.fga:g} fga, {line.ft_pct:.1%} ft on {line.fta:g} fta"
+    )
+
+
+def _tag(t: AnalystTag) -> str:
+    text = f"{t.analyst}: {t.tag}" if t.tag else t.analyst
+    return f"{text} ({t.note})"[:MAX_TAG_CHARS] if t.note else text
+
+
+def _projection(row: BbmRow, ref: str, at: datetime) -> dict:
+    out: dict = {
+        "ref": ref,
+        "read_at": at.isoformat(),
+        "games": row.games,
+        "minutes": row.minutes,
+        "line": _line(row.line),
+    }
+    if row.status:
+        out["status"] = row.status
+    if row.tags:
+        out["tags"] = [_tag(t) for t in row.tags]
+    return out
+
+
+def _projections(
+    players: Sequence[tuple[str, str, str]], bbm: BbmProjections
+) -> list[dict[str, dict]]:
+    """``bbm_today`` and ``bbm_ros`` for each ``(Yahoo id, name, team)`` of ``players``,
+    each where BBM's page matched him by name and team, all the packet's players together
+    (``bbm.identity.match_all``: no player takes another's row); none for a page not read
+    or a player unmatched."""
+    pages = {"today": (bbm.today, bbm.today_at), "ros": (bbm.ros, bbm.ros_at)}
+    out: list[dict[str, dict]] = [{} for _ in players]
+    for scope, key in SCOPES:
+        rows, at = pages[scope]
+        matched = match_all([(name, team) for _, name, team in players], rows)
+        for entry, (player_id, _, _), row in zip(out, players, matched, strict=True):
+            if row is not None and at is not None:
+                entry[key] = _projection(row, f"{player_id}:{scope}", at)
+    return out
+
+
 def build_add_packet(
     candidates: Sequence[Candidate],
     droppable: Sequence[RosterRow],
@@ -201,6 +264,7 @@ def build_add_packet(
     standings: Mapping[str, object] | None = None,
     *,
     added_tonight: Mapping[str, Sequence[str]] | None = None,
+    projections: BbmProjections | None = None,
 ) -> dict:
     """The add decision's packet for one roto league. It names no league, neither its id
     nor its name: the call has web access, and the caller knows which league it is.
@@ -210,19 +274,42 @@ def build_add_packet(
     ``MAX_POSTS`` are passed on, each cut to ``MAX_POST_CHARS``, under ``POSTS_NOTE``.
     ``standings``: the league's category standings, when known. ``added_tonight``: event key
     -> the players this league already added tonight for that event (players' names only,
-    never the league's), shown on the event as ``added_tonight``.
+    never the league's), shown on the event as ``added_tonight``. ``projections``: what the
+    pass read of Basketball Monster, None when it read nothing: each candidate and droppable
+    player BBM lists gets ``bbm_today`` and ``bbm_ros``, each with its ``ref`` (``<Yahoo
+    id>:today`` / ``:ros``), listed in ``projections`` for ``check_sources``, under
+    ``PROJECTIONS_NOTE``.
     """
     events = {e.key: e for c in candidates for e in c.events}
     added = added_tonight or {}
+    bbm = projections or BbmProjections()  # none read: no player gets one
+    projected = _projections(
+        [(c.agent.yahoo_id, c.agent.name, c.agent.nba_team) for c in candidates]
+        + [(r.yahoo_id, r.name, r.nba_team) for r in droppable],
+        bbm,
+    )
+    split = len(candidates)
+    offered = [
+        {**_add_candidate(c), **p} for c, p in zip(candidates, projected[:split], strict=True)
+    ]
+    drops = [{**_droppable(r), **p} for r, p in zip(droppable, projected[split:], strict=True)]
     packet: dict = {
         "generated_at": now.isoformat(),
         "events": [_event(e, added.get(e.key, ())) for e in events.values()],
-        "candidates": [_add_candidate(c) for c in candidates],
-        "droppable": [_droppable(r) for r in droppable],
+        "candidates": offered,
+        "droppable": drops,
         "open_spot": open_spot,
         "posts_note": POSTS_NOTE,
         "posts": [_post(p) for p in posts[:MAX_POSTS]],
     }
+    if projections is not None:
+        packet["projections_note"] = PROJECTIONS_NOTE
+        packet["projections"] = [
+            {"ref": p[key]["ref"], "player": p["name"], "scope": scope}
+            for p in (*offered, *drops)
+            for scope, key in SCOPES
+            if key in p
+        ]
     if standings:
         packet["standings"] = dict(standings)
     return packet

@@ -427,6 +427,25 @@ def test_a_side_claude_did_not_see_and_unknown_figures_read_as_dashes():
     assert "<dt>Rostered</dt><dd>–</dd>" in league(view(adds=(add(inputs=inputs(add=unknown)),)))
 
 
+def test_each_side_shows_its_bbm_today_and_rest_of_season_with_the_read_time():
+    today = model.BbmView("today", 33.0, "14.2 pts <3pm>", NOW, ("Josh: <Buy>",))
+    ros = model.BbmView("ros", None, "9.1 pts", None)
+    i = inputs(add=side(bbm=(today, ros)), drop=side(name="Player I", bbm=(ros,)))
+    body = league(view(adds=(add(inputs=i),)))
+    matchup = body.split('<div class="matchup">')[1].split('<div class="evidence">')[0]
+    assert (
+        '<span class="dim">BBM today</span> <span class="num">33 min</span>:'
+        ' 14.2 pts &lt;3pm&gt; <span class="dim">read 13:00</span>'
+        ' <span class="dim">Josh: &lt;Buy&gt;</span>'
+    ) in matchup
+    assert matchup.count('<span class="dim">BBM rest of season</span>') == 2
+    assert '<span class="dim">BBM rest of season</span>: 9.1 pts</p>' in matchup
+    bbm_lines = [x.split("</p>")[0] for x in matchup.split('<p class="line bbm">')[1:]]
+    assert len(bbm_lines) == 3  # BBM's value and rank are one league's: never on the card
+    assert not any(w in x for x in bbm_lines for w in ("value", "rank"))
+    assert "BBM" not in league(view(adds=(add(inputs=inputs()),)))
+
+
 def source(**over) -> model.SourceView:
     s = model.SourceView(
         kind="post", verified=True, by="Analyst", at=NOW, says="J is <out>",

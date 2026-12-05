@@ -67,12 +67,12 @@ from lineups_agent.browser.session import (
     NeedsLogin,
     PageBudgetExceeded,
 )
-from lineups_agent.config import AddsMode, Config, load_config
+from lineups_agent.config import AddsConfig, AddsMode, Config, load_config
 from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.models import LeagueInfo, TeamPage
 from lineups_agent.notify import Alerts, write_summary
-from lineups_agent.paths import Account
+from lineups_agent.paths import BBM, Account, Profile
 from lineups_agent.power import Caffeinate, on_ac_power
 from lineups_agent.runner import LeagueOutcome
 from lineups_agent.scheduler import (
@@ -144,7 +144,7 @@ class GuardBlocks:
         self._routine: dict[str, Counter[str]] = {}
         self._alarming: dict[str, list[dict]] = {}
 
-    def recorder(self, account: Account) -> BlockSink:
+    def recorder(self, account: Profile) -> BlockSink:
         def record(method: str, url: str, reason: str, alarming: bool) -> None:
             if alarming:
                 queue = self._alarming.setdefault(account, [])
@@ -159,13 +159,13 @@ class GuardBlocks:
 
         return record
 
-    def drain(self, account: Account) -> tuple[Counter[str], list[dict]]:
+    def drain(self, account: Profile) -> tuple[Counter[str], list[dict]]:
         return self._routine.pop(account, Counter()), self._alarming.pop(account, [])
 
 
 def flush_blocks(
     blocks: GuardBlocks,
-    account: Account,
+    account: Profile,
     log: Callable[[str, dict], None],
     alert: Callable[[str, str, str], None],
 ) -> None:
@@ -199,16 +199,16 @@ class RequestLog:
     only appends."""
 
     def __init__(self) -> None:
-        self._open: dict[Account, list[tuple[str, str, str]]] = {}
+        self._open: dict[Profile, list[tuple[str, str, str]]] = {}
 
-    def sent(self, account: Account) -> Callable[[str, str], None]:
+    def sent(self, account: Profile) -> Callable[[str, str], None]:
         def record(method: str, url: str) -> None:
             if (entries := self._open.get(account)) is not None:
                 entries.append((method, url, "sent"))
 
         return record
 
-    def blocked(self, account: Account) -> BlockSink:
+    def blocked(self, account: Profile) -> BlockSink:
         def record(method: str, url: str, reason: str, alarming: bool) -> None:
             if (entries := self._open.get(account)) is not None:
                 entries.append((method, url, f"blocked: {reason}"))
@@ -216,7 +216,7 @@ class RequestLog:
         return record
 
     @contextmanager
-    def collect(self, account: Account) -> Iterator[list[tuple[str, str, str]]]:
+    def collect(self, account: Profile) -> Iterator[list[tuple[str, str, str]]]:
         entries: list[tuple[str, str, str]] = []
         self._open[account] = entries
         try:
@@ -230,13 +230,15 @@ def make_session_factory(
     store: StateStore,
     blocks: Callable[[], GuardBlocks],
     requests: Callable[[], RequestLog] = RequestLog,
+    bbm_pages: Callable[[], int] = lambda: AddsConfig().bbm_daily_pages,
 ) -> SessionFactory:
     """The one way a BrowserSession is built: persistent page counter, guard recorder and
     request log. ``limits`` is called per session so a reloaded config applies. Adds mode
     is ``off`` for every session but the roto account's asked for ``live`` (a live watch
     pass's): the guard lets the add/drop POST out of no other. Each session's Chrome
     version is kept for ``lineups status``; one the browser tests never passed on is a
-    quiet alert, throttled as every alert is."""
+    quiet alert, throttled as every alert is. The ``bbm`` profile's session (Basketball
+    Monster, never Yahoo) has its own daily page cap, ``bbm_pages()``."""
     tz = ZoneInfo(load_config().local_tz)
     page_counter = store.page_counter(lambda: datetime.now(tz).date())
     alerts = Alerts(store)
@@ -247,7 +249,7 @@ def make_session_factory(
         if problem is not None:
             alerts.alert(tested_chrome.ALERT_KEY, "Chrome untested", problem, datetime.now(tz))
 
-    def sessions(account: Account, adds_mode: AddsMode = "off") -> BrowserSession:
+    def sessions(account: Profile, adds_mode: AddsMode = "off") -> BrowserSession:
         guard = blocks().recorder(account)
         logged = requests().blocked(account)
 
@@ -264,6 +266,7 @@ def make_session_factory(
             on_request=requests().sent(account),
             adds_mode="live" if account == "roto" and adds_mode == "live" else "off",
             on_chrome=on_chrome,
+            daily_pages=bbm_pages() if account == BBM else None,
         )
 
     return sessions
@@ -671,7 +674,7 @@ class Daemon:
             self._alert(f"parse:{account}:home", "Yahoo page changed", f"{account} home: {exc}")
         return None
 
-    def _flush_blocks(self, account: Account) -> None:
+    def _flush_blocks(self, account: Profile) -> None:
         flush_blocks(self.blocks, account, self._log, self._alert)
 
     def _busy(self, account: Account, event: Event, attempt: int, now: datetime) -> None:
@@ -771,7 +774,12 @@ class Daemon:
         result = self._guard(
             "watch",
             lambda: self._watcher.run(
-                now, self._cfg, self._adds_yahoo, backfill=backfill, must_yield=self._must_yield
+                now,
+                self._cfg,
+                self._adds_yahoo,
+                backfill=backfill,
+                must_yield=self._must_yield,
+                bbm=self._adds_bbm,
             ),
             event=adds_runner.CRASH,
             alert=adds_runner.CRASH_ALERT,
@@ -848,6 +856,17 @@ class Daemon:
                 yield session, leagues, sent
         finally:
             self._flush_blocks("roto")
+
+    @contextmanager
+    def _adds_bbm(self) -> Iterator[tuple[Any, list[tuple[str, str, str]]]]:
+        """The bbm profile's session and its request log, for a watch pass about to ask
+        Claude: Basketball Monster's projections (``bbm.reader``). Its alarming blocks are a
+        ``guard:bbm`` alert, as every profile's are."""
+        try:
+            with self.requests.collect(BBM) as sent, self._sessions(BBM) as session:
+                yield session, sent
+        finally:
+            self._flush_blocks(BBM)
 
     def _roster_seen(self, league: LeagueInfo, page: TeamPage) -> None:
         """Droppable upkeep on every team page a lineup pass reads."""
@@ -1052,7 +1071,11 @@ def main() -> int:
     alerts = Alerts(store)
     adviser = Adviser(cfg.claude, store)
     sessions = make_session_factory(
-        lambda: daemon.cfg.limits, store, lambda: daemon.blocks, lambda: daemon.requests
+        lambda: daemon.cfg.limits,
+        store,
+        lambda: daemon.blocks,
+        lambda: daemon.requests,
+        lambda: daemon.cfg.adds.bbm_daily_pages,
     )
     droppable = DroppableStore(paths.droppable_file())
     watcher = adds_runner.AddsWatcher(

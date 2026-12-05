@@ -33,5 +33,10 @@ weaken that promise as a security change.
   player leaving that slot, in the same save, checked by validate, the session and the guard
   (`il_swap_problem`). Never a net change to IL, and never move a locked player. Keep the tests
   that pin this.
+- **Basketball Monster is read only** (#75): the `bbm` profile's guard (`browser/bbm_guard.py`)
+  allows GETs on basketballmonster.com and one POST shape, the projection postback on its two
+  projection pages, with approved event targets and settable fields. It never allows a Yahoo
+  host, and the Yahoo profiles' guard never allows BBM. Widening it needs a test in
+  `tests/test_guard.py`, as the Yahoo guard does.
 - **No live data in the repo.** Every fixture goes through `scripts/sanitize_fixture.py`. No real
   league ids, team or manager names, emails, cookies or crumbs.

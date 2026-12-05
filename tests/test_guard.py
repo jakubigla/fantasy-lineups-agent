@@ -1,8 +1,14 @@
 import dataclasses
+import re
 from importlib import resources
+from urllib.parse import urlencode
 
 import pytest
 
+from lineups_agent.browser.bbm_guard import BbmRules
+from lineups_agent.browser.bbm_guard import decide as bbm_decide
+from lineups_agent.browser.bbm_guard import is_alarming as bbm_is_alarming
+from lineups_agent.browser.bbm_guard import is_login_url as bbm_is_login_url
 from lineups_agent.browser.guard import AddDrop, GuardRules, RequestInfo, decide, is_alarming
 from lineups_agent.browser.session import BrowserSession
 from lineups_agent.config import Limits
@@ -775,3 +781,392 @@ def test_the_session_in_any_mode_but_live_never_lets_the_post_out(mode):
     assert _route(session, _Request(BASE + ADD_DROP_PATH)) == ["abort"]
     assert session._armed_add_drop == PAIR  # a denied POST doesn't use it up
     assert blocked[0][3] is True
+
+
+# --- the bbm profile's guard (#75, h2h-advisor's [bbm] rules, ported) ----------------
+
+BR = BbmRules.load()
+BBM_HOST = "https://basketballmonster.com"
+WWW_BBM = "https://www.basketballmonster.com"
+DAILY = f"{BBM_HOST}/dailyprojections.aspx"
+PROJ = f"{BBM_HOST}/Projections.aspx"  # mixed case on purpose, as BBM spells it
+UNSETTLED = f"{BBM_HOST}/%" + "25" * 12 + "41"  # percent-decodes past MAX_DECODE_ROUNDS
+PLUMBING = [("__VIEWSTATE", "a"), ("__VIEWSTATEGENERATOR", "b"), ("__EVENTVALIDATION", "c")]
+
+
+def bbm(url, method="GET", body=None, *, nav=True, kind="document", top=True):
+    return bbm_decide(RequestInfo(method, url, kind, nav, body), BR, top_frame=top)
+
+
+def postback(url, *pairs, **kw):
+    return bbm(url, "POST", urlencode(pairs), **kw)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        DAILY,
+        PROJ,
+        f"{BBM_HOST}/",
+        BBM_HOST,
+        f"{WWW_BBM}/dailyprojections.aspx",
+        f"{BBM_HOST}/css/site.css?d=20260101",
+        f"{BBM_HOST}/scripts/app.js",
+        f"{BBM_HOST}/WebResource.axd?d=abc&t=1",
+        f"{BBM_HOST}/ScriptResource.axd?d=abc&t=1",
+        f"{BBM_HOST}/favicon.ico",
+        "https://basketballmonster.com./Projections.aspx",
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_bbm_reads_of_the_projection_pages_and_their_assets_are_allowed(url, method):
+    verdict = bbm(url, method)
+    assert verdict.allowed, verdict.reason
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"{BASE}/nba/51006/9",  # a Yahoo page
+        "https://s.yimg.com/a/x.css",  # Yahoo's static host
+        "https://login.yahoo.com/",
+        f"{BASE}/nba/51006/9/editroster",
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_the_bbm_profile_never_reaches_yahoo(url, method):
+    verdict = bbm(url, method, "date=2026-11-26&crumb=X&6057=Util")
+    assert not verdict.allowed
+    assert "foreign host" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "url",
+    [DAILY, PROJ, f"{BBM_HOST}/css/site.css", f"{WWW_BBM}/dailyprojections.aspx"],
+)
+def test_the_yahoo_profiles_never_reach_basketball_monster(url):
+    assert not decide(get(url), R, OWN).allowed
+    body = urlencode([("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING])
+    assert not decide(RequestInfo("POST", url, "document", True, body, FORM), R, OWN).allowed
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/playerrankings.aspx",
+        "/playerinfo.aspx?i=6728",
+        "/api/x/remove.json",
+        "/login.aspx",
+        "/Login.aspx",
+        "/logout.aspx",
+        "/account.aspx",
+        "/%2561ccount.aspx",  # double-encoded "account"
+        "/LeagueSettings.aspx",
+        "/subscribe.aspx",
+        "/payment",
+        "/dailyprojections.aspx/x.js",  # path-info: runs the page, whatever the suffix
+        "/WebResource.axd/x.js",
+        "/handler.ashx?x=1.js",
+        "/svc.asmx/Remove",
+    ],
+)
+def test_bbm_reads_of_any_other_path_are_denied(path):
+    assert not bbm(BBM_HOST + path).allowed
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "__EVENTTARGET=PlayerFilterControl",
+        "__eventtarget=x",
+        "__VIEWSTATE=a",
+        "__CALLBACKID=x",
+        "PlayerFilterControl=AllPlayers",
+        "pageTitleRowLeague=703",
+        "GAMEDATE=2026-11-25",
+        "DateNextButton=Next",
+        "CSVBUTTON=1",
+        "dcsave_DisplayColumnsId=1",
+    ],
+)
+def test_a_bbm_get_carrying_a_postback_in_its_query_is_denied(query):
+    assert not bbm(f"{DAILY}?{query}").allowed
+    assert not bbm(f"{BBM_HOST}/css/site.css?{query}").allowed
+
+
+def test_the_approved_filter_postback_with_the_pages_own_fields_is_allowed():
+    verdict = postback(
+        DAILY,
+        ("__EVENTTARGET", "PlayerFilterControl"),
+        ("__EVENTARGUMENT", ""),
+        ("GAMEDATE", "2026-11-25"),
+        ("PlayerFilterControl", "AllPlayers"),
+        *PLUMBING,
+        ("__VIEWSTATE3", "b"),
+        ("__VIEWSTATEFIELDCOUNT", "107"),
+        ("G1234", "on"),
+        ("dccol_DisplayColumnsId_17", "on"),
+        ("cat_2", "on"),
+        ("pos_4", "on"),
+        ("PuntCategoriesControl_weight_5", "1"),
+        ("ctl00$ContentPlaceHolder1$UseActualResultsCheckBox", "on"),
+        ("pageTitleRowFavorites_order", ""),
+    )
+    assert verdict.allowed, verdict.reason
+
+
+def test_the_approved_league_postback_is_allowed_on_either_page():
+    for url in (DAILY, PROJ, f"{WWW_BBM}/DailyProjections.ASPX"):
+        verdict = postback(
+            url, ("__EVENTTARGET", "pageTitleRowLeague"), ("pageTitleRowLeague", "703"), *PLUMBING
+        )
+        assert verdict.allowed, (url, verdict.reason)
+
+
+@pytest.mark.parametrize("button", ["DateNextButton", "DateBackButton", "datenextbutton"])
+@pytest.mark.parametrize("target", [None, "", "PlayerFilterControl"])
+def test_a_date_button_postback_is_denied(button, target):
+    # The session sets GAMEDATE and posts back through the filter: it never sends a date
+    # button, so the guard allows none, alone or beside an approved event target.
+    event = () if target is None else (("__EVENTTARGET", target),)
+    verdict = postback(DAILY, *event, *PLUMBING, (button, "Next"))
+    assert not verdict.allowed
+    assert f"field '{button.casefold()}' matches a deny pattern" in verdict.reason
+
+
+def test_without_the_deny_pattern_a_date_button_is_still_no_event(tmp_path):
+    # Even if a rules edit dropped the deny pattern and listed a date button as a page
+    # field, a button is no event: only an allowlisted __EVENTTARGET is.
+    text = bbm_rules_text()
+    deny, field = "    '^date(next|back)button$',\n", '    "pageTitleRowSearch-selected",\n'
+    assert deny in text and field in text
+    text = text.replace(deny, "", 1).replace(field, field + '    "DateNextButton",\n', 1)
+    rules = load_bbm(tmp_path, text)
+    assert "datenextbutton" in rules.post_fields["/dailyprojections.aspx"]
+    body = urlencode([*PLUMBING, ("DateNextButton", "Next")])
+    verdict = bbm_decide(RequestInfo("POST", DAILY, "document", True, body), rules, top_frame=True)
+    assert not verdict.allowed
+    assert verdict.reason == "bbm POST has no allowlisted __EVENTTARGET"
+
+
+@pytest.mark.parametrize(
+    ("pairs", "why"),
+    [
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("SaveButton", "Save")], "not in post_fields"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("G12x", "on")], "not in post_fields"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("G١٢", "on")], "not in post_fields"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("cat_1\n", "on")], "not in post_fields"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("CSVBUTTON", "1")], "deny pattern"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("DarkToggle", "1")], "deny pattern"),
+        ([("__EVENTTARGET", "dcsave_DisplayColumnsId")], "deny pattern"),
+        ([("__EVENTTARGET", "TeamFilterControl")], "not in post_event_targets"),
+        ([("__EVENTTARGET", "playerfiltercontrol")], "not in post_event_targets"),  # exact
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("__EVENTARGUMENT", "x")], "__EVENTARGUMENT"),
+        (
+            [("__EVENTTARGET", "PlayerFilterControl"), ("__eventtarget", "pageTitleRowLeague")],
+            "multiple",
+        ),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("DateNextButton", "Next")], "deny pattern"),
+        ([("DateNextButton", "Next"), ("DateBackButton", "Back")], "deny pattern"),
+        ([("__EVENTARGUMENT", "")], "no allowlisted"),
+        ([("__EVENTTARGET", ""), ("GAMEDATE", "2026-11-25")], "no allowlisted"),
+        ([("__EVENTTARGET", "PlayerFilterControl"), ("GAMEDATE", "x")] * 1, None),
+    ],
+)
+def test_a_postback_outside_the_approved_shape_is_denied(pairs, why):
+    verdict = postback(DAILY, *PLUMBING, *pairs)
+    if why is None:  # the guard sees names only: the session constrains values
+        assert verdict.allowed
+        return
+    assert not verdict.allowed
+    assert why in verdict.reason
+
+
+def test_a_daily_pages_field_is_no_field_of_the_rest_of_season_page():
+    verdict = postback(PROJ, ("__EVENTTARGET", "PlayerFilterControl"), ("GAMEDATE", "2026-11-25"))
+    assert not verdict.allowed and "not in post_fields" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("url", "kw", "why"),
+    [
+        (f"{BBM_HOST}/playerrankings.aspx", {}, "not in post_pages"),
+        (f"{BBM_HOST}/login.aspx", {}, "deny path"),
+        (f"{DAILY}?x=1", {}, "query string"),
+        (DAILY, {"nav": False}, "top frame"),
+        (DAILY, {"top": False}, "top frame"),
+        ("http://basketballmonster.com/dailyprojections.aspx", {}, "https"),
+        ("https://basketballmonster.com:8443/dailyprojections.aspx", {}, "port"),
+        ("https://u:p@basketballmonster.com/dailyprojections.aspx", {}, "credentials"),
+    ],
+)
+def test_an_approved_postback_body_is_denied_anywhere_else(url, kw, why):
+    verdict = postback(url, ("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING, **kw)
+    assert not verdict.allowed
+    assert why in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        (f"{BBM_HOST}/%64ailyprojections.aspx", True),  # decodes to the page itself
+        (f"{BBM_HOST}/DAILYPROJECTIONS.ASPX", True),  # IIS paths are case-insensitive
+        (f"{BBM_HOST}//dailyprojections.aspx", False),
+        (f"{BBM_HOST}/./dailyprojections.aspx", False),
+        (f"{BBM_HOST}/%2e/dailyprojections.aspx", False),
+    ],
+)
+def test_a_postback_path_is_judged_decoded_and_never_normalised_further(url, allowed):
+    verdict = postback(url, ("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING)
+    assert verdict.allowed is allowed, verdict.reason
+    assert allowed or "not in post_pages" in verdict.reason
+
+
+@pytest.mark.parametrize(("body", "why"), [(None, "no form body"), ("a=1&&b", "url-encoded")])
+def test_a_postback_without_a_form_body_is_denied(body, why):
+    verdict = bbm(DAILY, "POST", body)
+    assert not verdict.allowed and why in verdict.reason
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE", "OPTIONS", "PATCH", ""])
+def test_other_methods_to_basketball_monster_are_denied(method):
+    body = urlencode([("__EVENTTARGET", "PlayerFilterControl"), *PLUMBING])  # approved as a POST
+    verdict = bbm(DAILY, method, body)
+    assert not verdict.allowed and "not allowed" in verdict.reason
+
+
+@pytest.mark.parametrize("kind", ["image", "media", "font"])
+def test_blocked_resource_types_are_denied(kind):
+    assert not bbm(f"{BBM_HOST}/images/logo.png", kind=kind).allowed
+
+
+@pytest.mark.parametrize(
+    ("url", "why"),
+    [
+        ("about:blank", None),
+        ("about:srcdoc", "about: URL other"),
+        ("ftp://basketballmonster.com/", "not http(s)"),
+        ("https:///x", "no host"),
+        ("https://[::1/", "malformed"),
+        (UNSETTLED, "stable form"),
+    ],
+)
+def test_bbm_odd_urls_are_denied(url, why):
+    verdict = bbm(url)
+    assert verdict.allowed is (why is None)
+    assert why is None or why in verdict.reason
+
+
+def test_a_bbm_guard_bug_denies():
+    verdict = bbm_decide(RequestInfo(None, DAILY, "document", True), BR)  # type: ignore[arg-type]
+    assert not verdict.allowed and "guard error" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("req", "top", "alarming"),
+    [
+        (RequestInfo("POST", DAILY, "document", True, "a=1"), True, True),
+        (RequestInfo("GET", f"{BBM_HOST}/account.aspx", "document", True), False, True),
+        (RequestInfo("GET", UNSETTLED, "script", False), False, True),
+        (RequestInfo("GET", f"{BBM_HOST}/login.aspx", "document", True), True, False),
+        (RequestInfo("GET", f"{BBM_HOST}/images/x.png", "image", False), False, False),
+        (RequestInfo("GET", f"{BASE}/nba/51006/9", "document", True), True, True),
+        (RequestInfo("GET", f"{BASE}/nba/51006/9", "document", True), False, False),
+        (RequestInfo("GET", "https://ads.example/x.js", "script", False), False, False),
+        (RequestInfo("GET", "https://[::1/", "document", True), True, True),
+    ],
+)
+def test_a_denied_bbm_request_is_alarming_only_when_the_agent_tried_it(req, top, alarming):
+    assert bbm_is_alarming(req, BR, top_frame=top) is alarming
+
+
+@pytest.mark.parametrize(
+    ("url", "login"),
+    [
+        (f"{BBM_HOST}/login.aspx?ReturnUrl=%2f", True),
+        (f"{WWW_BBM}/Login.aspx", True),
+        (DAILY, False),
+        ("https://login.yahoo.com/", False),
+        (f"{BASE}/login", False),  # a login page, but not Basketball Monster's
+        ("https://[::1/", False),
+        (UNSETTLED, False),
+    ],
+)
+def test_a_bbm_login_url_is_a_basketball_monster_login_page(url, login):
+    assert bbm_is_login_url(url, BR) is login
+
+
+def bbm_rules_text() -> str:
+    return resources.files("lineups_agent.browser").joinpath("bbm_guard_rules.toml").read_text()
+
+
+def load_bbm(tmp_path, text: str) -> BbmRules:
+    path = tmp_path / "rules.toml"
+    path.write_text(text)
+    return BbmRules.load(path)
+
+
+def test_a_get_naming_an_event_target_is_denied_even_when_it_is_no_settable_field(tmp_path):
+    """Today both targets are settable fields too: rules that let one target be set no more
+    still deny it in a GET query, as an event target."""
+    text = bbm_rules_text().replace(
+        'post_settable_fields = ["GAMEDATE", "PlayerFilterControl", "pageTitleRowLeague"]',
+        'post_settable_fields = ["GAMEDATE", "PlayerFilterControl"]',
+    )
+    rules = load_bbm(tmp_path, text)
+    assert "pagetitlerowleague" not in rules.post_settable_fields
+    req = RequestInfo("GET", f"{DAILY}?pageTitleRowLeague=1", "document", True)
+    verdict = bbm_decide(req, rules, top_frame=True)
+    assert not verdict.allowed and "form or event field" in verdict.reason
+
+
+def test_the_packaged_bbm_rules_load_from_a_path_too(tmp_path):
+    assert load_bbm(tmp_path, bbm_rules_text()) == BR
+    assert BR.post_event_targets == {"PlayerFilterControl", "pageTitleRowLeague"}
+    assert BR.post_settable_fields == {"gamedate", "playerfiltercontrol", "pagetitlerowleague"}
+    assert BR.hosts == {"basketballmonster.com", "www.basketballmonster.com"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "why"),
+    [
+        ('bbm = ["basketballmonster.com", "www.basketballmonster.com"]', "bbm = []", "hosts"),
+        (
+            'post_pages = ["/dailyprojections.aspx", "/projections.aspx"]',
+            'post_pages = ["/dailyprojections.aspx", "/projections.aspx", "/x.aspx"]',
+            "no post_fields",
+        ),  # fmt: skip
+        (
+            'get_pages = ["/", "/dailyprojections.aspx", "/projections.aspx"]',
+            'get_pages = ["/", "/dailyprojections.aspx"]',
+            "not in get_pages",
+        ),  # fmt: skip
+        (
+            'post_pages = ["/dailyprojections.aspx", "/projections.aspx"]',
+            'post_pages = ["/dailyprojections.aspx"]',
+            "not in post_pages",
+        ),  # fmt: skip
+        (
+            'post_event_targets = ["PlayerFilterControl", "pageTitleRowLeague"]',
+            'post_event_targets = ["PlayerFilterControl", "SaveAll"]',
+            "not an exact post_fields name",
+        ),  # fmt: skip
+        (
+            'post_settable_fields = ["GAMEDATE",',
+            'post_settable_fields = ["Other", "GAMEDATE",',
+            "not an exact post_fields name",
+        ),  # fmt: skip
+        ("'^darktoggle$',", "'^darktoggle$', '^gamedate$',", "matches a deny pattern"),
+        ("'^darktoggle$',", "'^dark(toggle$',", "invalid regex"),
+    ],
+)
+def test_contradicting_bbm_rules_fail_to_load(tmp_path, old, new, why):
+    text = bbm_rules_text()
+    assert old in text
+    with pytest.raises(ValueError, match=re.escape(why)):
+        load_bbm(tmp_path, text.replace(old, new, 1))
+
+
+def test_bbm_rules_missing_a_section_fail_to_load(tmp_path):
+    with pytest.raises(KeyError):
+        load_bbm(tmp_path, bbm_rules_text().replace("[resources]", "[other]"))

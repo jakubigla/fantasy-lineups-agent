@@ -16,6 +16,7 @@ from html import escape
 
 from lineups_agent.dashboard.model import (
     AddCard,
+    BbmView,
     Card,
     Cockpit,
     EventView,
@@ -355,6 +356,7 @@ def _side(s: Side | None, role: str, now: datetime) -> str:
         lines.append(f'<p class="news">{_e(s.news)}</p>')
     if s.tonight:
         lines.append(f'<p class="line"><span class="dim">Tonight</span> {_e(s.tonight)}</p>')
+    lines += [_bbm(b, now) for b in s.bbm]
     if s.opponent or s.tip:
         tip = f" {_e(_when(s.tip, now))}" if s.tip else ""
         lines.append(
@@ -366,6 +368,20 @@ def _side(s: Side | None, role: str, now: datetime) -> str:
 <dl class="ranks"><div><dt>Season</dt><dd class="num">{_rank(s.rank_season)}</dd></div>
 <div><dt>Last 14</dt><dd class="num">{_rank(s.rank_l14)}</dd></div>{rostered}</dl>
 {"".join(lines)}</div>"""
+
+
+BBM_WORDS = {"today": "BBM today", "ros": "BBM rest of season"}
+
+
+def _bbm(b: BbmView, now: datetime) -> str:
+    """One BBM projection line: minutes, the stat line and the read time."""
+    minutes = f' <span class="num">{b.minutes:g} min</span>' if b.minutes is not None else ""
+    read = f' <span class="dim">read {_e(_when(b.read_at, now))}</span>' if b.read_at else ""
+    tags = f' <span class="dim">{_e("; ".join(b.tags))}</span>' if b.tags else ""
+    return (
+        f'<p class="line bbm"><span class="dim">{_e(BBM_WORDS.get(b.scope, b.scope))}</span>'
+        f"{minutes}: {_e(b.line)}{read}{tags}</p>"
+    )
 
 
 def _post(p: PostView, now: datetime) -> str:
