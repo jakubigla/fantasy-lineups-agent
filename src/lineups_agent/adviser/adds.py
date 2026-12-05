@@ -62,6 +62,8 @@ class AddDecision:
     sources: tuple[Source, ...] = ()
     # The learned backups the league-size cut left out, each with why (``engine.adds.Cut``).
     cut: tuple[str, ...] = ()
+    # A replay's answer kept before Claude cited sources: validate ran without the source check.
+    source_unchecked: bool = False
 
 
 def _posts(
@@ -95,6 +97,7 @@ def decide_add(
     projections: Callable[[], BbmProjections | None] | None = None,
     must_yield: Callable[[], bool] | None = None,
     lines: Mapping[int, SeasonLine] | None = None,
+    check_source: bool = True,
 ) -> AddDecision:
     """At most one add for ``league``, checked against ``page`` and ``free_agents``, the
     team page and free-agent list just read.
@@ -109,6 +112,9 @@ def decide_add(
     ``must_yield()`` true after that read (a lineup check is due) raises ``Yielded``: the
     call is not made. ``lines`` (``engine.adds.season_lines``) apply the league-size cut
     (``engine.adds.screen``) in a league of ``league_pool(league)`` players.
+    ``check_source`` False is only for a replay of an answer kept before Claude cited
+    sources: ``validate_add`` runs every check but the source one, and the decision says so
+    (``source_unchecked``).
     """
     lid = league.league_id
     cut: tuple[str, ...] = ()
@@ -118,10 +124,20 @@ def decide_add(
         answer: AddAnswer | None = None,
         problems: Sequence[str] = (),
         packet: Mapping | None = None,
+        unchecked: bool = False,
     ) -> AddDecision:
         cited = check_sources(answer.sources, packet, answer.web) if answer and packet else ()
         return AddDecision(
-            lid, None, None, answer, reason, tuple(problems), packet=packet, sources=cited, cut=cut
+            lid,
+            None,
+            None,
+            answer,
+            reason,
+            tuple(problems),
+            packet=packet,
+            sources=cited,
+            cut=cut,
+            source_unchecked=unchecked,
         )
 
     blocked = add_blocked(league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps)
@@ -169,11 +185,15 @@ def decide_add(
         adds_today=adds_today,
         adds_tonight=adds_tonight,
         caps=caps,
-        packet=packet,
+        packet=packet if check_source else None,
     )
     if problems:
         return none(
-            "no add, Claude's choice rejected: " + "; ".join(problems), answer, problems, packet
+            "no add, Claude's choice rejected: " + "; ".join(problems),
+            answer,
+            problems,
+            packet,
+            unchecked=not check_source,
         )
     chosen = next(c for c in found if c.agent.yahoo_id == answer.add_id)  # validate_add: one
     drop = next((r for r in page.rows if r.yahoo_id == answer.drop_id), None)
@@ -188,4 +208,5 @@ def decide_add(
         packet=packet,
         sources=check_sources(answer.sources, packet, answer.web),
         cut=cut,
+        source_unchecked=not check_source,
     )

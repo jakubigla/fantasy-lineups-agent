@@ -209,7 +209,8 @@ def validate_add(
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
     Our own data (the minutes history, Yahoo's box scores and ranks) is no source. None
-    only for the owner's own pair (``lineups adds-once``), which Claude did not choose.
+    only for the owner's own pair (``lineups adds-once``), which Claude did not choose, and
+    for a replay of an answer kept before Claude cited sources (``adds-replay``, no write).
     """
     problems = add_blocked(
         league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps
