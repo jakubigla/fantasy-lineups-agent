@@ -322,6 +322,7 @@ def test_status_shows_the_last_watch_pass_and_the_add_calls():
             "watch_shut_out": False,
         },
         "sources": None,
+        "last_season": None,
     }
     st = StateStore(paths.state_db())
     st.set_value("adds:last_pass", '{"at": "2026-12-03T02:14:00+01:00", "result": "ok"}')
@@ -452,3 +453,24 @@ def test_status_keeps_bbms_last_real_read_over_a_pass_without_an_add_call():
     st.close()
     (line,) = cs.status()["adds"]["sources"]["lines"]
     assert line["status"] == "ok" and datetime.fromisoformat(line["at"]) == now - timedelta(hours=1)
+
+
+def test_status_says_how_far_last_season_has_come():
+    assert cs.status()["adds"]["last_season"] is None  # no day pass has backfilled yet
+    st = StateStore(paths.state_db())
+    st.set_value("adds:backfill", '{"at": "x", "fetched": 0, "remaining": 0, "past": null}')
+    st.close()
+    assert cs.status()["adds"]["last_season"] is None  # the schedule did not read
+    st = StateStore(paths.state_db())
+    st.set_value(
+        "adds:backfill",
+        '{"at": "x", "fetched": 0, "remaining": 0,'
+        ' "past": {"season": "25", "held": 812, "fetched": 400, "error": "could not read y"}}',
+    )
+    st.close()
+    assert cs.status()["adds"]["last_season"] == {
+        "season": "25",
+        "held": 812,
+        "of": 1230,
+        "error": "could not read y",
+    }

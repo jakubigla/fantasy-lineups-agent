@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 from dataclasses import replace
+from datetime import timedelta
 from email.message import Message
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,10 +19,13 @@ import pytest
 
 from lineups_agent.models import NbaBoxScore
 from lineups_agent.signals.nba_history import (
+    GAMES_PER_SEASON,
     BackfillResult,
     BoxScoreStore,
+    PastSeasonResult,
     backfill,
     history_db,
+    season_ids,
 )
 from lineups_agent.signals.nba_live import CDN_HOST, ORIGIN_HOST, NbaLive, parse_boxscore
 
@@ -57,7 +61,12 @@ class Nba:
             if self.left == 0:
                 raise urllib.error.URLError("connection reset")
             self.left -= 1
-        raw = RAW[name.removeprefix("boxscore_").removesuffix(".json")]
+        game_id = name.removeprefix("boxscore_").removesuffix(".json")
+        if game_id.startswith("00225"):  # last season: Orlando's games under its ids
+            orl = RAW[ORL[int(game_id[5:]) % len(ORL)].game.game_id]
+            raw = {"game": {**orl["game"], "gameId": game_id}}
+        else:
+            raw = RAW[game_id]
         if self.status is not None:
             raw = {"game": {**raw["game"], "gameStatus": self.status}}
         return json.dumps(raw).encode()
@@ -322,3 +331,170 @@ def test_stop_ends_the_run_before_the_next_box_score(store):
 def test_a_run_that_tried_all_it_could_was_not_stopped(store):
     result, _ = run(Nba(), store, max_games=3, stop=lambda: False)
     assert (result.fetched, result.stopped) == (3, False)
+
+
+# --- last season -------------------------------------------------------------------------------
+
+LAST = season_ids("25")
+
+
+def a_year_before(box: NbaBoxScore, game_id: str) -> NbaBoxScore:
+    return replace(box, game=replace(box.game, game_id=game_id, tip=box.game.tip - timedelta(365)))
+
+
+class Seasons:
+    """A fake ``_Source``: this season's schedule and finals are Orlando's recorded ones; last
+    season's ids answer with one of them under that id, a year earlier. ``broken`` ids never
+    read; ``down`` NBA.com serves no box score at all."""
+
+    def __init__(self, *broken: str, down: bool = False) -> None:
+        self.broken = set(broken)
+        self.down = down
+        self.asked: list[str] = []
+
+    def schedule(self):
+        return tuple(b.game for b in ORL)
+
+    def boxscore(self, game_id: str) -> NbaBoxScore | None:
+        self.asked.append(game_id)
+        if self.down or game_id in self.broken:
+            return None
+        if game_id.startswith("00225"):
+            return a_year_before(ORL[int(game_id[5:]) % len(ORL)], game_id)
+        return next(b for b in ORL if b.game.game_id == game_id)
+
+
+def this_season(store: BoxScoreStore) -> BoxScoreStore:
+    for box in ORL:
+        store.add(box)
+    return store
+
+
+def past(src: Seasons, store: BoxScoreStore, **kw) -> BackfillResult:
+    return backfill(src, store, sleep=lambda _: None, **kw)
+
+
+def test_last_seasons_ids_are_every_regular_season_game_in_order():
+    assert len(LAST) == GAMES_PER_SEASON == 1230
+    assert (LAST[0], LAST[1], LAST[-1]) == ("0022500001", "0022500002", "0022501230")
+
+
+def test_with_this_season_complete_the_backfill_goes_on_to_last_season_up_to_its_cap(store):
+    this_season(store)
+    src = Seasons()
+    result = past(src, store, past_max_games=4)
+    assert src.asked == list(LAST[:4])
+    assert result == BackfillResult(
+        fetched=0, remaining=0, error=None, past=PastSeasonResult(season="25", held=4, fetched=4)
+    )
+
+    src = Seasons()
+    result = past(src, store, past_max_games=4)
+    assert src.asked == list(LAST[4:8])  # the next pass carries on where this one stopped
+    assert result.past == PastSeasonResult(season="25", held=8, fetched=4)
+    assert store.game_ids() >= set(LAST[:8])
+
+
+def test_without_a_cap_for_it_last_season_is_left_alone(store):
+    this_season(store)
+    src = Seasons()
+    assert past(src, store) == BackfillResult(fetched=0, remaining=0, error=None)
+    assert src.asked == []
+
+
+def test_a_current_final_still_missing_is_fetched_before_any_last_season_game(store):
+    for box in ORL[:-2]:
+        store.add(box)
+    src = Seasons()
+    result = past(src, store, past_max_games=3)
+    assert src.asked == [b.game.game_id for b in ORL[-2:]] + list(LAST[:3])
+    assert (result.fetched, result.remaining, result.past.fetched) == (2, 0, 3)
+
+
+def test_last_season_waits_while_this_season_has_finals_left(store):
+    for box in ORL[:-2]:
+        store.add(box)
+    store.add(a_year_before(ORL[0], LAST[0]))
+    src = Seasons()
+    result = past(src, store, max_games=1, past_max_games=3)
+    assert src.asked == [ORL[-2].game.game_id]
+    assert result.remaining == 1
+    assert result.past == PastSeasonResult(season="25", held=1)  # how far it has come
+
+
+def test_a_check_due_in_this_seasons_games_leaves_last_season_for_later(store):
+    for box in ORL[:-2]:
+        store.add(box)
+    src = Seasons()
+    calls = iter([False, True])
+    result = past(src, store, past_max_games=3, stop=lambda: next(calls))
+    assert src.asked == [ORL[-2].game.game_id]
+    assert result.stopped and result.past == PastSeasonResult(season="25", held=0)
+
+
+def test_a_check_due_in_last_seasons_games_stops_the_run(store):
+    this_season(store)
+    src = Seasons()
+    calls = iter([False, False, True])
+    result = past(src, store, past_max_games=10, stop=lambda: next(calls))
+    assert src.asked == list(LAST[:2])
+    assert result.stopped
+    assert result.past == PastSeasonResult(season="25", held=2, fetched=2, stopped=True)
+
+
+def test_a_last_season_game_that_never_reads_is_given_up_after_three_runs(store, caplog):
+    this_season(store)
+    second = LAST[1]
+    src = Seasons(second)
+    first = past(src, store, past_max_games=4)
+    assert first.past == PastSeasonResult(
+        season="25",
+        held=3,
+        fetched=3,
+        error=f"could not read the box score of {second}",
+        failed=(second,),
+    )
+    assert store.attempts() == {second: 1}
+    with caplog.at_level(logging.WARNING, logger="lineups_agent.signals.nba_history"):
+        for _ in range(2):
+            past(src, store, past_max_games=4)
+    assert store.attempts() == {second: 3}
+    assert f"giving up on box score {second} after 3 failed runs" in caplog.text
+
+    src = Seasons()
+    result = past(src, store, past_max_games=4)
+    assert second not in src.asked and src.asked == list(LAST[10:14])
+    assert result.past.held == 13  # 1, 3, 4 / 5, 6, 7 / 8, 9, 10 / 11 to 14
+
+
+def test_nba_com_down_gives_up_no_last_season_game(store):
+    this_season(store)
+    down = Seasons(down=True)
+    for _ in range(4):
+        result = past(down, store, past_max_games=10)
+        assert (result.past.fetched, len(result.past.failed)) == (0, 3)  # three in a row
+    assert down.asked[3] == ORL[-1].game.game_id  # the stored game read again, also down
+    assert store.attempts() == {}
+    assert past(Seasons(), store, past_max_games=3).past.held == 3
+
+
+def test_last_seasons_backfill_requests_only_nba_lives_two_hosts(store):
+    this_season(store)
+    nba = Nba()
+    result, waits = run(nba, store, past_max_games=5)
+    assert result.past == PastSeasonResult(season="25", held=5, fetched=5)
+    assert {urlsplit(u).hostname for _, u in nba.requests} == {CDN_HOST, ORIGIN_HOST}
+    assert {m for m, _ in nba.requests} == {"GET"}
+    assert nba.boxscores() == list(LAST[:5]) and waits == [1.0] * 5
+
+
+def test_the_two_season_read_gives_both_seasons_of_the_teams_in_tip_order(store):
+    older = [a_year_before(b, LAST[i]) for i, b in enumerate(ORL[:2])]
+    oldest = a_year_before(older[0], "0022400001")
+    for box in [*ORL[:3], *reversed(older), oldest]:
+        store.add(box)
+    assert store.seasons(2, ["ORL"]) == (*older, *ORL[:3])
+    assert store.seasons(2, ["MIN"]) == (older[1], ORL[1])  # MIN at ORL, 23 Oct
+    assert store.seasons(2) == (*older, *ORL[:3])
+    assert store.seasons(3, ["ORL"])[0] == oldest
+    assert store.season() == tuple(ORL[:3])  # still the latest season only

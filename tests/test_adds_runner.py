@@ -69,7 +69,7 @@ from lineups_agent.models import (
 )
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals import health
-from lineups_agent.signals.nba_history import BoxScoreStore
+from lineups_agent.signals.nba_history import BoxScoreStore, PastSeasonResult
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore, watch_pages
 from lineups_agent.yahoo import urls
@@ -713,7 +713,19 @@ def test_the_day_pass_backfills_the_history_with_a_cap(home, monkeypatch):
     monkeypatch.setattr(adds_runner, "backfill", fake_backfill)
     w.run(backfill=True)
     assert seen["max_games"] == adds_runner.BACKFILL_MAX_GAMES
+    assert seen["past_max_games"] == adds_runner.PAST_SEASON_MAX_GAMES == 400
     assert json.loads(w.store.value("adds:backfill"))["remaining"] == 7
+
+
+def test_the_night_record_says_how_far_last_season_has_come(home, monkeypatch):
+    w = World(home)
+    past = PastSeasonResult("25", held=812, fetched=400, error="could not read x")
+    monkeypatch.setattr(
+        adds_runner, "backfill", lambda *a, **kw: adds_runner.BackfillResult(0, 0, None, past=past)
+    )
+    w.run(backfill=True)
+    done = json.loads(w.store.value("adds:backfill"))["past"]
+    assert (done["season"], done["held"], done["error"]) == ("25", 812, "could not read x")
 
 
 def test_a_failing_history_store_falls_back_to_the_position_rule(home, monkeypatch):
@@ -1226,6 +1238,33 @@ def test_a_backfill_resumed_across_passes_keeps_to_one_cap(home, monkeypatch):
     assert left == [True, True, False, False]
     cap = adds_runner.BACKFILL_MAX_GAMES
     assert caps == [cap, cap - 32, cap - 52, cap]  # a new day pass gets the whole cap again
+
+
+def test_last_seasons_cap_is_kept_across_the_passes_of_one_day_pass(home, monkeypatch):
+    w = World(home)
+    caps: list[int] = []
+
+    def past(fetched: int, failed=(), stopped=False):
+        return PastSeasonResult("25", 0, fetched, None, failed, stopped)
+
+    results = iter(
+        [
+            adds_runner.BackfillResult(5, 0, None, stopped=True, past=past(150, ("a",), True)),
+            adds_runner.BackfillResult(0, 0, None, stopped=True),  # stopped in this season's
+            adds_runner.BackfillResult(0, 0, None, past=past(249)),
+            adds_runner.BackfillResult(0, 0, None, past=past(400)),
+        ]
+    )
+
+    def fake_backfill(live, store, **kw):
+        caps.append(kw["past_max_games"])
+        return next(results)
+
+    monkeypatch.setattr(adds_runner, "backfill", fake_backfill)
+    left = [w.run(backfill=True).backfill_left for _ in range(4)]
+    assert left == [True, True, False, False]
+    cap = adds_runner.PAST_SEASON_MAX_GAMES
+    assert caps == [cap, cap - 151, cap - 151, cap]
 
 
 def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):

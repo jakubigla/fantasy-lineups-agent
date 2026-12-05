@@ -1,14 +1,16 @@
-"""The season's final box scores, kept locally so who gains when a player is out can be
-learned from them (``engine/impact.py``).
+"""This season's and last season's final box scores, kept locally so who gains when a player
+is out can be learned from them (``engine/impact.py``).
 
 ``backfill`` reads NBA.com's season schedule and every final regular-season box score the
 store doesn't hold yet, through ``NbaLive`` (its CDN, then its origin on a 403: no other
 host), one request at a time with a pause between them. The first run fetches the season so
-far; each later run fetches only the new finals. A box score that can't be read is skipped
-and tried again on later runs; ``stop_after`` failures in a row end the run, and the next
-one carries on from there. A failure counts against its game only when a later read in the
-same run succeeds, so NBA.com being down never does; after ``max_attempts`` counted
-failures the game is given up.
+far; each later run fetches only the new finals. Once this season has no final left to
+fetch, it goes on to the previous regular season, whose games the schedule no longer lists:
+they are asked for by id, ``002<yy>00001`` through ``002<yy>01230``, in that order. A box
+score that can't be read is skipped and tried again on later runs; ``stop_after`` failures
+in a row end the run, and the next one carries on from there. A failure counts against its
+game only when a later read in the same run succeeds, so NBA.com being down never does;
+after ``max_attempts`` counted failures the game is given up.
 
 The store is its own SQLite file under the data dir, one row per game, each stamped with the
 layout of the models it was written from. A row of another layout, or one that can't be
@@ -21,15 +23,25 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from lineups_agent import paths
 from lineups_agent.models import NbaBoxScore, NbaGame, NbaPlayerLine
 
-__all__ = ["BackfillResult", "BoxScoreStore", "backfill", "history_db", "regular_season"]
+__all__ = [
+    "GAMES_PER_SEASON",
+    "BackfillResult",
+    "BoxScoreStore",
+    "PastSeasonResult",
+    "backfill",
+    "history_db",
+    "regular_season",
+    "season_ids",
+]
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +49,7 @@ FINAL = 3
 _REGULAR_SEASON = "002"  # game id prefix; "001" preseason, "004" playoffs, "006" Cup final
 _PLAYER_FIELDS = tuple(f.name for f in fields(NbaPlayerLine))
 _LAYOUT = json.dumps([[f.name for f in fields(NbaGame)], _PLAYER_FIELDS])
+GAMES_PER_SEASON = 1230  # regular-season games: 30 teams x 82 / 2
 
 
 def history_db() -> Path:
@@ -49,6 +62,11 @@ def regular_season(game_id: str) -> bool:
 
 def _season(game_id: str) -> str:
     return game_id[3:5]  # "0022600085" -> "26", the 2026-27 season
+
+
+def season_ids(season: str) -> tuple[str, ...]:
+    """Every regular-season game id of ``season`` ("25": the 2025-26 season), in order."""
+    return tuple(f"{_REGULAR_SEASON}{season}{n:05d}" for n in range(1, GAMES_PER_SEASON + 1))
 
 
 class BoxScoreStore:
@@ -120,10 +138,16 @@ class BoxScoreStore:
 
     def season(self, teams: Iterable[str] | None = None) -> tuple[NbaBoxScore, ...]:
         """The latest season's games, of ``teams`` when given, oldest first."""
+        return self.seasons(1, teams)
+
+    def seasons(self, n: int, teams: Iterable[str] | None = None) -> tuple[NbaBoxScore, ...]:
+        """The latest ``n`` seasons' games, of ``teams`` when given, oldest first."""
         with closing(self._connect()) as db:
             rows = db.execute(
-                "SELECT game_id, home, away, layout, body FROM boxscores WHERE season ="
-                " (SELECT max(season) FROM boxscores) ORDER BY tip, game_id"
+                "SELECT game_id, home, away, layout, body FROM boxscores WHERE season IN"
+                " (SELECT DISTINCT season FROM boxscores ORDER BY season DESC LIMIT ?)"
+                " ORDER BY tip, game_id",
+                (n,),
             ).fetchall()
         wanted = None if teams is None else set(teams)
         boxes, unreadable = [], []
@@ -169,12 +193,27 @@ class _Source(Protocol):
 
 
 @dataclass(frozen=True)
+class PastSeasonResult:
+    """How far the previous regular season has come."""
+
+    season: str  # "25", the 2025-26 season
+    held: int  # its games in the store, of ``GAMES_PER_SEASON``
+    fetched: int = 0
+    error: str | None = None  # the last failure of this run; None when there was none
+    failed: tuple[str, ...] = ()  # the game ids this run could not read
+    stopped: bool = False  # ``stop()`` ended the run in this season's games
+
+
+@dataclass(frozen=True)
 class BackfillResult:
     fetched: int
     remaining: int  # finals still missing and still to be tried, after this run
     error: str | None  # the last failure of this run; None when there was none
     failed: tuple[str, ...] = ()  # the game ids this run could not read
     stopped: bool = False  # ``stop()`` ended the run before ``max_games`` were tried
+    # The previous season, when ``past_max_games`` was given and the schedule read; its
+    # games are tried only once ``remaining`` is 0 and the run was not stopped.
+    past: PastSeasonResult | None = None
 
 
 def backfill(
@@ -183,6 +222,7 @@ def backfill(
     *,
     pace_s: float = 1.0,
     max_games: int | None = None,
+    past_max_games: int | None = None,
     max_attempts: int = 3,
     stop_after: int = 3,
     sleep: Callable[[float], None] = time.sleep,
@@ -192,8 +232,12 @@ def backfill(
     ``pace_s`` before each one, at most ``max_games`` of them. A game that fails is skipped,
     and counted as failed only once a later read in this run succeeds: the next box score,
     or a stored game read again at the end. One with ``max_attempts`` counted failures is no
-    longer tried. ``stop_after`` failures in a row end the run, and ``stop()`` true ends it before the next box
-    score (a lineup check is due)."""
+    longer tried. ``stop_after`` failures in a row end the run, and ``stop()`` true ends it
+    before the next box score (a lineup check is due).
+
+    With ``past_max_games`` (None: the previous season is left alone), a run that leaves no
+    final of this season to fetch goes on to the previous season's games the store lacks, in
+    id order, at most ``past_max_games`` of them, under the same rules."""
     schedule = live.schedule()
     if not schedule:
         return BackfillResult(fetched=0, remaining=0, error="could not read the schedule")
@@ -210,40 +254,95 @@ def backfill(
         ),
         key=lambda g: (g.tip, g.game_id),
     )
-    fetched, failed, unproven, last_read = 0, [], [], max(have, default=None)
-    stopped = False
-    for game in todo[:max_games]:
+    fetch = partial(
+        _fetch,
+        live,
+        store,
+        pace_s=pace_s,
+        max_attempts=max_attempts,
+        stop_after=stop_after,
+        sleep=sleep,
+        stop=stop,
+    )
+    this = fetch([g.game_id for g in todo[:max_games]], max(have, default=None))
+    attempts = store.attempts()
+    gave_up = sum(1 for g in set(this.failed) if attempts.get(g, 0) >= max_attempts)
+    remaining = len(todo) - this.fetched - gave_up
+    past = None
+    if past_max_games is not None:
+        season = f"{(int(max(_season(g.game_id) for g in schedule)) - 1) % 100:02d}"
+        ids = season_ids(season)
+        if remaining == 0 and not this.stopped:
+            have = store.game_ids()
+            left = [g for g in ids if g not in have and attempts.get(g, 0) < max_attempts]
+            last = fetch(left[:past_max_games], this.last_read)
+        else:
+            last = _Run()
+        past = PastSeasonResult(
+            season=season,
+            held=len(store.game_ids().intersection(ids)),
+            fetched=last.fetched,
+            error=f"could not read the box score of {last.failed[-1]}" if last.failed else None,
+            failed=tuple(last.failed),
+            stopped=last.stopped,
+        )
+    return BackfillResult(
+        fetched=this.fetched,
+        remaining=remaining,
+        error=f"could not read the final box score of {this.failed[-1]}" if this.failed else None,
+        failed=tuple(this.failed),
+        stopped=this.stopped or (past is not None and past.stopped),
+        past=past,
+    )
+
+
+@dataclass
+class _Run:
+    fetched: int = 0
+    failed: list[str] = field(default_factory=list)
+    stopped: bool = False
+    last_read: str | None = None  # the newest game read, else the one given
+
+
+def _fetch(
+    live: _Source,
+    store: BoxScoreStore,
+    game_ids: list[str],
+    last_read: str | None,
+    *,
+    pace_s: float,
+    max_attempts: int,
+    stop_after: int,
+    sleep: Callable[[float], None],
+    stop: Callable[[], bool] | None,
+) -> _Run:
+    """Read and store each of ``game_ids`` in turn; ``last_read`` is a stored game to read
+    again when the run ends on failures, to tell a bad game from NBA.com being down."""
+    run, unproven = _Run(last_read=last_read), []
+    for game_id in game_ids:
         if stop is not None and stop():
-            stopped = True
+            run.stopped = True
             break
         sleep(pace_s)
-        box = live.boxscore(game.game_id)
+        box = live.boxscore(game_id)
         if box is None or box.game.status != FINAL:
-            failed.append(game.game_id)
-            unproven.append(game.game_id)
+            run.failed.append(game_id)
+            unproven.append(game_id)
             if len(unproven) >= stop_after:
                 break
             continue
         store.add(box)
-        fetched += 1
-        last_read = game.game_id
+        run.fetched += 1
+        run.last_read = game_id
         _count(store, unproven, max_attempts)
         unproven = []
     # Failures with no success after them: one read of a stored game tells a bad game from
     # NBA.com being down.
-    if unproven and last_read is not None:
+    if unproven and run.last_read is not None:
         sleep(pace_s)
-        if live.boxscore(last_read) is not None:
+        if live.boxscore(run.last_read) is not None:
             _count(store, unproven, max_attempts)
-    attempts = store.attempts()
-    gave_up = sum(1 for g in set(failed) if attempts.get(g, 0) >= max_attempts)
-    return BackfillResult(
-        fetched=fetched,
-        remaining=len(todo) - fetched - gave_up,
-        error=f"could not read the final box score of {failed[-1]}" if failed else None,
-        failed=tuple(failed),
-        stopped=stopped,
-    )
+    return run
 
 
 def _count(store: BoxScoreStore, game_ids: list[str], max_attempts: int) -> None:

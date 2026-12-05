@@ -613,3 +613,24 @@ def test_status_says_when_an_earlier_pass_read_a_source_the_last_did_not(capsys)
         f"adds sources: 1 failing, last read {last}: Reddit: off: no API key (read {before}); "
         "X: 2 posts\n"
     ) in capsys.readouterr().out
+
+
+def test_status_prints_how_far_last_season_has_come(capsys):
+    from lineups_agent.state import StateStore
+
+    assert cli.main(["status"]) == 0
+    assert "history: last season: no day pass has reached it yet" in capsys.readouterr().out
+    record = '{"at": "x", "past": {"season": "25", "held": 812, "error": %s}}'
+    st = StateStore(paths.state_db())
+    st.set_value("adds:backfill", record % "null")
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert "history: last season: 812/1230\n" in capsys.readouterr().out
+    st = StateStore(paths.state_db())
+    st.set_value("adds:backfill", record % '"could not read the box score of 0022500002"')
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert (
+        "history: last season: 812/1230 (last error: could not read the box score of 0022500002)"
+        in capsys.readouterr().out
+    )

@@ -313,6 +313,11 @@ In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added
 elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
 
+Who gains when a player is out is learned from NBA box scores kept on your Mac. Each day pass
+fetches this season's new finals, then last season's games, at most 400 a day pass (about four
+nights for its 1230), one a second from NBA.com. `lineups status` shows how many of last
+season's games it holds (`history: last season: 812/1230`).
+
 In `live` the pass saves each add it decided: the add is checked against the pages just read,
 registered with the guard, posted once (a rejected save once more at most), and re-read on
 Yahoo. Each outcome raises a `roster:` notification. A kept add puts the new player on that
