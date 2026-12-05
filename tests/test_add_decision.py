@@ -33,6 +33,7 @@ from lineups_agent.engine.validate import NO_SOURCE
 from lineups_agent.models import (
     AddAnswer,
     AnalystTag,
+    Backup,
     BbmLine,
     BbmProjections,
     BbmRow,
@@ -769,13 +770,19 @@ def test_the_packet_gives_each_candidate_his_estimate_and_each_gain_its_samples(
     hinted = replace(
         TURNER,
         beneficiaries=("Backup", "Kel'el Ware"),
-        gains=replace(TURNER.gains, gains=(learned(100, "Backup", past_without=3, past_with=8),)),
+        gains=replace(
+            TURNER.gains,
+            gains=(
+                learned(100, "Backup", past_without=3, past_with=8, value=0.9049, shrunk=0.47391),
+            ),
+        ),
         hinted=("Kel'el Ware",),
     )
     decide(adviser, league=sized(2), events=(hinted,), free_agents=(BACKUP, WARE), lines=LINES)
     packet = adviser.packets[0]
     assert packet["while_out_note"] == WHILE_OUT_NOTE
     backup, ware = packet["candidates"]
+    # The value, sample and confidence as the map shows them, with his rank against the pool.
     assert backup["while_out"] == [
         {
             "event": hinted.key,
@@ -783,8 +790,15 @@ def test_the_packet_gives_each_candidate_his_estimate_and_each_gain_its_samples(
             "basis": "learned",
             "estimated_rank": 6,
             "pool": 6,
+            "estimate": "estimated rank 6 vs pool 6",
+            "value": 0.47,
+            "nine_cat": 0.9,
+            "sample": 5.5,
+            "confidence": "low",
+            "line": hinted.gains.lines()[0],
         }
     ]
+    assert backup["while_out"][0]["line"].startswith("Backup (learned): value +0.47 (9-cat +0.90")
     assert ware["while_out"] == [
         {
             "event": hinted.key,
@@ -792,6 +806,7 @@ def test_the_packet_gives_each_candidate_his_estimate_and_each_gain_its_samples(
             "basis": "hint",
             "estimated_rank": None,
             "pool": 6,
+            "estimate": "unestimated",
         }
     ]
     (event,) = packet["events"]
@@ -809,12 +824,41 @@ def test_the_packet_gives_each_candidate_his_estimate_and_each_gain_its_samples(
     assert "last season, at half weight, low confidence" in event["gains"]["lines"][0]
 
 
+def test_a_position_backup_reaches_the_packet_unestimated_with_its_line():
+    adviser = FakeAdviser(answer(add=None, drop=None))
+    backup = Backup(100, "Backup", "C", 14.0, 0, 0)
+    rostered = replace(
+        TURNER,
+        kind="rostered_out",
+        game_id="2026-11-28",
+        gains=Beneficiaries(("Myles Turner",), "position", (), "0 missed", (backup,)),
+    )
+    decide(adviser, league=sized(1), events=(rostered,), free_agents=(BACKUP,), lines=LINES)
+    (offered,) = adviser.packets[0]["candidates"]
+    assert offered["while_out"] == [
+        {
+            "event": rostered.key,
+            "out": "Myles Turner",
+            "basis": "unestimated",
+            "estimated_rank": None,
+            "pool": 3,
+            "estimate": "unestimated: position backup",
+            "why": "position backup",
+            "line": "Backup (position, C): 14.0 min per game this season, no games without "
+            "Myles Turner yet",
+        }
+    ]
+
+
 def test_an_unestimated_candidate_says_why_and_no_estimate_leaves_the_note_out():
     adviser = FakeAdviser(answer(add=None, drop=None))
     decide(adviser, league=sized(1), events=(TURNER,), free_agents=(BACKUP,), lines={})
     (backup,) = adviser.packets[0]["candidates"]
     assert backup["while_out"][0]["why"] == "no line of his this season to rank"
     assert backup["while_out"][0]["basis"] == "unestimated"
+    # A gain ranked by minutes has no value to show; its sample and confidence it has.
+    assert "value" not in backup["while_out"][0]
+    assert (backup["while_out"][0]["sample"], backup["while_out"][0]["confidence"]) == (4, "low")
     (sample,) = adviser.packets[0]["events"][0]["gains"]["samples"]
     assert sample["combined"] == 4 and "last_season" not in sample  # this season's alone
     decide(adviser, league=sized(1), events=(TURNER,), free_agents=(BACKUP,))

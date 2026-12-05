@@ -21,7 +21,8 @@ from lineups_agent.engine.adds import (
     season_lines,
 )
 from lineups_agent.engine.droppable import Droppable
-from lineups_agent.models import Beneficiaries, Event, Gain, NbaBoxScore, NbaPlayerLine
+from lineups_agent.engine.impact import ImpactSettings
+from lineups_agent.models import Backup, Beneficiaries, Event, Gain, NbaBoxScore, NbaPlayerLine
 from lineups_agent.signals.nba_live import parse_boxscore
 
 NOV28 = parse_boxscore(
@@ -155,8 +156,9 @@ def gain(pid: int = 1, name: str = "Backup", **deltas: float | None) -> Gain:
 
 
 def test_an_estimated_rank_matches_a_hand_computed_9_cat_z_score_value():
-    # Three players alike but for points, turnovers and field goals. The backup (1) gains
-    # 12 points, a turnover and 15 points of FG%: 22 pts, 2 to, 5.5/10.
+    # Three players alike but for points, turnovers and field goals, 10 games each. The
+    # backup (1) gains 22 points, 11/6 turnovers and 5.5 shots over a sample of 6 games:
+    # shrunk by 6 / (6 + 5) as the map shrinks, +12 pts, +1 to, +3 fga: 22 pts, 2 to, 4/13.
     lines = {
         1: line(10, 4, turnovers=1),
         2: line(20, 5, turnovers=3),
@@ -164,11 +166,12 @@ def test_an_estimated_rank_matches_a_hand_computed_9_cat_z_score_value():
     }
     # Points 22, 20, 15: mean 19, sd sqrt(26/3) = 2.944; z 1.019, 0.340, -1.359.
     # Turnovers 2, 3, 1: mean 2, sd 0.816; z 0, 1.225, -1.225, counted against.
-    # FG: league 16.5/30 = 0.55; makes above it, 5.5 - 5.5, 5 - 5.5, 6 - 5.5 = 0, -0.5, 0.5:
-    # sd 0.408; z 0, -1.225, 1.225. Every other category is the same for all: z 0.
-    # Values: 1.019, 0.340 - 1.225 - 1.225 = -2.110, -1.359 + 1.225 + 1.225 = 1.091: 2nd.
-    # (Turnovers counted for him, the 3rd would fall to -1.359 and he would be 1st.)
-    assert estimated_rank(lines, 1, gain(points=12, turnovers=1, fg_pct=0.15)) == 2
+    # FG: the league's 150 of 300 = 0.5; each season's rate pulled toward it by 50 shots:
+    # (40 + 25) / 150 = 0.433, 75 / 150 = 0.5, 85 / 150 = 0.567. On his attempts, 13, 10, 10:
+    # -0.867, 0, 0.667; mean -0.067, sd 0.628; z -1.274, 0.106, 1.168. FT alike for all: 0.
+    # Values: 1.019 - 1.274 = -0.255, 0.340 - 1.225 + 0.106 = -0.779, -1.359 + 1.225 + 1.168
+    # = 1.034: 2nd.
+    assert estimated_rank(lines, 1, gain(points=22, turnovers=11 / 6, fga=5.5)) == 2
     assert estimated_rank(lines, 1, gain()) == 3  # his own line ranks last
 
 
@@ -179,48 +182,51 @@ def test_a_percentage_counts_by_the_attempts_behind_it():
     assert estimated_rank(lines, 1, gain(pid=1)) == 1
 
 
-def test_a_percentage_gain_counts_on_his_own_attempts():
-    assert estimated_rank({1: line(10, 4), 2: line(10, 5)}, 1, gain()) == 2
-    assert estimated_rank({1: line(10, 4), 2: line(10, 5)}, 1, gain(fg_pct=0.2)) == 1
-    free_throws = {1: line(10, ftm=2, fta=4), 2: line(10, ftm=3, fta=4)}
-    assert estimated_rank(free_throws, 1, gain()) == 2
-    assert estimated_rank(free_throws, 1, gain(ft_pct=0.5)) == 1
+# 21 players of 10 to 30 points, shooting 5 of 10 and 2 of 4: the league's rates.
+FIELD = {pid: line(pid) for pid in range(10, 31)}
 
 
-@pytest.mark.parametrize(
-    ("lines", "deltas"),
-    [
-        # 60% + 90 points is 100%, level with the 100% shooter half a point ahead of him.
-        ({1: line(10, 6), 2: line(10.5, 10), 3: line(10, 4), 4: line(20, 5)}, {"fg_pct": 0.9}),
-        # 40% - 90 points is 0%, level with the 0% shooter half a point behind him.
-        ({1: line(10, 4), 2: line(9.5, 0), 3: line(10, 6), 4: line(20, 5)}, {"fg_pct": -0.9}),
-        (
-            {
-                1: line(10, ftm=3, fta=5),
-                2: line(10.5, ftm=5, fta=5),
-                3: line(10, ftm=2, fta=5),
-                4: line(20, ftm=3, fta=5),
-            },
-            {"ft_pct": 0.9},
-        ),
-    ],
-)
-def test_a_percentage_plus_its_gain_stays_within_0_and_1(lines, deltas):
-    assert estimated_rank(lines, 1, gain(**deltas)) == 3
+def test_shooting_gains_count_by_volume_at_his_season_rate_and_the_splits_rate_counts_nothing():
+    # A 40% shooter of 21.5 points ranks last; 11 fewer shots a game (6 once shrunk) lift him.
+    lines = FIELD | {1: line(20, 6), 2: line(21.5, 4)}
+    assert estimated_rank(lines, 2, gain(pid=2)) == 23
+    assert estimated_rank(lines, 2, gain(pid=2, fga=-11)) == 21
+    assert estimated_rank(lines, 2, gain(pid=2, fg_pct=0.5, ft_pct=0.5)) == 23  # noise
 
 
-def test_a_counting_stat_plus_its_gain_never_goes_below_0():
+def test_a_season_rate_is_pulled_toward_the_leagues_by_his_attempts():
+    # 2 of 2 a game (20 of 20) against 5.8 of 10 (58 of 100), points alike. Unpulled, 100% on
+    # 2 shots (+0.98) beats 58% on 10 (+0.72); pulled by 50 shots, (20 + 25.4) / 70 = 0.649
+    # on 2 (+0.28) is behind (58 + 25.4) / 150 = 0.556 on 10 (+0.48).
+    lines = FIELD | {1: line(20, 2, 2), 2: line(20, 5.8, 10)}
+    assert estimated_rank(lines, 1, gain(pid=1)) == 2
+    assert estimated_rank(lines, 2, gain(pid=2)) == 1
+    unpulled = ImpactSettings(fg_shrink_attempts=1e-9)
+    assert estimated_rank(lines, 1, gain(pid=1), unpulled) == 1
+    # Free throws by 20: 2 of 2 a game against 2.9 of 4.
+    lines = FIELD | {1: line(20, ftm=2, fta=2), 2: line(20, ftm=2.9, fta=4)}
+    assert estimated_rank(lines, 1, gain(pid=1)) == 2
+    assert estimated_rank(lines, 1, gain(pid=1), ImpactSettings(fg_shrink_attempts=1e-9)) == 2
+    assert estimated_rank(lines, 1, gain(pid=1), ImpactSettings(ft_shrink_attempts=1e-9)) == 1
+
+
+def test_a_counting_stat_or_attempts_plus_their_gain_never_go_below_0():
     lines = {1: line(2, 5.1), 2: line(0), 3: line(20), 4: line(20)}
-    # 2 - 12 points is 0, level with the 0 scorer, whom his FG% puts him above.
-    assert estimated_rank(lines, 1, gain(points=-12)) == 1
+    # 2 - 22 points (12 once shrunk) is 0, level with the 0 scorer, whom his FG% puts above.
+    assert estimated_rank(lines, 1, gain(points=-22)) == 1
+    # A poor shooter's attempts fall to 0, not below, which would count as makes.
+    lines = FIELD | {1: line(20, 2, 10)}
+    assert estimated_rank(lines, 1, gain(fga=-100)) == estimated_rank(
+        lines, 1, gain(fga=-10 * 11 / 6)
+    )
 
 
 def test_no_line_is_no_estimate_and_a_category_alike_for_all_ranks_nobody():
     assert estimated_rank({1: line(10)}, 2, gain(pid=2)) is None
     alike = {1: line(10), 2: line(10), 3: line(10)}
     assert estimated_rank(alike, 1, gain()) == 1  # everyone ties, no division by 0
-    # No attempt: no share to add a gain to, and no weight; level with a 50% shooter.
-    assert estimated_rank({1: line(10, 0, 0), 2: line(10)}, 1, gain(fg_pct=0.5)) == 1
+    # No attempt: his rate is the league's, so no weight; level with a 50% shooter.
+    assert estimated_rank({1: line(10, 0, 0), 2: line(10)}, 1, gain()) == 1
     nobody_shot = {1: line(10, 0, 0), 2: line(12, 0, 0)}  # no league share to compare with
     assert estimated_rank(nobody_shot, 1, gain()) == 2
 
@@ -256,10 +262,17 @@ def test_a_leagues_pool_is_its_teams_times_its_spots_outside_il():
 
 
 # 200 players of 1 to 200 points a game, alike in every other category; the backup (1000)
-# scores none of his own and gains 21.5 when Myles Turner is out: 179 players above him.
+# scores none of his own and gains 26.875 over 20 games when Myles Turner is out: 21.5 once
+# shrunk by 20 / (20 + 5), so 179 players above him.
 RANKED = {pid: line(pid) for pid in range(1, 201)} | {1000: line(0)}
-LEARNED = Beneficiaries(("Myles Turner",), "learned", (gain(1000, points=21.5),), "learned")
+TURNER_GAIN = replace(gain(1000, points=26.875), games_without=20, games_with=20)
+LEARNED = Beneficiaries(("Myles Turner",), "learned", (TURNER_GAIN,), "learned")
 TURNER_OUT = Event("starter_out", "Myles Turner", 7, "MIL", "g1", "out", ("Backup",), gains=LEARNED)
+JEVON = Backup(2000, "Jevon Carter", "PG", 14.0, 0, 0)
+
+
+def brief(e: Estimate) -> tuple:
+    return (e.event, e.out, e.basis, e.rank, e.pool, e.why)
 
 
 def test_the_same_learned_backup_is_a_candidate_in_a_20_team_league_and_cut_in_a_10_team_one():
@@ -267,7 +280,11 @@ def test_the_same_learned_backup_is_a_candidate_in_a_20_team_league_and_cut_in_a
     # 13 spots outside IL: 20 x 13 = 260 and 10 x 13 = 130, by hand.
     big = screen([TURNER_OUT], agents, lines=RANKED, pool=260)
     (backup,) = big.candidates
-    assert backup.estimates == (Estimate(TURNER_OUT.key, "Myles Turner", "learned", 180, 260),)
+    (estimate,) = backup.estimates
+    assert brief(estimate) == (TURNER_OUT.key, "Myles Turner", "learned", 180, 260, "")
+    assert estimate.teammate == TURNER_GAIN
+    assert estimate.line == LEARNED.lines()[0]
+    assert estimate.summary() == "estimated rank 180 vs pool 260"
     assert big.cut == ()
 
     small = screen([TURNER_OUT], agents, lines=RANKED, pool=130)
@@ -283,31 +300,92 @@ def test_the_same_learned_backup_is_a_candidate_in_a_20_team_league_and_cut_in_a
     assert edge.estimates[0].rank == 180
 
 
+def test_a_small_samples_gain_is_shrunk_before_the_cut():
+    # +80.5 points over 4 games without him: 80.5 x 4 / 9 = 35.8 once shrunk, 165 players
+    # above him, outside a pool of 130. The same gain over 1000 games is 80.1: rank 121.
+    small = replace(TURNER_GAIN, points=80.5, games_without=4)
+    four = replace(TURNER_OUT, gains=replace(LEARNED, gains=(small,)))
+    screened = screen([four], [fa("Backup")], lines=RANKED, pool=130)
+    assert screened.candidates == ()
+    assert [(c.rank, c.pool) for c in screened.cut] == [(166, 130)]
+    solid = replace(small, games_without=1000, games_with=1000)
+    assert estimated_rank(RANKED, 1000, solid) == 121
+    assert estimated_rank(RANKED, 1000, solid, ImpactSettings(shrink_games=1250)) == 166
+
+
 def test_the_owners_hint_is_never_cut_and_a_backup_with_no_estimate_stays_labelled():
     hinted = replace(TURNER_OUT, hinted=("backup",))
     (kept,) = screen([hinted], [fa("Backup")], lines=RANKED, pool=130).candidates
-    assert kept.estimates == (Estimate(hinted.key, "Myles Turner", "hint", 180, 130),)
+    assert [brief(e) for e in kept.estimates] == [
+        (hinted.key, "Myles Turner", "hint", 180, 130, "")
+    ]
 
     by_position = replace(TURNER_OUT, gains=replace(LEARNED, basis="position", gains=()))
     (kept,) = screen([by_position], [fa("Backup")], lines=RANKED, pool=130).candidates
-    assert kept.estimates == (
-        Estimate(by_position.key, "Myles Turner", "unestimated", None, 130, "by position"),
-    )
+    assert [brief(e) for e in kept.estimates] == [
+        (by_position.key, "Myles Turner", "unestimated", None, 130, "by position")
+    ]
+    assert kept.estimates[0].teammate is None and kept.estimates[0].line == ""
+    assert kept.estimates[0].summary() == "unestimated: by position"
     no_gains = replace(TURNER_OUT, gains=None)
     (kept,) = screen([no_gains], [fa("Backup")], lines=RANKED, pool=130).candidates
     assert kept.estimates[0].why == "by position"
 
     (kept,) = screen([TURNER_OUT], [fa("Backup")], lines={}, pool=130).candidates
-    assert kept.estimates == (
-        Estimate(
+    assert [brief(e) for e in kept.estimates] == [
+        (
             TURNER_OUT.key,
             "Myles Turner",
             "unestimated",
             None,
             130,
             "no line of his this season to rank",
-        ),
+        )
+    ]
+
+
+def test_a_maps_position_backup_stays_a_candidate_labelled_with_its_line():
+    found = replace(LEARNED, backups=(JEVON,))
+    rostered = Event(
+        "rostered_out",
+        "Myles Turner",
+        7,
+        "MIL",
+        "2026-11-28",
+        "out by Yahoo's status (O) on the owner's own roster",
+        ("Backup", "Jevon Carter"),
+        gains=found,
     )
+    lines = RANKED | {2000: line(300)}  # a line that would rank first: not estimated
+    screened = screen([rostered], [fa("Jevon Carter"), fa("Backup")], lines=lines, pool=260)
+    backup, jevon = screened.candidates
+    (estimate,) = jevon.estimates
+    assert brief(estimate) == (
+        rostered.key,
+        "Myles Turner",
+        "unestimated",
+        None,
+        260,
+        "position backup",
+    )
+    assert estimate.teammate == JEVON
+    assert estimate.line == found.lines()[1]
+    assert estimate.line.startswith("Jevon Carter (position, PG)")
+    assert estimate.summary() == "unestimated: position backup"
+    assert backup.estimates[0].rank == 181  # the backup's line ranks above him
+    # A backup the owner names too is the owner's call.
+    hinted = replace(rostered, hinted=("Jevon Carter",))
+    (estimate,) = (
+        screen([hinted], [fa("Jevon Carter")], lines=lines, pool=130).candidates[0].estimates
+    )
+    assert (estimate.basis, estimate.rank, estimate.teammate) == ("hint", None, JEVON)
+
+
+def test_an_estimates_summary_without_a_known_pool_or_reason():
+    assert (
+        Estimate("k", "A", "learned", 12, None).summary() == "estimated rank 12 vs pool not known"
+    )
+    assert Estimate("k", "A", "hint", None, 130).summary() == "unestimated"
 
 
 def test_each_backup_is_estimated_on_his_own_gain():
@@ -321,7 +399,9 @@ def test_each_backup_is_estimated_on_his_own_gain():
 
 def test_a_league_of_unknown_size_cuts_nobody_and_without_lines_nothing_is_estimated():
     (kept,) = screen([TURNER_OUT], [fa("Backup")], lines=RANKED, pool=None).candidates
-    assert kept.estimates == (Estimate(TURNER_OUT.key, "Myles Turner", "learned", 180, None),)
+    assert [brief(e) for e in kept.estimates] == [
+        (TURNER_OUT.key, "Myles Turner", "learned", 180, None, "")
+    ]
     (kept,) = screen([TURNER_OUT], [fa("Backup")]).candidates
     assert kept.estimates == ()
 

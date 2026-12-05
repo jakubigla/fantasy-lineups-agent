@@ -10,25 +10,29 @@ neither.
 
 ``screen`` also applies the league-size cut: for each learned backup of an absence, his
 estimated rank while the player is out (``estimated_rank``: his line this season plus the
-gain, valued the standard 9-cat way). A league's pool is its teams times its roster spots
-outside IL (``league_pool``); a learned backup ranked outside it is no candidate for that
-absence, and ``Screened.cut`` says why. A backup with no estimate (no season line, or by
-position) stays, labelled unestimated; the owner's hints are never cut.
+gain shrunk by its sample as the who-gains map shrinks it, valued the standard 9-cat way,
+FG% and FT% at his season make rate pulled toward the league's by his attempts). A league's
+pool is its teams times its roster spots outside IL (``league_pool``); a learned backup
+ranked outside it is no candidate for that absence, and ``Screened.cut`` says why. A backup
+with no estimate (a position backup of the map, one by position tonight, or no season line)
+stays, labelled unestimated; the owner's hints are never cut.
 
 ``droppable_rows`` finds the league's droppable list on the roster, weakest first.
 """
 
 import statistics
 from collections.abc import Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.eligibility import OUT_STATUSES
 from lineups_agent.engine.events import ABSENCES
+from lineups_agent.engine.impact import ImpactSettings, shrink
 from lineups_agent.engine.roto import form_rank
 from lineups_agent.models import (
     IL_SLOTS,
+    Backup,
     Event,
     FreeAgent,
     Gain,
@@ -68,7 +72,18 @@ class Estimate:
     basis: EstimateBasis  # "hint": the owner's, never cut, whatever its rank
     rank: int | None  # None: no estimate
     pool: int | None  # the league's rostered pool; None when its size is not known
-    why: str = ""  # with no estimate: why not
+    why: str = ""  # with no estimate: why not ("position backup", ...)
+    # His gain or position backup as the event has it (the map's for a ``rostered_out``),
+    # whose value, sample and confidence the packet shows; None when it has neither.
+    teammate: Gain | Backup | None = None
+    line: str = ""  # its line, as ``Beneficiaries.lines`` gives it
+
+    def summary(self) -> str:
+        """One line: his estimated rank against the pool, or why there is none."""
+        if self.rank is None:
+            return f"unestimated: {self.why}" if self.why else "unestimated"
+        pool = f"pool {self.pool}" if self.pool is not None else "pool not known"
+        return f"estimated rank {self.rank} vs {pool}"
 
 
 @dataclass(frozen=True)
@@ -154,25 +169,29 @@ def season_lines(games: Sequence[NbaBoxScore], min_games: int) -> dict[int, Seas
     return lines
 
 
-def _pct(made: float, tried: float, delta: float | None) -> float:
-    """His share made plus ``delta``, kept within 0 and 1; 0 with no attempt."""
-    if tried == 0:
-        return 0.0
-    return min(1.0, max(0.0, made / tried + (delta or 0.0)))
+def _with_gain(line: SeasonLine, gain: Gain, s: ImpactSettings) -> SeasonLine:
+    """``line`` plus the per-game deltas of ``gain`` shrunk by its sample (``impact.shrink``,
+    as the map shrinks its value), none below 0: the counting stats and the shots attempted.
+    His make rates stay his season's (``_rates``), as the map values shooting by volume."""
+    n = gain.sample()
+
+    def plus(name: str) -> float:
+        return max(0.0, getattr(line, name) + shrink(getattr(gain, name), n, s.shrink_games))
+
+    return replace(line, **{c: plus(c) for c in (*_COUNTING, "fga", "fta")})
 
 
-def _with_gain(line: SeasonLine, gain: Gain) -> SeasonLine:
-    """``line`` plus the per-game deltas of ``gain`` (none below 0), his shooting at his own
-    percentages plus the gain's, on his own attempts."""
-    counting = {c: max(0.0, getattr(line, c) + getattr(gain, c)) for c in _COUNTING}
-    return SeasonLine(
-        line.games,
-        **counting,
-        fgm=_pct(line.fgm, line.fga, gain.fg_pct) * line.fga,
-        fga=line.fga,
-        ftm=_pct(line.ftm, line.fta, gain.ft_pct) * line.fta,
-        fta=line.fta,
-    )
+def _rates(
+    lines: Mapping[int, SeasonLine], made: str, tried: str, k: float
+) -> tuple[float, dict[int, float]]:
+    """The league's share made over every line's season, and each player's own, pulled
+    toward it by his attempts as the map pulls it: (made + k x league) / (attempts + k)."""
+    attempts = sum(getattr(x, tried) * x.games for x in lines.values())
+    league = sum(getattr(x, made) * x.games for x in lines.values()) / attempts if attempts else 0.0
+    return league, {
+        pid: (getattr(x, made) * x.games + k * league) / (getattr(x, tried) * x.games + k)
+        for pid, x in lines.items()
+    }
 
 
 def _z(values: Mapping[int, float]) -> dict[int, float]:
@@ -183,35 +202,52 @@ def _z(values: Mapping[int, float]) -> dict[int, float]:
     return {k: 0.0 if sd == 0 else (v - mean) / sd for k, v in values.items()}
 
 
-def _impact(lines: Mapping[int, SeasonLine], made: str, tried: str) -> dict[int, float]:
+def _impact(
+    lines: Mapping[int, SeasonLine], rates: tuple[float, Mapping[int, float]], tried: str
+) -> dict[int, float]:
     """A percentage's weight on a team: shots made above the league's share on his attempts,
-    (his share - the league's) x attempts."""
-    total = sum(getattr(x, tried) for x in lines.values())
-    league = sum(getattr(x, made) for x in lines.values()) / total if total else 0.0
-    return {k: getattr(x, made) - league * getattr(x, tried) for k, x in lines.items()}
+    (his share - the league's) x attempts, his share as ``_rates`` pulls it."""
+    league, mine = rates
+    return {k: (mine[k] - league) * getattr(x, tried) for k, x in lines.items()}
 
 
-def _values(lines: Mapping[int, SeasonLine]) -> dict[int, float]:
-    """Each player's 9-cat value: the sum of his z-scores, turnovers counted against."""
+def _values(
+    lines: Mapping[int, SeasonLine],
+    fg: tuple[float, Mapping[int, float]],
+    ft: tuple[float, Mapping[int, float]],
+) -> dict[int, float]:
+    """Each player's 9-cat value: the sum of his z-scores, turnovers counted against, FG%
+    and FT% at the ``fg`` and ``ft`` make rates (``_rates``)."""
     total = dict.fromkeys(lines, 0.0)
     columns: list[tuple[dict[int, float], float]] = [
         ({k: getattr(x, c) for k, x in lines.items()}, -1.0 if c == "turnovers" else 1.0)
         for c in _COUNTING
     ]
-    columns += [(_impact(lines, "fgm", "fga"), 1.0), (_impact(lines, "ftm", "fta"), 1.0)]
+    columns += [(_impact(lines, fg, "fga"), 1.0), (_impact(lines, ft, "fta"), 1.0)]
     for column, sign in columns:
         for k, z in _z(column).items():
             total[k] += sign * z
     return total
 
 
-def estimated_rank(lines: Mapping[int, SeasonLine], person_id: int, gain: Gain) -> int | None:
-    """His 9-cat rank among ``lines`` (``season_lines``) with his own line plus ``gain``:
-    1 + the players valued above him. None when he has no line there."""
+def estimated_rank(
+    lines: Mapping[int, SeasonLine],
+    person_id: int,
+    gain: Gain,
+    settings: ImpactSettings | None = None,
+) -> int | None:
+    """His 9-cat rank among ``lines`` (``season_lines``) with his own line plus ``gain``,
+    shrunk by its sample as the map shrinks it (``shrink_games``): 1 + the players valued
+    above him. FG% and FT% count each player's season make rate, pulled toward the league's
+    by ``fg_shrink_attempts`` and ``ft_shrink_attempts``, on his attempts. None when he has
+    no line there."""
+    s = settings or ImpactSettings()
     mine = lines.get(person_id)
     if mine is None:
         return None
-    values = _values({**lines, person_id: _with_gain(mine, gain)})
+    fg = _rates(lines, "fgm", "fga", s.fg_shrink_attempts)
+    ft = _rates(lines, "ftm", "fta", s.ft_shrink_attempts)
+    values = _values({**lines, person_id: _with_gain(mine, gain, s)}, fg, ft)
     me = values[person_id]
     return 1 + sum(1 for v in values.values() if v > me)
 
@@ -228,18 +264,26 @@ def _estimate(
     event: Event, name: str, lines: Mapping[int, SeasonLine], pool: int | None
 ) -> Estimate:
     key = normalize_name(name)
-    gains = event.gains.gains if event.gains is not None else ()
-    gain = next((g for g in gains if normalize_name(g.name) == key), None)
+    found = event.gains
+    listed = found.ordered() if found is not None else ()
+    mate = next((x for x in listed if normalize_name(x.name) == key), None)
+    gain = mate if isinstance(mate, Gain) else None
+    line = found.line(mate) if found is not None and mate is not None else ""
     hint = key in {normalize_name(h) for h in event.hinted}
     rank = None if gain is None else estimated_rank(lines, gain.person_id, gain)
+
+    def estimate(basis: EstimateBasis, rank: int | None = None, why: str = "") -> Estimate:
+        return Estimate(event.key, event.player, basis, rank, pool, why, mate, line)
+
     if hint:
-        return Estimate(event.key, event.player, "hint", rank, pool)
+        return estimate("hint", rank)
+    if isinstance(mate, Backup):
+        return estimate("unestimated", why="position backup")
     if gain is None:
-        return Estimate(event.key, event.player, "unestimated", None, pool, "by position")
+        return estimate("unestimated", why="by position")
     if rank is None:
-        why = "no line of his this season to rank"
-        return Estimate(event.key, event.player, "unestimated", None, pool, why)
-    return Estimate(event.key, event.player, "learned", rank, pool)
+        return estimate("unestimated", why="no line of his this season to rank")
+    return estimate("learned", rank)
 
 
 # --- candidates ------------------------------------------------------------------------------

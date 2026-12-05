@@ -144,11 +144,16 @@ def _box_line(p: NbaPlayerLine) -> str:
 
 WHILE_OUT_NOTE = (
     "while_out: per absence a candidate gains from, his estimated rank while that player "
-    "is out (his per-game line this season plus the gain, ranked by 9-cat z-score among "
-    "this season's players) against pool, the players this league rosters (teams x roster "
-    "spots outside IL). basis learned: from the gains; unestimated: no estimate (why); "
-    "hint: the owner's own call. Gains come from few games and are noisy: weigh each with "
-    "its samples and confidence."
+    "is out against pool, the players this league rosters (teams x roster spots outside IL); "
+    "estimate says it in one line. The rank: his per-game line this season plus the gain "
+    "shrunk by its sample (n / (n + 5) games), ranked by 9-cat z-score among this season's "
+    "players, FG% and FT% at his season rate pulled toward the league's by his attempts. "
+    "value: the gain's 9-cat value shrunk by its sample, as the who-gains map ranks by "
+    "(nine_cat: before the shrink); sample: its games (last season's at half); confidence; "
+    "line: the map's line for him. basis learned: from the gains; unestimated: no estimate "
+    "(why: a position backup, a teammate at his position with no games without him to learn "
+    "from, or another reason); hint: the owner's own call. Weigh a gain with its sample and "
+    "confidence."
 )
 
 
@@ -196,9 +201,19 @@ def _while_out(e: Estimate) -> dict:
         "basis": e.basis,
         "estimated_rank": e.rank,
         "pool": e.pool,
+        "estimate": e.summary(),
     }
     if e.why:
         out["why"] = e.why
+    g = e.teammate
+    if isinstance(g, Gain):
+        if g.value is not None and g.shrunk is not None:
+            out["value"] = round(g.shrunk, 2)
+            out["nine_cat"] = round(g.value, 2)
+        out["sample"] = g.sample()
+        out["confidence"] = g.confidence
+    if e.line:
+        out["line"] = e.line
     return out
 
 
