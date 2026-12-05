@@ -885,7 +885,7 @@ def test_a_player_waived_mid_season_is_no_teammate_who_gains():
 
 
 def test_a_player_is_on_the_roster_while_he_has_a_row_in_its_latest_few_box_scores():
-    this = waived()[:11]  # Gone's last row, day 7, is in AAA's latest 3 (days 8-10)
+    this = waived()[:11]  # Gone's last row, day 7, is not in AAA's latest 3 (days 8-10)
     assert GONE not in current_rosters(this)["AAA"]
     assert GONE in current_rosters(this, ImpactSettings(roster_boxes=4))["AAA"]
     assert GONE in current_rosters(waived()[:10])["AAA"]

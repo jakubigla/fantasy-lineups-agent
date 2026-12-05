@@ -2,9 +2,9 @@
 learned from this season's and last season's box scores (``engine.impact.standing_map``).
 
 It lives in the history store's SQLite file (``nba_history.sqlite3``), in its own tables:
-one row per regular, and each team's current roster (each player on the team his latest row
-this season is for, ``impact.current_rosters``), which the owner's hints (``engine.hints``) are
-checked against. ``rebuild`` replaces both whole in one
+one row per regular, and each team's current roster (``impact.current_rosters``: the team
+his latest row this season is for, while he has a row of any status in one of its latest
+``roster_boxes`` box scores), which the owner's hints (``engine.hints``) are checked against. ``rebuild`` replaces both whole in one
 transaction, so a reader sees the old map or the new one, never half of either; a rebuild that
 fails leaves the old map as it was. Each row is stamped with the layout of the models it was
 written from: a row of another layout reads as absent, and a map with none of today's layout is
