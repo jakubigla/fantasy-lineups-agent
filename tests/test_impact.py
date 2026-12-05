@@ -1220,12 +1220,12 @@ def test_a_position_is_the_one_listed_most_often_over_his_starts_in_either_seaso
 
 def backups_season(d: int) -> list[NbaPlayerLine]:
     """Star (C) plays every game: no split, so every teammate with minutes is a candidate.
-    Wing (SF) 30 min, Starter (PG) 28, Big (C) 20, Center (C) 12, Rookie (no start) 19.9,
+    Wing (SF) 30 min, Big (C) 20, Starter (PG) 15, Center (C) 12, Rookie (no start) 19.9,
     Bench (C) never plays."""
     return [
         started(STAR, "C", 32),
         started(WING, "SF") if d == 0 else line(WING, 30),
-        started(STARTER, "PG", 28) if d == 0 else line(STARTER, 28),
+        started(STARTER, "PG", 15) if d == 0 else line(STARTER, 15),
         started(BIG, "C", 20) if d == 0 else line(BIG, 20),
         started(CENTER, "C", 12) if d == 0 else line(CENTER, 12),
         line(ROOKIE, 19.9),
@@ -1240,8 +1240,8 @@ def test_a_regular_with_no_sample_gets_the_teammates_at_his_position_by_minutes(
     assert (star_.found.basis, star_.found.gains, star_.position) == ("position", (), "C")
     assert not star_.found.backups_first  # nothing learned to put them before
     # Center matches; Rookie, with no start in either season, comes after him though he plays
-    # more; Big (C) plays a regular's 20 minutes: no backup. Wing (F) and Starter (G) are at
-    # other positions; Bench never played.
+    # more; Big (C) plays a regular's 20 minutes: no backup. Starter (G), more minutes than
+    # Center, and Wing (F) are at other positions; Bench never played.
     assert ImpactSettings().regular_minutes == 20.0
     assert star_.found.backups == (
         Backup(CENTER, "Center", "C", 12.0, 0, 0),
