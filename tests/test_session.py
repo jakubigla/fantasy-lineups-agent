@@ -3661,13 +3661,15 @@ def test_disable_features_args_name_each_feature_once():
 
 class _CountingPlaywright:
     """sync_playwright() that counts the Playwrights started and stopped, gives each
-    profile's launch its own fake Chrome (``chromes``, by profile name) and fails to
-    launch on the profiles in ``failing``."""
+    profile's launch its own fake Chrome (``chromes``, by profile name), fails to
+    launch on the profiles in ``failing`` and, when told, to close a Chrome or stop."""
 
     def __init__(self) -> None:
         self.starts = self.stops = 0
         self.chromes: dict[str, _FakeChrome] = {}
         self.failing: set[str] = set()
+        self.stop_fails = False
+        self.close_fails = False
 
     @property
     def running(self) -> int:
@@ -3677,11 +3679,19 @@ class _CountingPlaywright:
         name = Path(profile).name
         if name in self.failing:
             raise PlaywrightError(f"{name}: Chrome did not start")
-        self.chromes[name] = _FakeChrome(_FakeCdp())
-        return self.chromes[name].launch(profile, **options)
+        self.chromes[name] = chrome = _FakeChrome(_FakeCdp())
+        if self.close_fails:
+            chrome.context.close = self._fail_to_close
+        return chrome.launch(profile, **options)
+
+    @staticmethod
+    def _fail_to_close() -> None:
+        raise PlaywrightError("Chrome did not close")
 
     def stop(self) -> None:
         self.stops += 1
+        if self.stop_fails:
+            raise PlaywrightError("Playwright did not stop")
 
     def start(self):
         self.starts += 1
@@ -3759,6 +3769,22 @@ def test_a_session_on_another_thread_starts_that_threads_own_playwright(counting
         thread.join()
         assert seen == [2] and counting.running == 1
     assert (counting.starts, counting.stops) == (2, 2)
+
+
+def test_a_chrome_that_fails_to_close_still_stops_the_threads_playwright(counting):
+    counting.close_fails = True
+    with pytest.raises(PlaywrightError, match="close"), BrowserSession("h2h", OWN, FAST):
+        pass
+    assert (counting.starts, counting.stops) == (1, 1)
+
+
+def test_a_playwright_that_fails_to_stop_is_never_handed_to_the_next_session(counting):
+    counting.stop_fails = True
+    with pytest.raises(PlaywrightError, match="stop"), BrowserSession("h2h", OWN, FAST):
+        pass
+    counting.stop_fails = False
+    with BrowserSession("h2h", OWN, FAST):
+        assert counting.starts == 2  # a new one, not the one that failed to stop
 
 
 def profile_locked(profile: Path) -> bool:
