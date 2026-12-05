@@ -177,6 +177,15 @@ _OUT = "result.json"
 _REQUESTS = "requests.json"
 
 
+def _past(record: str | None) -> dict | None:
+    """The previous season's progress in an ``adds:backfill`` record, None without one."""
+    try:
+        past = json.loads(record).get("past") if record else None
+    except (ValueError, AttributeError):
+        return None
+    return past if isinstance(past, dict) else None
+
+
 class Reader(Protocol):
     def fetch(self, url: str) -> PageResult: ...
 
@@ -1522,6 +1531,10 @@ class AddsWatcher:
             log.warning("nba history: backfill failed: %s", e)
             done = None
         payload = {"error": "the history store failed"} if done is None else asdict(done)
+        if payload.get("past") is None:
+            # The schedule or the store failed: keep how far last season had come, so
+            # status doesn't say it was never reached.
+            payload["past"] = _past(self._store.value("adds:backfill"))
         self._store.set_value("adds:backfill", json.dumps({"at": now.isoformat(), **payload}))
         if done is None or not done.stopped:
             self._backfill_tried = self._past_tried = 0

@@ -728,6 +728,36 @@ def test_the_night_record_says_how_far_last_season_has_come(home, monkeypatch):
     assert (done["season"], done["held"], done["error"]) == ("25", 812, "could not read x")
 
 
+def test_a_night_the_schedule_or_store_fails_keeps_how_far_last_season_had_come(home, monkeypatch):
+    w = World(home)
+    past = PastSeasonResult("25", held=812, fetched=400, error=None)
+    results = iter([adds_runner.BackfillResult(0, 0, None, past=past)])
+    monkeypatch.setattr(adds_runner, "backfill", lambda *a, **kw: next(results))
+    w.run(backfill=True)
+
+    def unreadable(*a, **kw):  # the schedule didn't read, so no ``past``
+        return adds_runner.BackfillResult(0, 0, "could not read the schedule")
+
+    def broken(*a, **kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    for failing in (unreadable, broken):
+        monkeypatch.setattr(adds_runner, "backfill", failing)
+        w.run(backfill=True)
+        kept = json.loads(w.store.value("adds:backfill"))
+        assert (kept["past"]["season"], kept["past"]["held"]) == ("25", 812)
+
+
+def test_a_first_night_the_schedule_fails_has_no_last_season_yet(home, monkeypatch):
+    w = World(home)
+    w.store.set_value("adds:backfill", "not json")
+    monkeypatch.setattr(
+        adds_runner, "backfill", lambda *a, **kw: adds_runner.BackfillResult(0, 0, "x")
+    )
+    w.run(backfill=True)
+    assert json.loads(w.store.value("adds:backfill"))["past"] is None
+
+
 def test_a_failing_history_store_falls_back_to_the_position_rule(home, monkeypatch):
     w = World(home)
 

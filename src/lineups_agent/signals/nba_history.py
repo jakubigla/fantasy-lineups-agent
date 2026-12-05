@@ -210,7 +210,9 @@ class BackfillResult:
     remaining: int  # finals still missing and still to be tried, after this run
     error: str | None  # the last failure of this run; None when there was none
     failed: tuple[str, ...] = ()  # the game ids this run could not read
-    stopped: bool = False  # ``stop()`` ended the run before ``max_games`` were tried
+    # ``stop()`` ended the run before ``max_games`` were tried, in this season's games or
+    # in last season's (``past.stopped``)
+    stopped: bool = False
     # The previous season, when ``past_max_games`` was given and the schedule read; its
     # games are tried only once ``remaining`` is 0.
     past: PastSeasonResult | None = None

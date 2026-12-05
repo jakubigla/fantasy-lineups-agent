@@ -473,6 +473,8 @@ def test_nba_com_down_gives_up_no_last_season_game(store):
     for _ in range(4):
         result = past(down, store, past_max_games=10)
         assert (result.past.fetched, len(result.past.failed)) == (0, 3)  # three in a row
+        assert result.past.error == f"could not read the box score of {result.past.failed[-1]}"
+        assert result.past.failed[-1] != result.past.failed[0]  # the last error, not the first
     assert down.asked[3] == ORL[-1].game.game_id  # the stored game read again, also down
     assert store.attempts() == {}
     assert past(Seasons(), store, past_max_games=3).past.held == 3
