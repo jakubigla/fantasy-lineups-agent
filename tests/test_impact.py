@@ -1206,6 +1206,7 @@ def test_a_regular_with_no_sample_gets_the_teammates_at_his_position_by_minutes(
     entries, _ = standing_map(this, settings=FLAT)
     star_ = next(e for e in entries if e.player == "Star")
     assert (star_.found.basis, star_.found.gains, star_.position) == ("position", (), "C")
+    assert not star_.found.backups_first  # nothing learned to put them before
     # Center matches; Rookie, with no start in either season, comes after him though he plays
     # more; Wing (F) and Starter (G) are at other positions; Bench never played.
     assert star_.found.backups == (
@@ -1289,7 +1290,9 @@ def test_a_backup_with_too_few_games_on_a_side_says_how_many_he_had():
     (star_, *_), _ = standing_map(this, settings=FLAT)
     (rookie,) = (b for b in star_.found.backups if b.name == "Rookie")
     assert (rookie.games_without, rookie.past_without) == (2, 0)
-    # Backup's gain, the only one, is of low confidence: the backups come first.
+    # Wing's weighted means differ only by float noise, a value just above 0: not listed.
+    # Backup's gain, the only one left, is of low confidence: the backups come first.
+    assert [g.name for g in star_.found.gains] == ["Backup"]
     assert star_.found.backups_first
     assert star_.found.lines()[0] == (
         "Rookie (position, no start in either season): 18.0 min per game this season, "
