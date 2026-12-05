@@ -1273,8 +1273,9 @@ def test_a_regular_of_no_known_position_gets_no_backups():
 def test_a_backup_comes_off_the_bench_lately_and_started_fewer_than_half_his_games():
     """Star (C) plays all 10 games. At center: Center (12 min, 4 starts) and Rookie (18, no
     start) are backups. Starter (15 min) started 5 of 10: no backup. Other averages 19 for
-    the season but 30 over his latest 5 (8 before), and Big 20 over his latest 5 (10 before):
-    each plays a regular's minutes now, so neither is a backup."""
+    the season but 30 over his latest 5 (8 before), and Big 15 but 20 over his latest 5 (30,
+    then 17.5 four times; 10 before): each plays a regular's minutes now, so neither is a
+    backup."""
 
     def row(pid: int, d: int, minutes: float, starts: int = 1) -> NbaPlayerLine:
         return started(pid, "C", minutes) if d < starts else line(pid, minutes)
@@ -1286,7 +1287,7 @@ def test_a_backup_comes_off_the_bench_lately_and_started_fewer_than_half_his_gam
             row(CENTER, d, 12, starts=4),
             row(STARTER, d, 15, starts=5),
             row(OTHER, d, 8 if d < 5 else 30),
-            row(BIG, d, 10 if d < 5 else 20),
+            row(BIG, d, 10 if d < 5 else 30 if d == 5 else 17.5),
             line(ROOKIE, 18),
         )
         for d in range(10)
@@ -1429,8 +1430,9 @@ def test_a_backup_seen_only_last_season_says_so():
 def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
     """Last season Other gained most when Star was out (+20 min, +15 pts); this season he
     has played 2 games, out hurt the rest: he is listed neither as a gain nor as a backup,
-    and Backup moves up. Rookie, a center out hurt as long, is no backup either; with 3
-    games played each, both are listed."""
+    and Backup moves up. Rookie, a center (from a start last season) who has started none of
+    his games and is out hurt as long, is no backup either; with 3 games played each, both
+    are listed."""
 
     def this(played: int) -> list[NbaBoxScore]:
         return [
@@ -1440,9 +1442,7 @@ def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
                 line(BACKUP, 10),
                 line(WING, 30, points=10),
                 line(OTHER, 20) if d < played else line(OTHER, status="INACTIVE"),
-                (started(ROOKIE, "C", 19) if d == 0 else line(ROOKIE, 19))
-                if d < played
-                else line(ROOKIE, status="INACTIVE"),
+                line(ROOKIE, 19) if d < played else line(ROOKIE, status="INACTIVE"),
                 started(CENTER, "C", 12) if d == 0 else line(CENTER, 12),
             )
             for d in range(8)
@@ -1456,6 +1456,7 @@ def test_a_teammate_with_fewer_than_three_games_this_season_is_left_out():
                 line(BACKUP, 25 if d >= 6 else 10, points=9 if d >= 6 else 3),
                 line(OTHER, 30 if d >= 6 else 10, points=15 if d >= 6 else 0),
                 line(WING, 30),
+                *([started(ROOKIE, "C", 5)] if d == 0 else []),
             )
             for d in range(10)
         ]

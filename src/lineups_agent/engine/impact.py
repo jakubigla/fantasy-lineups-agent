@@ -185,14 +185,18 @@ class _Team:
         row = self.row(pid, i)
         return row is not None and not unavailable(row)
 
+    def _played_rows(self, pid: int) -> list[NbaPlayerLine]:
+        return [self.rows[i][pid] for i in range(len(self)) if self.played(pid, i)]
+
     def minutes_per_game(self, pid: int, latest: int = 0) -> float | None:
         """Over his games played, or only his ``latest`` that many (all with fewer)."""
-        mins = [self.rows[i][pid].minutes for i in range(len(self)) if self.played(pid, i)]
+        mins = [p.minutes for p in self._played_rows(pid)]
         mins = mins[-latest:] if latest else mins
         return sum(mins) / len(mins) if mins else None
 
     def starts(self, pid: int) -> int:
-        return sum(1 for i in range(len(self)) if self.played(pid, i) and self.rows[i][pid].starter)
+        """His games played that he started."""
+        return sum(1 for p in self._played_rows(pid) if p.starter)
 
     def games_played(self, pid: int) -> int:
         return sum(1 for i in range(len(self)) if self.played(pid, i))
