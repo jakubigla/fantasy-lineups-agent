@@ -21,7 +21,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
@@ -42,6 +42,7 @@ __all__ = [
     "regular_season",
     "season_ids",
     "season_of",
+    "this_and_last",
 ]
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,17 @@ def regular_season(game_id: str) -> bool:
 
 def season_of(game_id: str) -> str:
     return game_id[3:5]  # "0022600085" -> "26", the 2026-27 season
+
+
+def this_and_last(
+    games: Sequence[NbaBoxScore],
+) -> tuple[tuple[NbaBoxScore, ...], tuple[NbaBoxScore, ...]]:
+    """``games`` split into this season's (the newest among them) and last season's (the one
+    before it; an older season is not last season), each in the order given."""
+    newest = max((season_of(b.game.game_id) for b in games), default="00")
+    before = f"{(int(newest) - 1) % 100:02d}"
+    this = tuple(b for b in games if season_of(b.game.game_id) == newest)
+    return this, tuple(b for b in games if season_of(b.game.game_id) == before)
 
 
 def season_ids(season: str) -> tuple[str, ...]:

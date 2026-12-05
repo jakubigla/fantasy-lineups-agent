@@ -542,7 +542,7 @@ def _adds_replay(args: argparse.Namespace) -> int:
         passes = adds_runner.replay(
             paths.data_dir() / "nights",
             fdate,
-            BoxScoreStore().season(),
+            BoxScoreStore().seasons(2),
             adviser,
             timeout_s=cfg.claude.day_timeout_s,
         )

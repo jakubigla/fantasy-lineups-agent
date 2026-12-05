@@ -22,9 +22,9 @@ from pathlib import Path
 from lineups_agent.engine.impact import ImpactSettings, Roster, standing_map
 from lineups_agent.models import Beneficiaries, Gain, WhoGains
 from lineups_agent.names import normalize_name
-from lineups_agent.signals.nba_history import BoxScoreStore, history_db, season_of
+from lineups_agent.signals.nba_history import BoxScoreStore, history_db, this_and_last
 
-__all__ = ["GainsMap", "MapRow", "rebuild"]
+__all__ = ["GainsMap", "MapRow", "entry_from", "rebuild"]
 
 _LAYOUT = json.dumps(
     [[f.name for f in fields(c)] for c in (WhoGains, Beneficiaries, Gain)], separators=(",", ":")
@@ -121,21 +121,26 @@ def _rows(rows: Sequence[tuple[str, str]]) -> list[MapRow]:
     return found
 
 
+def entry_from(raw: dict) -> WhoGains:
+    """An entry from its JSON form (``dataclasses.asdict``); KeyError, TypeError or
+    ValueError for one of another layout."""
+    found = raw["found"]
+    return WhoGains(
+        **{
+            **raw,
+            "found": Beneficiaries(
+                out=tuple(found["out"]),
+                basis=found["basis"],
+                gains=tuple(Gain(**g) for g in found["gains"]),
+                note=found["note"],
+            ),
+        }
+    )
+
+
 def _entry(body: str) -> WhoGains | None:
     try:
-        raw = json.loads(body)
-        found = raw["found"]
-        return WhoGains(
-            **{
-                **raw,
-                "found": Beneficiaries(
-                    out=tuple(found["out"]),
-                    basis=found["basis"],
-                    gains=tuple(Gain(**g) for g in found["gains"]),
-                    note=found["note"],
-                ),
-            }
-        )
+        return entry_from(json.loads(body))
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -149,11 +154,7 @@ def rebuild(
     """Learn the map from the store's two latest seasons and replace the stored one with it;
     the number of regulars. The older season counts as last season only when it is the one
     before."""
-    games = history.seasons(2)
-    newest = max((season_of(b.game.game_id) for b in games), default="00")
-    this = [b for b in games if season_of(b.game.game_id) == newest]
-    before = f"{(int(newest) - 1) % 100:02d}"
-    last = [b for b in games if season_of(b.game.game_id) == before]
+    this, last = this_and_last(history.seasons(2))
     entries, rosters = standing_map(this, last, settings=settings)
     gains_map.replace(entries, rosters, at)
     return len(entries)

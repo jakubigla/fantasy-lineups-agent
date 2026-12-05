@@ -2,10 +2,12 @@
 ``live`` save.
 
 A pass runs for the roto account while ``[adds] mode`` is not ``off``: NBA.com's scoreboard and
-box scores, events (who gains when a player is out is learned from the season's box scores in
-``signals/nba_history``), then, only when there is an event, each roto league's team page and
-free-agent list, candidates, ``decide_add`` (Claude, with the posts of every post source) and
-``validate_add``. With ``off`` nothing is fetched at all.
+box scores, events (who gains when a player is out is learned from this season's and last
+season's box scores in ``signals/nba_history``, plus the owner's hints), then, only when there
+is an event, each roto league's team page and free-agent list, the ``rostered_out`` events its
+team page shows (a regular of the who-gains map whom Yahoo shows out), candidates less those
+the league-size cut leaves out (``engine.adds.screen``), ``decide_add`` (Claude, with the posts
+of every post source) and ``validate_add``. With ``off`` nothing is fetched at all.
 
 Yahoo's Transaction Trends (``urls.trends``) is read at most once every ``TRENDS_EVERY``,
 first in a pass's Yahoo session. A player trending across Yahoo (``engine.trends``, against the
@@ -88,13 +90,16 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import AddsConfig, Config
-from lineups_agent.engine.adds import Candidate, candidates
+from lineups_agent.engine.adds import Candidate, league_pool, screen, season_lines
 from lineups_agent.engine.droppable import Droppable, DroppableStore
-from lineups_agent.engine.events import detect
+from lineups_agent.engine.eligibility import OUT_STATUSES
+from lineups_agent.engine.events import detect, rostered_out, with_hints
+from lineups_agent.engine.hints import Hint, HintStore
+from lineups_agent.engine.impact import ImpactSettings
 from lineups_agent.engine.trends import Trend, TrendRule
 from lineups_agent.engine.trends import events as trend_events
 from lineups_agent.engine.validate import normalize_url
-from lineups_agent.gains_map import GainsMap, rebuild
+from lineups_agent.gains_map import GainsMap, entry_from, rebuild
 from lineups_agent.models import (
     AddAnswer,
     BbmProjections,
@@ -109,6 +114,7 @@ from lineups_agent.models import (
     TeamPage,
     TrendPlayer,
     WebRead,
+    WhoGains,
 )
 from lineups_agent.names import normalize_name
 from lineups_agent.sanitize import sanitize
@@ -116,7 +122,12 @@ from lineups_agent.scheduler import WATCH_LEAD, Slate, fantasy_date
 from lineups_agent.signals import health
 from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import Transport, recording
-from lineups_agent.signals.nba_history import BackfillResult, BoxScoreStore, backfill
+from lineups_agent.signals.nba_history import (
+    BackfillResult,
+    BoxScoreStore,
+    backfill,
+    this_and_last,
+)
 from lineups_agent.signals.nba_live import NbaLive
 from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
 from lineups_agent.state import StateStore, watch_pages
@@ -249,6 +260,7 @@ class PassInputs:
     decide_first: int | None = None
     # The season's box scores the pass decided with (game ids): a replay uses just these.
     history_ids: tuple[str, ...] = ()
+    previous_ids: tuple[str, ...] = ()  # and last season's
     scoreboard: tuple[NbaGame, ...] = ()  # the night's games as NBA.com listed them
     trend_rule: TrendRule | None = None  # None: no trends
     trends: tuple[TrendPlayer, ...] = ()  # the night's last read of the trends page
@@ -258,6 +270,10 @@ class PassInputs:
     trend_calls_left: int = 0  # add calls left today for decisions on trends alone
     # Basketball Monster's projections, as read for the pass's add calls; None: not read.
     projections: BbmProjections | None = None
+    # The who-gains map's entries of the players Yahoo shows out on the team pages read, for
+    # ``rostered_out``; and the owner's hints in force on ``fdate``.
+    who_gains: tuple[WhoGains, ...] = ()
+    hints: tuple[Hint, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -357,9 +373,11 @@ def decide_pass(
     timeout_s: int,
     must_yield: Callable[[], bool] | None = None,
     projections: Callable[[], BbmProjections | None] | None = None,
+    previous: Sequence[NbaBoxScore] = (),
 ) -> tuple[tuple[Event, ...], tuple[LeagueDecision, ...]]:
     """Each league's decision on ``inputs``, with ``history`` (the season's earlier box
-    scores) for the events; the events too. Pure but for Claude. A league whose pages can't
+    scores, every team's) and ``previous`` (last season's) for the events and the league-size
+    cut; the events too, each league's ``rostered_out`` among them. Pure but for Claude. A league whose pages can't
     be read gets no add and says why. Before each league, ``must_yield()`` true stops the
     pass there (a lineup check is due): only the leagues before it are decided, as they are
     when ``inputs.decide_first`` says the night stopped there. It is asked again after an
@@ -379,7 +397,11 @@ def decide_pass(
             continue
         positions |= {a.name: a.positions for a in agents}
         pages.append((read, page, agents))
-    events = detect(inputs.games, history, positions=positions)
+    events = with_hints(
+        detect(inputs.games, history, positions=positions, previous=previous), inputs.hints
+    )
+    lines = season_lines(history, ImpactSettings().min_games)
+    rostered: dict[str, Event] = {}  # each league's rostered_out, each once
     trends = _trends(inputs, [a for item in pages if len(item) == 3 for a in item[2]])
     asked = {(lid, yid): adds for lid, yid, adds in inputs.trends_asked}
     calls_left = inputs.trend_calls_left
@@ -409,8 +431,12 @@ def decide_pass(
             added_tonight.setdefault(key, []).append(player)
         free = [a for a in agents if a.yahoo_id not in read.added]
         pending = inputs.trend_rule.pending(trends, lid, asked) if inputs.trend_rule else ()
-        here = events + trend_events(pending)
-        found = candidates(here, free, inputs.games)
+        own = rostered_out(page, inputs.who_gains, inputs.hints, inputs.fdate, events)
+        rostered |= {e.key: e for e in own}
+        here = events + own + trend_events(pending)
+        found = screen(
+            here, free, inputs.games, lines=lines, pool=league_pool(read.league)
+        ).candidates
         on_trends = [c for c in found if any(e.kind == "trending" for e in c.events)]
         # On trends alone: no candidate gains from an NBA event (a trending backup of an out
         # starter is the event's candidate, and his decision is a normal call).
@@ -443,6 +469,7 @@ def decide_pass(
                 added_tonight=added_tonight,
                 projections=projections or (lambda: inputs.projections),
                 must_yield=must_yield,
+                lines=lines,
             )
         except Yielded:  # a check came due during the BBM read: no call
             break
@@ -457,7 +484,7 @@ def decide_pass(
         decided.append(
             LeagueDecision(read.league, decision, evidence, trends_asked=settled, trend_call=call)
         )
-    return events + tuple(offered.values()), tuple(decided)
+    return events + tuple(rostered.values()) + tuple(offered.values()), tuple(decided)
 
 
 def _adds(c: Candidate, trends: Sequence[Trend]) -> int:
@@ -585,6 +612,7 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         adds_per_night=raw["adds_per_night"],
         decide_first=raw.get("decide_first"),
         history_ids=tuple(raw.get("history_ids", ())),
+        previous_ids=tuple(raw.get("previous_ids", ())),
         scoreboard=tuple(_game_from(g) for g in raw.get("scoreboard", ())),
         trend_rule=TrendRule(**raw["trend_rule"]) if raw.get("trend_rule") else None,
         trends=tuple(_trend_from(t) for t in raw.get("trends", ())),
@@ -592,7 +620,13 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         trends_asked=tuple((lid, yid, n) for lid, yid, n in raw.get("trends_asked", ())),
         trend_calls_left=raw.get("trend_calls_left", 0),
         projections=projections_from(raw.get("projections")),
+        who_gains=tuple(entry_from(w) for w in raw.get("who_gains", ())),
+        hints=tuple(_hint_from(h) for h in raw.get("hints", ())),
     )
+
+
+def _hint_from(raw: dict) -> Hint:
+    return Hint(**{**raw, "until": _day(raw["until"])})
 
 
 def _inputs(packet: Mapping | None) -> dict | None:
@@ -621,6 +655,7 @@ def _decision_json(d: LeagueDecision) -> dict:
         "drop_reason": x.answer.drop_reason if x.answer else None,
         "web": [asdict(w) for w in _web_kept(x.answer.web, x.sources)] if x.answer else [],
         "event_keys": list(x.events),
+        "cut": list(x.cut),  # the learned backups the league-size cut left out, and why
         "inputs": _inputs(x.packet),
         "outcome": d.outcome,
         "sent": d.sent,
@@ -729,20 +764,23 @@ def replay(
 ) -> list[tuple[RecordedPass, tuple[LeagueDecision, ...]]]:
     """Each recorded pass of ``fdate`` decided again: with ``adviser`` (the real add call),
     else with the answers Claude gave that night, which gives the night's decisions back.
-    ``history`` is the season's box scores now; each pass uses only the games it had."""
+    ``history`` is the box scores now, of this season and last; each pass uses only the
+    games it had."""
     out = []
     for recorded in load_night(nights, fdate):
         asked = adviser or _Recorded(recorded.answers)
-        had = set(recorded.inputs.history_ids)
-        then = [b for b in history if b.game.game_id in had]
-        if len(then) < len(had):
+        had = set(recorded.inputs.history_ids) | set(recorded.inputs.previous_ids)
+        found = {b.game.game_id: b for b in history if b.game.game_id in had}
+        if len(found) < len(had):
             log.warning(
                 "replay %s: %d of the pass's %d earlier games are gone from the history",
                 recorded.path.name,
-                len(had) - len(then),
+                len(had) - len(found),
                 len(had),
             )
-        _, decided = decide_pass(recorded.inputs, then, asked, timeout_s=timeout_s)
+        then = [found[g] for g in recorded.inputs.history_ids if g in found]
+        before = [found[g] for g in recorded.inputs.previous_ids if g in found]
+        _, decided = decide_pass(recorded.inputs, then, asked, timeout_s=timeout_s, previous=before)
         out.append((recorded, decided))
     return out
 
@@ -954,6 +992,7 @@ class AddsWatcher:
         droppable: DroppableStore,
         history: BoxScoreStore,
         gains_map: GainsMap | None = None,
+        hints: HintStore | None = None,
         nights: Path | None = None,
         adviser: Callable[[Config], _Adviser] | None = None,
         transport: Transport | None = None,
@@ -968,6 +1007,7 @@ class AddsWatcher:
         self._droppable = droppable
         self._history = history
         self._gains_map = gains_map or GainsMap(history.path)  # in the history's file
+        self._hints = hints or HintStore(paths.hints_file())
         self._map_stale = False  # a backfill added finals the map has not learned from
         self._nights = nights or paths.data_dir() / "nights"
         self._make_adviser = adviser or (
@@ -1034,8 +1074,9 @@ class AddsWatcher:
         backfill_left = backfill and self._backfill(nba, now, must_yield)
         signals = self._signals(nba, cfg.adds, now, fdate, transport, must_yield)
         games = signals.games
-        history = self._season({t for b in games for t in (b.game.home, b.game.away)})
-        events = detect(games, history, positions={})
+        history, previous = self._seasons()
+        hints = self._hints_now(fdate)
+        events = with_hints(detect(games, history, positions={}, previous=previous), hints)
 
         empty = PassInputs(
             at=now,
@@ -1048,7 +1089,9 @@ class AddsWatcher:
             adds_per_league_day=cfg.adds.adds_per_league_day,
             adds_per_night=cfg.adds.adds_per_night,
             history_ids=tuple(b.game.game_id for b in history),
+            previous_ids=tuple(b.game.game_id for b in previous),
             scoreboard=signals.board,
+            hints=hints,
         )
         trend = self._trend_state(fdate) if self._trends is not None else None
         if trend is not None:
@@ -1077,7 +1120,7 @@ class AddsWatcher:
                     empty,
                     cfg,
                     yahoo,
-                    history,
+                    (history, previous),
                     requests,
                     writer,
                     must_yield,
@@ -1107,7 +1150,7 @@ class AddsWatcher:
         base: PassInputs,
         cfg: Config,
         yahoo: YahooOpener,
-        history: Sequence[NbaBoxScore],
+        seasons: tuple[Sequence[NbaBoxScore], Sequence[NbaBoxScore]],
         requests: Sent,
         writer: Writer | None,
         must_yield: Callable[[], bool],
@@ -1161,6 +1204,7 @@ class AddsWatcher:
                     droppable=self._droppable_now(base.fdate),
                     leagues=tuple(reads),
                     adds_tonight=sum(t.count for t in taken.values()),
+                    who_gains=self._who_gains(reads, base),
                 )
                 adviser = _Remembering(self._make_adviser(cfg), self._store, base.fdate)
                 self._adviser = adviser._adviser
@@ -1177,7 +1221,7 @@ class AddsWatcher:
                     decided = self._decide(
                         reader,
                         out,
-                        history,
+                        seasons,
                         adviser,
                         cfg,
                         taken,
@@ -1317,7 +1361,7 @@ class AddsWatcher:
         self,
         reader: _Reading,
         out: "_Outcome",
-        history: Sequence[NbaBoxScore],
+        seasons: tuple[Sequence[NbaBoxScore], Sequence[NbaBoxScore]],
         adviser: "_Remembering",
         cfg: Config,
         taken: "dict[str, _Taken]",
@@ -1334,11 +1378,12 @@ class AddsWatcher:
         while True:
             out.events, decided = decide_pass(
                 out.inputs,
-                history,
+                seasons[0],
                 adviser,
                 timeout_s=cfg.claude.day_timeout_s,
                 must_yield=stop,
                 projections=projections,
+                previous=seasons[1],
             )
             stale = [
                 i
@@ -1565,16 +1610,44 @@ class AddsWatcher:
         self._map_stale = False
         log.info("who-gains map: %d regulars in %.1f s", regulars, time.monotonic() - started)
 
-    def _season(self, teams: set[str]) -> tuple[NbaBoxScore, ...]:
-        """The season's box scores of ``teams``; none when the store fails, so who gains
-        falls back to the position rule."""
-        if not teams:
-            return ()
+    def _seasons(self) -> tuple[tuple[NbaBoxScore, ...], tuple[NbaBoxScore, ...]]:
+        """This season's box scores, every team's (the current rosters and the season lines
+        need them all), and last season's; none when the store fails, so who gains falls
+        back to the position rule."""
         try:
-            return self._history.season(teams)
+            return this_and_last(self._history.seasons(2))
         except sqlite3.Error as e:
-            log.warning("nba history: could not read the season (%s); by position tonight", e)
+            log.warning("nba history: could not read the seasons (%s); by position tonight", e)
+            return (), ()
+
+    def _hints_now(self, fdate: date) -> tuple[Hint, ...]:
+        """The owner's hints in force on ``fdate``; none when the file can't be read."""
+        try:
+            return tuple(self._hints.all(fdate))
+        except Exception as e:  # noqa: BLE001 - hints only inform: the pass goes on
+            log.warning("who-gains hints unreadable: %s", e)
             return ()
+
+    def _who_gains(self, reads: Sequence[LeagueRead], base: PassInputs) -> tuple[WhoGains, ...]:
+        """The map's entries of each player Yahoo shows out on the team pages ``reads`` hold,
+        each once (``rostered_out`` matches them by team); none when the map can't be read."""
+        tz = base.at.tzinfo
+        assert tz is not None
+        found: dict[tuple[int, str], WhoGains] = {}
+        try:
+            for read in reads:
+                lg = read.league
+                page = parse_team_page(read.team_html, lg.league_id, lg.team_id, base.fdate, tz)
+                for row in page.rows:
+                    if row.status in OUT_STATUSES:
+                        found |= {
+                            (r.entry.person_id, r.entry.team): r.entry
+                            for r in self._gains_map.find(row.name)
+                        }
+        except (sqlite3.Error, ParseError) as e:  # the map only informs: the pass goes on
+            log.warning("who-gains map unreadable (%s); no rostered_out tonight", e)
+            return ()
+        return tuple(found.values())
 
     def _signals(
         self,
