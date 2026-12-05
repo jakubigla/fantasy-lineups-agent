@@ -273,7 +273,6 @@ def backfill(
         season = f"{(int(max(_season(g.game_id) for g in schedule)) - 1) % 100:02d}"
         ids = season_ids(season)
         if remaining == 0 and not this.stopped:
-            have = store.game_ids()
             left = [g for g in ids if g not in have and attempts.get(g, 0) < max_attempts]
             last = fetch(left[:past_max_games], this.last_read)
         else:
