@@ -971,7 +971,9 @@ def test_the_spreads_are_over_this_seasons_regulars_per_game_played():
     4/8 FG, 2/2 FT, 1 to; Bench 20 pts, 8/10 FG, 4/5 FT, 3 to. Rates over the regulars:
     FG 36/54, FT 18/21. Made above the rate per game: FG 4 - 2/3 x 8 = -4/3 and
     8 - 2/3 x 10 = 4/3; FT 2 - 6/7 x 2 = 2/7 and 4 - 6/7 x 5 = -2/7. Each player's own
-    rates count whether or not he is a regular; Rookie took no shot."""
+    rates count whether or not he is a regular, pulled toward the regulars' as if he had
+    taken 50 more FG and 20 more FT at them: Starter's FG (12 + 50 x 2/3) / (24 + 50).
+    Rookie took no shot: the regulars' rates."""
 
     def rows(d: int) -> tuple[NbaPlayerLine, ...]:
         return (
@@ -986,10 +988,22 @@ def test_the_spreads_are_over_this_seasons_regulars_per_game_played():
     assert (s.points, s.turnovers, s.assists) == pytest.approx((5.0, 1.0, 0.0))
     assert (s.fg_rate, s.ft_rate) == pytest.approx((36 / 54, 18 / 21))
     assert (s.fg, s.ft) == pytest.approx((4 / 3, 2 / 7))
-    rates = {STARTER: (0.5, 1.0), BENCH: (0.8, 0.8), ROOKIE: (None, None)}
-    assert s.rates == rates
-    few = league_spreads(games[:2])  # 2 games played: nobody is a regular yet
-    assert few == Spreads(rates=rates)
+    fg, ft = 2 / 3, 6 / 7
+    rates = {
+        STARTER: ((12 + 50 * fg) / 74, (6 + 20 * ft) / 26),
+        BENCH: ((24 + 50 * fg) / 80, (12 + 20 * ft) / 35),
+        ROOKIE: (fg, ft),
+    }
+    assert {pid: pytest.approx(r) for pid, r in s.rates.items()} == rates
+    assert (ImpactSettings().fg_shrink_attempts, ImpactSettings().ft_shrink_attempts) == (50, 20)
+    raw = league_spreads(games, ImpactSettings(fg_shrink_attempts=1e-9, ft_shrink_attempts=1e-9))
+    assert {pid: pytest.approx(r) for pid, r in raw.rates.items()} == {
+        STARTER: (0.5, 1.0),
+        BENCH: (0.8, 0.8),
+        ROOKIE: (fg, ft),
+    }
+    few = league_spreads(games[:2])  # 2 games played: nobody is a regular yet, no rate
+    assert few == Spreads()
     assert league_spreads([*games[:2], games[0]]) == few  # a game listed twice is one
     assert league_spreads([]) == Spreads()
 
@@ -1029,7 +1043,7 @@ SPREADS = Spreads(
     ft=0.35,
     fg_rate=0.5,
     ft_rate=0.8,
-    rates={STARTER: (0.5, None), BENCH: (1 / 3, 0.9)},  # their own rates this season
+    rates={STARTER: (0.5, 0.8), BENCH: (1 / 3, 0.9)},  # their own rates this season
 )
 
 
@@ -1058,13 +1072,13 @@ def test_shooting_counts_by_volume_at_his_own_season_rate():
     """+4 FGA a game: from a 60% shooter (league 50%) it is +0.4 made above the rate, from a
     40% one -0.4. His FG% over the split moves nothing, and with no attempt this season his
     rate is the league's."""
-    rates = {BENCH: (0.6, None), STARTER: (0.4, None)}
+    rates = {BENCH: (0.6, 0.8), STARTER: (0.4, 0.8)}
     spreads = replace(SPREADS, rates=rates)
     assert fantasy_value(gain(fga=4.0), spreads) == pytest.approx(0.4 / 0.7)
     assert fantasy_value(gain(fga=4.0, person_id=STARTER), spreads) == pytest.approx(-0.4 / 0.7)
     assert fantasy_value(gain(fg_pct=0.5, ft_pct=-0.5), spreads) == pytest.approx(0.0)
     assert fantasy_value(gain(fga=4.0, fta=3.0, person_id=ROOKIE), spreads) == pytest.approx(0.0)
-    assert fantasy_value(gain(fta=3.0), spreads) == pytest.approx(0.0)  # no FT this season
+    assert fantasy_value(gain(fta=3.0), spreads) == pytest.approx(0.0)  # FT at the league's
 
 
 def test_shrink_pulls_a_value_toward_zero_by_its_sample():

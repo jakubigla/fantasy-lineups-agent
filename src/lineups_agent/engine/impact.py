@@ -38,7 +38,9 @@ from the combined sample, last season's games counting half.
 gain gets a 9-cat value (``fantasy_value``: each category's per-game delta over its spread
 across the league's regulars this season, ``league_spreads``; FG% and FT% by volume only,
 the change in attempts at his own make rate this season against the league's, since his rate
-over a few games is noise; turnovers negative), shrunk by its
+over a few games is noise, and that season rate pulled toward the league's by his attempts as
+(made + k x league) / (attempts + k), k ``fg_shrink_attempts`` or ``ft_shrink_attempts``;
+turnovers negative), shrunk by its
 sample ``n`` as ``n / (n + shrink_games)``, and the gains rank by that. Without spreads (the
 box-score event's split of this season alone) they rank by minutes. After the learned gains
 come up to ``MAP_BACKUPS`` teammates at his position with no learned gain who play
@@ -118,6 +120,10 @@ class ImpactSettings:
     shrink_games: float = 5.0
     # A position backup plays at least this many minutes per game played this season.
     backup_min_minutes: float = 8.0
+    # A player's own make rate this season is pulled toward the league's as if he had taken
+    # this many more shots at it: (made + k x league) / (attempts + k). Positive.
+    fg_shrink_attempts: float = 50.0
+    ft_shrink_attempts: float = 20.0
 
 
 class _Team:
@@ -306,7 +312,8 @@ class Spreads:
     population standard deviation of their per-game values. FG% and FT% are spread as the
     shots made above the regulars' rate, (made - rate x attempts) per game, so a percentage
     counts as much as its attempts. 0 where there is no spread (fewer than two regulars).
-    With them, each player's own make rates this season, which value his shooting."""
+    With them, each player's own make rates this season, pulled toward the regulars' by his
+    attempts, which value his shooting."""
 
     points: float = 0.0
     rebounds: float = 0.0
@@ -319,15 +326,17 @@ class Spreads:
     ft: float = 0.0
     fg_rate: float = 0.0  # the regulars' made over attempted
     ft_rate: float = 0.0
-    # Person id -> his FG and FT make rates over his games played this season, any team;
-    # None for a kind of shot he has not attempted.
-    rates: Mapping[int, tuple[float | None, float | None]] = field(default_factory=dict)
+    # Person id -> his FG and FT make rates over his games played this season, any team,
+    # pulled toward fg_rate and ft_rate (``ImpactSettings.fg_shrink_attempts``): the league's
+    # with no attempt.
+    rates: Mapping[int, tuple[float, float]] = field(default_factory=dict)
 
 
 def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None = None) -> Spreads:
     """The spreads over this season's final ``games``: each regular (``regular_minutes`` per
     game played over at least ``min_games``, whatever his team) counted once, per game played;
-    and every player's own make rates."""
+    and every player's own make rates, pulled toward the regulars' by his attempts. With no
+    regular yet, no spread and no rate."""
     s = settings or ImpactSettings()
     totals: dict[int, Counter[str]] = {}
     seen: set[str] = set()
@@ -341,17 +350,13 @@ def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None
                 t["games"] += 1
                 for f in ("minutes", *_CATEGORIES, *_SHOTS):
                     t[f] += getattr(p, f)
-    rates = {
-        pid: tuple(t[made] / t[tried] if t[tried] else None for made, tried in _PAIRS)
-        for pid, t in totals.items()
-    }
     regulars = [
         t
         for t in totals.values()
         if t["games"] >= s.min_games and t["minutes"] / t["games"] >= s.regular_minutes
     ]
     if not regulars:
-        return Spreads(rates=rates)
+        return Spreads()
 
     def rate(made: str, tried: str) -> float:
         attempts = sum(t[tried] for t in regulars)
@@ -360,7 +365,15 @@ def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None
     def spread(value: Callable[[Counter[str]], float]) -> float:
         return pstdev(value(t) / t["games"] for t in regulars)
 
+    def toward(t: Counter[str], made: str, tried: str, league: float, k: float) -> float:
+        return (t[made] + k * league) / (t[tried] + k)
+
     fg_rate, ft_rate = (rate(made, tried) for made, tried in _PAIRS)
+    fg_k, ft_k = s.fg_shrink_attempts, s.ft_shrink_attempts
+    rates = {
+        pid: (toward(t, "fgm", "fga", fg_rate, fg_k), toward(t, "ftm", "fta", ft_rate, ft_k))
+        for pid, t in totals.items()
+    }
     return Spreads(
         **{c: spread(lambda t, c=c: t[c]) for c in _CATEGORIES},
         fg=spread(lambda t: t["fgm"] - fg_rate * t["fga"]),
@@ -373,18 +386,16 @@ def league_spreads(games: Sequence[NbaBoxScore], settings: ImpactSettings | None
 
 def fantasy_value(g: Gain, spreads: Spreads) -> float:
     """The 9-cat value of a gain: each category's per-game delta over its spread, summed,
-    turnovers negative. FG% and FT% count by volume only: (his make rate this season - the
-    league's) x the change in attempts per game, so more shots from a good shooter help and
-    from a poor one hurt, while his rate over the few games of the split, which is noise,
-    counts nothing. With no attempt this season his rate is the league's: 0. A category with
-    no spread counts 0."""
+    turnovers negative. FG% and FT% count by volume only: (his make rate this season, pulled
+    toward the league's by his attempts, - the league's) x the change in attempts per game,
+    so more shots from a good shooter help and from a poor one hurt, while his rate over the
+    few games of the split, which is noise, counts nothing. With no attempt this season his
+    rate is the league's: 0. A category with no spread counts 0."""
 
     def part(delta: float, spread: float) -> float:
         return delta / spread if spread > 0 else 0.0
 
-    fg, ft = spreads.rates.get(g.person_id, (None, None))
-    fg_rate = spreads.fg_rate if fg is None else fg
-    ft_rate = spreads.ft_rate if ft is None else ft
+    fg_rate, ft_rate = spreads.rates.get(g.person_id, (spreads.fg_rate, spreads.ft_rate))
     counting = sum(part(getattr(g, c), getattr(spreads, c)) for c in _CATEGORIES[:-1])
     return (
         counting
