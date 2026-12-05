@@ -41,6 +41,7 @@ __all__ = [
     "history_db",
     "regular_season",
     "season_ids",
+    "season_of",
 ]
 
 log = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ def regular_season(game_id: str) -> bool:
     return game_id.startswith(_REGULAR_SEASON)
 
 
-def _season(game_id: str) -> str:
+def season_of(game_id: str) -> str:
     return game_id[3:5]  # "0022600085" -> "26", the 2026-27 season
 
 
@@ -76,6 +77,10 @@ class BoxScoreStore:
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or history_db()
         self._layout = _LAYOUT
+
+    @property
+    def path(self) -> Path:
+        return self._path
 
     def _connect(self) -> sqlite3.Connection:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +114,7 @@ class BoxScoreStore:
                 "INSERT OR REPLACE INTO boxscores VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     g.game_id,
-                    _season(g.game_id),
+                    season_of(g.game_id),
                     g.tip.isoformat(),
                     g.home,
                     g.away,
@@ -272,7 +277,7 @@ def backfill(
     remaining = len(todo) - this.fetched - gave_up
     past = None
     if past_max_games is not None:
-        season = f"{(int(max(_season(g.game_id) for g in schedule)) - 1) % 100:02d}"
+        season = f"{(int(max(season_of(g.game_id) for g in schedule)) - 1) % 100:02d}"
         ids = season_ids(season)
         if remaining == 0:  # a stop leaves a game of this season untried
             left = [g for g in ids if g not in have and attempts.get(g, 0) < max_attempts]

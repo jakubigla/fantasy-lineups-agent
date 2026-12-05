@@ -14,7 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from lineups_agent.engine.impact import ImpactSettings, beneficiaries, unavailable
+from lineups_agent.engine.impact import (
+    MAP_TOP,
+    ImpactSettings,
+    beneficiaries,
+    standing_map,
+    unavailable,
+)
 from lineups_agent.models import Beneficiaries, Gain, NbaBoxScore, NbaGame, NbaPlayerLine
 from lineups_agent.signals.nba_live import parse_boxscore
 
@@ -537,3 +543,260 @@ def test_an_out_player_who_did_not_dress_injured_missed_that_game():
 def test_unavailable(status, played, reason, out):
     row = replace(line(STAR, status=status), played=played, not_playing_reason=reason)
     assert unavailable(row) is out
+
+
+# --- two seasons: this season's games and last season's at half weight ------------------------
+
+
+def last_season(boxes: list[NbaBoxScore]) -> list[NbaBoxScore]:
+    """``boxes`` as last season's games: ids of season 25, tips a year earlier."""
+    return [
+        replace(
+            b,
+            game=replace(
+                b.game, game_id="00225" + b.game.game_id[5:], tip=b.game.tip - timedelta(days=365)
+            ),
+        )
+        for b in boxes
+    ]
+
+
+# The recorded Orlando games as two seasons. Suggs played games 0-2 and 11-18 and missed 3-10:
+# last season gets 0, 1, 3-6 and 11-13 (4 missed, 5 played), this season 2, 7-10 and 14-18
+# (4 missed, 6 played).
+LAST_GAMES = (0, 1, 3, 4, 5, 6, 11, 12, 13)
+THIS_GAMES = (2, 7, 8, 9, 10, 14, 15, 16, 17, 18)
+ORL_THIS = [ORL[i] for i in THIS_GAMES]
+ORL_LAST = last_season([ORL[i] for i in LAST_GAMES])
+CAIN = "Jamal Cain"
+
+
+def test_a_two_season_gain_matches_the_hand_recomputation_with_last_season_at_half_weight():
+    """Recomputed apart from this code, from the raw NBA.com JSON: each season's weighted
+    per-game deltas (21-day half-life from that season's latest game), combined by each
+    season's smaller side times its weight. Cain was held out (DND) once this season, so his
+    samples are 3 without (vs 6 with) this season and 4 (vs 5) last season: weights 3 and
+    0.5 x 4 = 2. Minutes: this season +22.7822, last +10.2643, so (3 x 22.7822 + 2 x 10.2643) / 5."""
+    result = beneficiaries(ORL_THIS, "ORL", {SUGGS: "Jalen Suggs"}, previous=ORL_LAST)
+    assert (result.basis, result.out) == ("learned", ("Jalen Suggs",))
+    assert result.note == (
+        "learned from 4 games without Jalen Suggs (vs 6 with) this season and 4 games without "
+        "Jalen Suggs (vs 5 with) last season, at half weight"
+    )
+    cain = by_name(result)[CAIN]
+    assert (cain.games_without, cain.games_with, cain.past_without, cain.past_with) == (3, 6, 4, 5)
+    assert cain.confidence == "medium"  # 3 + 0.5 x 4 = 5
+    assert (cain.minutes, cain.points, cain.rebounds) == pytest.approx(
+        (17.775026, 8.631558, 2.979273), abs=1e-5
+    )
+    this_only = by_name(beneficiaries(ORL_THIS, "ORL", {SUGGS: "Jalen Suggs"}))[CAIN]
+    assert this_only.minutes == pytest.approx(22.782163, abs=1e-5)
+    line_ = next(x for x in result.lines() if x.startswith(CAIN))
+    assert line_.endswith(
+        "per game over games without Jalen Suggs: 3 (vs 6 with) this season and 4 (vs 5 with) "
+        "last season, at half weight, medium confidence"
+    )
+
+
+@pytest.mark.parametrize("previous", [None, ()])
+def test_with_no_previous_season_the_result_is_this_seasons_alone(previous):
+    for out in ({SUGGS: "Jalen Suggs"}, {BANCHERO: "Paolo Banchero", SUGGS: "Jalen Suggs"}):
+        assert beneficiaries(ORL, "ORL", out, previous=previous) == beneficiaries(ORL, "ORL", out)
+
+
+def joined(team: str = "AAA"):
+    """Newcomer's row for a day: 15 minutes, on ``team``."""
+    return lambda d: replace(line(5, 15), team=team)
+
+
+def gone(d: int) -> NbaPlayerLine:
+    return line(6, 30, points=20)
+
+
+def test_a_teammate_who_joined_this_season_has_no_last_season_sample():
+    this = season(range(5, 8), 8, joined())
+    last = last_season(season(range(6, 10), 10, joined("BBB"), gone))  # Newcomer elsewhere
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
+    found = by_name(result)
+    newcomer, backup = found["Newcomer"], found["Backup"]
+    assert (newcomer.games_without, newcomer.games_with) == (3, 5)
+    assert (newcomer.past_without, newcomer.past_with) == (0, 0)
+    assert (backup.past_without, backup.past_with) == (4, 6)
+    assert "Gone" not in found  # on the team last season, not now
+    assert backup.minutes == pytest.approx(15.0)  # +15 in both seasons
+    assert newcomer.confidence == "low" and backup.confidence == "medium"  # 3; 3 + 0.5 x 6
+
+
+def test_last_season_alone_teaches_who_gains_from_a_player_who_has_not_missed_yet():
+    this = season(range(0), 8)  # Star played every game
+    last = last_season(season(range(4, 10), 10))
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
+    assert result.note == (
+        "learned from 6 games without Star (vs 4 with) last season, at half weight"
+    )
+    backup = by_name(result)["Backup"]
+    assert (backup.games_without, backup.games_with, backup.past_without) == (0, 0, 6)
+    assert backup.confidence == "low"  # 0.5 x 4
+    assert backup.minutes == pytest.approx(15.0)
+    assert result.lines()[0].endswith(
+        "per game over games without Star: 6 (vs 4 with) last season, at half weight, "
+        "low confidence"
+    )
+
+
+def test_last_seasons_games_count_half_toward_confidence():
+    s = ImpactSettings(medium_games=5)
+    this = season(range(5, 8), 8)  # 3 without, 5 with
+    medium = last_season(season(range(6, 10), 10))  # 4 without: 3 + 2 = 5
+    low = last_season(season(range(7, 10), 10))  # 3 without: 3 + 1.5
+    assert (
+        by_name(beneficiaries(this, "AAA", {STAR: "Star"}, settings=s, previous=medium))[
+            "Backup"
+        ].confidence
+        == "medium"
+    )
+    assert (
+        by_name(beneficiaries(this, "AAA", {STAR: "Star"}, settings=s, previous=low))[
+            "Backup"
+        ].confidence
+        == "low"
+    )
+
+
+def test_seasons_are_weighted_by_their_samples_and_last_seasons_half():
+    this = season(range(5, 8), 8)  # Backup +15 min over 3 (vs 5)
+    last = [
+        game(
+            d,
+            star(d, d >= 4),
+            line(BACKUP, 34 if d >= 4 else 10),  # +24 over 6 (vs 4)
+            line(WING, 30),
+        )
+        for d in range(10)
+    ]
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last_season(last))
+    # weights 3 and 0.5 x 4 = 2
+    assert by_name(result)["Backup"].minutes == pytest.approx((3 * 15 + 2 * 24) / 5)
+
+
+def test_a_share_missing_in_one_season_comes_from_the_other():
+    def shooting(d: int, missed: range, fta: int) -> NbaPlayerLine:
+        return line(BACKUP, 25 if d in missed else 10, fga=4, fgm=2, fta=fta, ftm=fta)
+
+    this = [game(d, star(d, d >= 5), shooting(d, range(5, 8), 0), line(WING, 30)) for d in range(8)]
+    last = [
+        game(d, star(d, d >= 5), shooting(d, range(5, 10), 2 if d >= 5 else 1), line(WING, 30))
+        for d in range(10)
+    ]
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last_season(last))
+    backup = by_name(result)["Backup"]
+    assert backup.ft_pct == pytest.approx(0.0)  # last season's alone: 100% both sides
+    assert backup.fg_pct == pytest.approx(0.0)
+    assert by_name(result)["Wing"].ft_pct is None  # no free throw in either season
+
+
+@pytest.mark.parametrize(
+    ("this", "out", "note"),
+    [
+        (season(range(5, 8))[:2], STAR, "Star is not a regular (2 games played, needs 3)"),
+        (season(range(5, 8))[:7], 6, "Gone has not played for AAA this season"),
+        (season(range(5, 8)), BACKUP, "Backup is not a regular (15.6 min per game)"),
+        (
+            [*season(range(5, 8)), game(9, line(BACKUP, 10), line(WING, 30))],
+            STAR,
+            "Star is no longer on AAA's roster",
+        ),
+    ],
+)
+def test_two_seasons_split_over_a_regular_on_the_roster_only(this, out, note):
+    last = last_season(season(range(4, 8)))
+    result = beneficiaries(this, "AAA", {out: NAMES[out]}, previous=last)
+    assert (result.basis, result.gains, result.note) == ("position", (), note)
+
+
+def test_a_regular_with_no_split_in_either_season_says_both():
+    this, last = season(range(0)), last_season(season(range(9, 10), 10))
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, previous=last)
+    assert result.note == (
+        "Star: 0 games missed, 8 played this season, 1 game missed, 9 played last season "
+        "(needs 3 of each)"
+    )
+    with_star = beneficiaries(
+        season(range(5, 8)), "AAA", {STAR: "Star", WING: "Wing"}, previous=last
+    )
+    assert with_star.note == (
+        "learned from 3 games without Star (vs 5 with) this season; not counted: Wing: 0 games "
+        "missed, 8 played this season, 0 games missed, 10 played last season (needs 3 of each)"
+    )
+
+
+def test_no_teammate_with_games_on_both_sides_in_either_season_is_position():
+    def lone(d: int, missed: range) -> NbaBoxScore:
+        return game(d, star(d, d in missed))
+
+    this = [lone(d, range(5, 8)) for d in range(8)]
+    last = last_season([lone(d, range(5, 8)) for d in range(8)])
+    result = beneficiaries(this, "AAA", {STAR: "Star"}, previous=last)
+    assert result.note == "no teammate has 3 games on each side of Star"
+
+
+def test_two_out_over_two_seasons_are_summed_where_they_were_rarely_out_together():
+    this = two_out(range(8, 11), 14)  # 3 out together, 3 in: learned
+    last = last_season(two_out(range(8, 9)))  # 1 together: summed
+    result = beneficiaries(
+        this, "AAA", {STAR: "Star", OTHER: "Other"}, settings=FLAT, previous=last
+    )
+    assert (result.basis, result.out) == ("summed", ("Star", "Other"))
+    assert result.note == (
+        "summed from 3 games without Star and Other (vs 3 with) this season and each one's "
+        "games, since Star and Other were out together in 1 and played together in 3 last "
+        "season, at half weight"
+    )
+
+
+# --- the standing map: every regular of every team -------------------------------------------
+
+
+def test_the_map_has_each_regular_on_a_roster_now_with_his_top_teammates_and_sample():
+    this = season(range(5, 8), 8, joined())  # Star and Wing are regulars
+    last = last_season(season(range(6, 10), 10, gone))  # Gone, a regular then, has left
+    entries, rosters = standing_map(this, last, settings=FLAT, top=2)
+    assert [e.player for e in entries] == ["Star", "Wing"]
+    star_, wing = entries
+    assert (star_.person_id, star_.team) == (STAR, "AAA")
+    assert (star_.missed, star_.played, star_.past_missed, star_.past_played) == (3, 5, 4, 6)
+    assert star_.confidence == "medium"  # 3 + 0.5 x 4
+    whole = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT, previous=last)
+    assert [g.name for g in whole.gains] == ["Backup", "Newcomer", "Wing"]
+    assert star_.found == replace(whole, gains=whole.gains[:2])
+    assert (wing.found.basis, wing.missed, wing.played, wing.confidence) == (
+        "position",
+        0,
+        8,
+        "low",
+    )
+    assert rosters["AAA"] == {STAR: "Star", BACKUP: "Backup", WING: "Wing", 5: "Newcomer"}
+
+
+def test_the_map_keeps_the_top_five_by_default():
+    def teammate(n: int):
+        return lambda d: replace(line(BACKUP, 10 + n if d >= 5 else 10), person_id=10 + n)
+
+    this = season(range(5, 8), 8, *(teammate(n) for n in range(6)))
+    (star_, *_), _ = standing_map(this)
+    assert MAP_TOP == 5 and len(star_.found.gains) == 5
+
+
+def test_with_no_last_season_the_map_says_what_this_season_alone_does():
+    this = season(range(5, 8))
+    (star_, _), _ = standing_map(this, settings=FLAT)
+    alone = beneficiaries(this, "AAA", {STAR: "Star"}, settings=FLAT)
+    assert star_.found.note == alone.note == "learned from 3 games without Star (vs 5 with)"
+    assert [(g.name, g.minutes) for g in star_.found.gains] == [
+        (g.name, pytest.approx(g.minutes)) for g in alone.gains
+    ]
+    assert (star_.past_missed, star_.past_played, star_.confidence) == (0, 0, "low")
+
+
+def test_a_team_with_no_final_yet_has_no_entry_or_roster():
+    assert standing_map([game(0, star(0, False), line(WING, 30), status=2)]) == ((), {})

@@ -54,6 +54,7 @@ __all__ = [
     "VerdictValue",
     "WebRead",
     "WebReadKind",
+    "WhoGains",
 ]
 
 ScoringKind = Literal["h2h", "roto"]
@@ -416,6 +417,10 @@ class Gain:
     turnovers: float
     fg_pct: float | None  # of the share made: 0.05 is 5 points; None with no attempt in a set
     ft_pct: float | None
+    # Last season's games for the same team, at half weight (``games_without`` and
+    # ``games_with`` are then this season's alone); 0 when only this season counted.
+    past_without: int = 0
+    past_with: int = 0
 
 
 @dataclass(frozen=True)
@@ -433,6 +438,22 @@ class Beneficiaries:
         joined = " and ".join(self.out)
         without = f"{joined}, each one's added up" if self.basis == "summed" else joined
         return tuple(_gain_line(g, without) for g in self.gains)
+
+
+@dataclass(frozen=True)
+class WhoGains:
+    """One regular's entry in the who-gains map: the teammates who gained most when he was
+    out, this season and last (``engine.impact.standing_map``)."""
+
+    person_id: int
+    player: str
+    team: str  # his team now
+    found: Beneficiaries  # his top teammates, best first; basis "position" with no sample
+    missed: int  # his games this season: missed and played, as the split counts them
+    played: int
+    past_missed: int  # last season's, for this team
+    past_played: int
+    confidence: Confidence  # from the seasons that counted, last season's games at half
 
 
 def _signed(value: float | None, unit: str, digits: int = 1) -> str | None:
@@ -454,9 +475,17 @@ def _gain_line(g: Gain, without: str) -> str:
         _signed(g.usage, "usage/min", 2),
     ]
     stats = ", ".join(p for p in parts if p is not None)
+    if not (g.past_without or g.past_with):
+        return (
+            f"{g.name}: {stats} per game over {g.games_without} games without {without} "
+            f"(vs {g.games_with} with), {g.confidence} confidence"
+        )
+    seasons = [f"{g.past_without} (vs {g.past_with} with) last season, at half weight"]
+    if g.games_without or g.games_with:
+        seasons.insert(0, f"{g.games_without} (vs {g.games_with} with) this season")
     return (
-        f"{g.name}: {stats} per game over {g.games_without} games without {without} "
-        f"(vs {g.games_with} with), {g.confidence} confidence"
+        f"{g.name}: {stats} per game over games without {without}: {' and '.join(seasons)}, "
+        f"{g.confidence} confidence"
     )
 
 

@@ -1,6 +1,6 @@
 ---
 name: lineups
-description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "adds live", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop", "open the dashboard", "show me what you'd do", "let me judge the plans". Stores notes the agent follows and the droppable list, reads status and last night's summary, opens the cockpit to judge the agent's plans, switches shadow/live and the overnight adds mode (off/shadow/live). This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
+description: Use when the user talks to the lineup agent about their Yahoo fantasy basketball lineups - "sit", "bench", "start", "rest", "don't play" a player (tonight or for a while), "what did the lineup agent do last night", "lineup status", "is the lineup agent running", "go live", "back to shadow", "overnight adds to shadow", "adds live", "turn adds off", "X is droppable", "the agent may drop X", "who can the agent drop", "open the dashboard", "show me what you'd do", "let me judge the plans", "who gains if X is out", "who benefits when X sits", "when X is out, Y plays more". Stores notes the agent follows, the droppable list and who-gains hints, says who gains when a player is out, reads status and last night's summary, opens the cockpit to judge the agent's plans, switches shadow/live and the overnight adds mode (off/shadow/live). This chat can't add, drop or trade players: only the agent, in the roto account with adds mode live, may add a free agent and drop a player from the droppable list. Add, drop and trade advice is h2h-advisor's.
 ---
 
 # Lineups agent chat
@@ -49,6 +49,25 @@ so re-acquiring him never makes him droppable again: list him again if he should
 - Confirm in one line with the id, e.g. "Droppable (#3): Danny Wolf in league 1001, until removed."
 - `list_droppable` shows the list. `added_by` is `agent` for a player the agent added, so a short
   stream can be replaced later. `remove_droppable(id)` takes one off.
+
+## Who gains when a player is out
+
+The agent keeps a map, learned from NBA box scores on this Mac (this season, and last season's
+games at half weight, for teammates who are on the team now), of who gained when each regular
+was out. It is rebuilt with the daemon's day pass. It is a starting point, not a verdict: whether
+a gain is worth an add depends on the league's size.
+
+- "who gains if X is out", "who benefits when X sits", "who replaces X" -> `who_gains(player=...)`
+  with the full name. Relay each of `map[].lines` as it is, best first, with the `sample` (games
+  he missed and played, this season and last) and `confidence`; then any `hints`, saying they
+  are the owner's, not learned. If an entry has `message` (no sample), or `map` is empty (not a
+  regular) or null (not built yet), say so plainly, and still give the owner's hints.
+- "when X is out, Y gains", "if X sits, Y plays more" -> `add_hint(out=..., gains=..., note=...)`
+  with full names; `until` works as for notes, omitted it stays until removed. A hint goes once
+  either player leaves the team. Confirm in one line with the id, e.g. "Hint (#2): Tyrese
+  Haliburton out, Andrew Nembhard gains, until removed." An `error` ("not teammates") goes back
+  as is.
+- `list_hints` shows them; `remove_hint(id)` takes one off.
 
 ## Status and last night
 

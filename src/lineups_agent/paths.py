@@ -40,6 +40,10 @@ def droppable_file() -> Path:
     return data_dir() / "droppable.json"
 
 
+def hints_file() -> Path:
+    return data_dir() / "hints.json"
+
+
 def summaries_dir() -> Path:
     return data_dir() / "summaries"
 

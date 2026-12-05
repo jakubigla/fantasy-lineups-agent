@@ -1,0 +1,152 @@
+"""The who-gains map in the history store's file: built from two seasons, replaced whole, and
+left as it was by a rebuild that fails."""
+
+import sqlite3
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from helpers import (
+    BITADZE,
+    FRANZ,
+    ISAAC,
+    WCJ,
+    nba_game,
+    nba_line,
+    orlando_seasons,
+)
+
+from lineups_agent import gains_map
+from lineups_agent.gains_map import GainsMap, rebuild
+from lineups_agent.signals.nba_history import BoxScoreStore
+
+AT = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def stores(tmp_path):
+    history = BoxScoreStore(tmp_path / "nba_history.sqlite3")
+    return history, GainsMap(history.path)
+
+
+def fill(history: BoxScoreStore, *seasons) -> None:
+    for games in seasons:
+        for box in games:
+            history.add(box)
+
+
+def test_the_map_is_built_from_both_seasons_and_read_by_name(stores):
+    history, built = stores
+    this, last = orlando_seasons()
+    fill(history, this, last)
+    assert built.empty()
+    assert rebuild(history, built, AT) == 3  # Carter, Vučević, Franz Wagner
+    assert not built.empty()
+
+    (row,) = built.find("wendell carter jr")
+    assert row.computed_at == AT
+    e = row.entry
+    assert (e.player, e.team, e.missed, e.played, e.past_missed, e.past_played) == (
+        "Wendell Carter Jr.",
+        "ORL",
+        4,
+        6,
+        3,
+        7,
+    )
+    assert e.confidence == "medium"  # 4 + 0.5 x 3
+    assert [g.name for g in e.found.gains] == [
+        "Goga Bitadze",
+        "Nikola Vučević",
+        "Franz Wagner",
+        "Jonathan Isaac",
+    ]  # Moritz Wagner has left: not in the map
+    bitadze, vucevic = e.found.gains[:2]
+    assert (bitadze.past_without, bitadze.past_with) == (3, 7)
+    # Vučević joined this season: no last-season sample.
+    assert (vucevic.games_without, vucevic.past_without, vucevic.past_with) == (4, 0, 0)
+    assert e.found.lines()[0].startswith("Goga Bitadze: +")
+    assert built.rosters()["goga bitadze"] == {"ORL"}
+    assert built.find("Moritz Wagner") == [] and built.find("Goga Bitadze") == []
+
+
+def test_a_rebuild_after_new_finals_replaces_the_map_whole(stores):
+    history, built = stores
+    this, last = orlando_seasons()
+    fill(history, this, last)
+    rebuild(history, built, AT)
+    assert built.find("Nikola Vucevic")
+
+    # Vučević is traded: the newest final has no row of his.
+    history.add(nba_game("26", 10, nba_line(WCJ, 30), nba_line(BITADZE, 12), nba_line(FRANZ, 34)))
+    later = AT + timedelta(days=1)
+    assert rebuild(history, built, later) == 2
+    assert built.find("Nikola Vucevic") == []
+    (row,) = built.find("Wendell Carter Jr.")
+    assert row.computed_at == later
+    assert [g.name for g in row.entry.found.gains] == ["Goga Bitadze", "Franz Wagner"]
+    assert "nikola vucevic" not in built.rosters()
+
+
+def test_a_rebuild_that_fails_leaves_the_old_map_readable(stores, monkeypatch):
+    history, built = stores
+    this, last = orlando_seasons()
+    fill(history, this, last)
+    rebuild(history, built, AT)
+    before = built.find("Wendell Carter Jr.")
+
+    def broken(*a, **kw):
+        raise ZeroDivisionError("a bug")
+
+    with monkeypatch.context() as m:
+        m.setattr(gains_map, "standing_map", broken)
+        with pytest.raises(ZeroDivisionError):
+            rebuild(history, built, AT + timedelta(days=1))
+    assert built.find("Wendell Carter Jr.") == before
+
+    # A write that fails halfway (two rows for one player) is rolled back whole.
+    entry = before[0].entry
+    with pytest.raises(sqlite3.IntegrityError):
+        built.replace([entry, entry], {"ORL": {ISAAC: "Jonathan Isaac"}}, AT + timedelta(days=2))
+    assert built.find("Wendell Carter Jr.") == before
+    assert built.rosters()["franz wagner"] == {"ORL"}
+
+
+def test_rows_of_another_layout_or_unreadable_read_as_absent(stores, monkeypatch):
+    history, built = stores
+    fill(history, *orlando_seasons())
+    rebuild(history, built, AT)
+    with sqlite3.connect(history.path) as db:
+        db.execute("UPDATE who_gains SET body = '{}' WHERE person_id = ?", (WCJ,))
+    assert built.find("Wendell Carter Jr.") == []
+    assert built.find("Franz Wagner")
+    monkeypatch.setattr(gains_map, "_LAYOUT", "an older layout")
+    assert built.empty() and built.find("Franz Wagner") == []
+
+
+def test_only_the_season_before_counts_as_last_season(stores):
+    history, built = stores
+    this, last = orlando_seasons()
+    older = [
+        nba_game("24", n, nba_line(WCJ, 30, out=n >= 5), nba_line(BITADZE, 20)) for n in range(10)
+    ]
+    fill(history, this, older)
+    rebuild(history, built, AT)
+    (row,) = built.find("Wendell Carter Jr.")
+    assert (row.entry.past_missed, row.entry.past_played) == (0, 0)
+    assert row.entry.found.note == "learned from 4 games without Wendell Carter Jr. (vs 6 with)"
+
+
+def test_an_empty_store_builds_an_empty_map(stores):
+    history, built = stores
+    assert rebuild(history, built, AT) == 0
+    assert built.empty() and built.rosters() == {} and built.find("Anyone") == []
+
+
+def test_the_map_lives_in_the_history_file_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("LINEUPS_AGENT_HOME", str(tmp_path))
+    history = BoxScoreStore()
+    fill(history, *orlando_seasons())
+    rebuild(history, GainsMap(), AT)
+    assert GainsMap(history.path).find("Goga Bitadze") == []  # not a regular
+    assert GainsMap(history.path).find("Franz Wagner")[0].entry.person_id == FRANZ
+    assert history.path.name == "nba_history.sqlite3"

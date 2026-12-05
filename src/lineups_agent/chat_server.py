@@ -1,5 +1,5 @@
-"""MCP server (stdio) for talking to the lineup agent: notes, the droppable list, status,
-last night, mode, and opening the cockpit.
+"""MCP server (stdio) for talking to the lineup agent: notes, the droppable list, who gains
+when a player is out and the owner's hints, status, last night, mode, and opening the cockpit.
 
 Local files and the state database only. It has no tool that touches Yahoo and it
 must never import the browser package (a test pins that).
@@ -20,7 +20,9 @@ from lineups_agent.config import SETTABLE_ADDS_MODES, Limits, load_config
 from lineups_agent.config import set_adds_mode as _set_adds_mode
 from lineups_agent.config import set_mode as _set_mode
 from lineups_agent.engine.droppable import Droppable, DroppableStore
+from lineups_agent.engine.hints import Hint, HintStore
 from lineups_agent.engine.notes import Note, NotesStore
+from lineups_agent.gains_map import GainsMap, MapRow
 from lineups_agent.scheduler import fantasy_date
 from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import GAMES_PER_SEASON
@@ -167,6 +169,114 @@ def remove_droppable(id: int) -> dict:
         return {"removed": DroppableStore(paths.droppable_file()).remove(id), "id": id}
     except Exception as exc:  # noqa: BLE001
         return {"removed": False, "id": id, "error": str(exc)}
+
+
+def _hint(h: Hint) -> dict[str, Any]:
+    d = asdict(h)
+    d["until"] = h.until.isoformat() if h.until else None
+    d["by"] = "owner"
+    return d
+
+
+def _hints() -> HintStore:
+    return HintStore(paths.hints_file())
+
+
+@mcp.tool()
+def add_hint(out: str, gains: str, note: str | None = None, until: str | None = None) -> dict:
+    """Store the owner's who-gains hint: when ``out`` is out, ``gains`` (his teammate) gains,
+    shown beside the learned map in who_gains and marked as the owner's. Full names. note is
+    optional; until is an ISO date, "tonight" or "today", omit to keep it until removed. It
+    goes once either player leaves the team. Writes a local file only, never Yahoo."""
+    now = _now()
+    try:
+        end = _resolve_until(until, now)
+        fdate = fantasy_date(now, load_config().fantasy_day_tz)
+        hint = _hints().add(out, gains, fdate, GainsMap().rosters(), note=note, until=end)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - tools never raise
+        return {"error": f"could not store hint: {exc}"}
+    return {"hint": _hint(hint)}
+
+
+@mcp.tool()
+def list_hints() -> dict:
+    """List the owner's who-gains hints still in force (id, out, gains, note, until, team)."""
+    try:
+        today = fantasy_date(_now(), load_config().fantasy_day_tz)
+        store = _hints()
+        store.retire(GainsMap().rosters())
+        hints = store.all(today)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+    return {"hints": [_hint(h) for h in hints]}
+
+
+@mcp.tool()
+def remove_hint(id: int) -> dict:
+    """Remove one of the owner's who-gains hints by id."""
+    try:
+        return {"removed": _hints().remove(id), "id": id}
+    except Exception as exc:  # noqa: BLE001
+        return {"removed": False, "id": id, "error": str(exc)}
+
+
+def _map_row(row: MapRow) -> dict[str, Any]:
+    e = row.entry
+    return {
+        "player": e.player,
+        "team": e.team,
+        "basis": e.found.basis,
+        "note": e.found.note,
+        "lines": list(e.found.lines()),
+        "sample": {
+            "this_season": {"missed": e.missed, "played": e.played},
+            "last_season": {"missed": e.past_missed, "played": e.past_played},
+        },
+        "confidence": e.confidence,
+        "computed_at": row.computed_at.isoformat(),
+    }
+
+
+@mcp.tool()
+def who_gains(player: str) -> dict:
+    """Who gains when ``player`` (full name) is out: the map's learned teammates, best first,
+    each as a line (minutes, the 9 categories, usage, over how many games without him this
+    season and last, confidence), his own sample and confidence, and the owner's hints marked
+    as the owner's. Says so for a player who is not a regular or has no sample. Learned from
+    NBA box scores on this Mac; reads local files only."""
+    try:
+        today = fantasy_date(_now(), load_config().fantasy_day_tz)
+        gains_map = GainsMap()
+        rosters = gains_map.rosters()
+        hints = _hints()
+        hints.retire(rosters)
+        owner = [_hint(h) for h in hints.when_out(player, today)]
+        if gains_map.empty():
+            return {
+                "player": player,
+                "map": None,
+                "message": "the who-gains map is not built yet: the daemon builds it at a day"
+                " pass once it holds box scores",
+                "hints": owner,
+            }
+        rows = gains_map.find(player)
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+    if not rows:
+        return {
+            "player": player,
+            "map": [],
+            "message": f"{player} is not a regular in the map (20+ minutes a game over 3+"
+            " games this season, on a team's latest box score), or not a name NBA.com uses",
+            "hints": owner,
+        }
+    found = [_map_row(r) for r in rows]
+    for f in found:
+        if f["basis"] == "position":
+            f["message"] = f"no sample to learn from: {f['note']}"
+    return {"player": player, "map": found, "hints": owner}
 
 
 def hung_after_s(limits: Limits) -> int:
