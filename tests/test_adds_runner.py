@@ -3479,6 +3479,50 @@ def test_a_pass_decides_with_both_seasons_and_a_replay_with_the_games_the_pass_h
     assert seen == [(["0022600100"], ["0022500100"])] * 2
 
 
+def turner_seasons() -> list:
+    """Myles Turner plays 3 games this season; last season he missed 3, in which Pete Nance
+    scored 10 more, and played 3."""
+
+    def turner(box, **line):
+        rows = tuple(replace(p, **line) if p.person_id == TURNER else p for p in box.players)
+        return replace(box, players=rows)
+
+    def missed(box):
+        box = turner(box, status="INACTIVE", not_playing_reason="INACTIVE_INJURY", played=False)
+        box = turner(box, minutes=0.0, points=0)
+        rows = tuple(
+            replace(p, points=p.points + 10) if p.name == "Pete Nance" else p for p in box.players
+        )
+        return replace(box, players=rows)
+
+    return [
+        *(turner(earlier(f"00226001{n:02d}", 7 - n), minutes=32.0) for n in range(3)),
+        *(missed(earlier(f"00225001{n:02d}", 365 - n)) for n in range(3)),
+        *(turner(earlier(f"00225002{n:02d}", 360 - n), minutes=32.0) for n in range(3)),
+    ]
+
+
+def test_a_pass_that_opens_no_yahoo_page_records_a_starter_out_learned_with_last_season(home):
+    w = World(home)
+    for box in turner_seasons():
+        w.history.add(box)
+    w.store.bump("pages:roto", TODAY_LOCAL, 280)  # the lineups' reserve: no Yahoo page
+    result = w.run()
+    assert result.result == adds_runner.PAGE_RESERVE and w.opener.opened == 0
+    (turner,) = [e for e in result.events if e.key == TURNER_OUT]
+    assert turner.beneficiaries == ("Pete Nance",)  # learned from last season's 3 games
+    assert turner.gains.note == (
+        "learned from 3 games without Myles Turner (vs 3 with) last season, at half weight"
+    )
+    (recorded,) = load_night(home / "nights", FDATE)
+    (event,) = [
+        e
+        for e in json.loads((recorded.path / "result.json").read_text())["events"]
+        if e["key"] == TURNER_OUT
+    ]
+    assert event["beneficiaries"] == ["Pete Nance"]
+
+
 def test_a_history_that_fails_decides_by_position_and_the_pass_goes_on(home, monkeypatch, caplog):
     w = World(home)
 
