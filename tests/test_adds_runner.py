@@ -2788,19 +2788,28 @@ def test_a_pass_that_fails_counts_the_pages_it_read(home):
     assert w.store.count(watch_pages("roto"), TODAY_LOCAL) == 1
 
 
-def test_the_reserve_follows_the_lineups_most_pages_in_a_day_this_week(home):
+def test_the_reserve_follows_the_lineups_second_busiest_day_this_week(home):
     w = World(home)
     yesterday = TODAY_LOCAL - timedelta(days=1)
     w.store.bump("pages:roto", yesterday, 300)
-    w.store.bump(watch_pages("roto"), yesterday, 50)  # the lineups' 250, + 40 kept
+    w.store.bump(watch_pages("roto"), yesterday, 50)  # the lineups' 250
+    w.store.bump("pages:roto", TODAY_LOCAL - timedelta(days=2), 250)  # 250 again: + 40 kept
     w.store.bump("pages:roto", TODAY_LOCAL, 110)
     result = w.run(yahoo=Counting(w.store))
     assert result.result == adds_runner.PAGE_RESERVE and w.opener.opened == 0
     assert json.loads(w.store.value(adds_runner.LAST_PASS))["reason"] == (
         "page reserve: 110 of 400 Yahoo pages used today, the last 290 are the lineups'"
     )
-    w.store.bump(watch_pages("roto"), yesterday, 50)  # their 200: 240 kept
+    w.store.bump(watch_pages("roto"), yesterday, 50)  # their 200 is now the second: 240 kept
     assert w.run(yahoo=Counting(w.store), now=NOW + MIN17).result == "ok"
+
+
+def test_one_heavy_day_of_lineup_pages_leaves_the_watch_passes_their_pages(home):
+    """#88: 4 Dec 2026's 569 lineup pages put the reserve over the cap for a week."""
+    w = World(home)
+    w.store.bump("pages:roto", TODAY_LOCAL - timedelta(days=1), 569)
+    w.store.bump("pages:roto", TODAY_LOCAL - timedelta(days=2), 100)
+    assert w.run(yahoo=Counting(w.store)).result == "ok"
 
 
 # --- the acceptance: a night shaped like 2026-12-03's (#57) -----------------------------------

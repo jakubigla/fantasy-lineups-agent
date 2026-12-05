@@ -258,7 +258,7 @@ adds_per_league_day = 2               # set 1 for your first week of live
 # adds_per_night = 3                  # across leagues; unset: no cap
 claude_daily_cap = 10                 # the add call's own Claude cap
 page_reserve = 120                    # the day's last Yahoo pages, kept for lineup checks (the floor)
-page_reserve_margin = 40              # added to the lineups' most pages in a day this week
+page_reserve_margin = 40              # added to the lineups' pages on their second busiest day this week
 reread_minutes = 90                   # a league's free-agent list is read again at this age; 0: every pass
 x_source = "api"                      # X through the official X API, GET only
 x_accounts = ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]  # whole timelines
@@ -303,9 +303,11 @@ page that loads without its roster (Yahoo's anti-adblock page) is loaded once mo
 lineup passes do, and a team page read fine ends the run; Yahoo or the browser failing (a
 refused connection, a 5xx, a timeout) never skips a league. A pass reads
 no Yahoo page once the day's count is within the lineups' reserve of `yahoo_daily_pages`: the
-most pages the lineups read in one of the last 7 days (the account's pages less the watch
-passes'), plus `page_reserve_margin`, and never under `page_reserve`. `lineups status` shows the
-watch passes' pages today against the budget and that reserve, and the summary the night's.
+pages the lineups read on the second busiest of the last 7 days that had any (the account's
+pages less the watch passes'; with one such day only, that day), plus `page_reserve_margin`, and never under `page_reserve`, so one heavy day
+doesn't shut the watch passes out for the week. `lineups status` shows the watch passes' pages
+today against the budget and that reserve, says so when the reserve leaves them no page, and
+the summary shows the night's.
 
 In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added

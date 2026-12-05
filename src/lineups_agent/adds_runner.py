@@ -32,8 +32,10 @@ not read again that night (a ``SKIP`` event, one summary line); a page that did 
 counts.
 
 A pass reads no Yahoo page once today's roto page count is within the lineups' reserve of
-``[limits] yahoo_daily_pages``: their most pages in a day over the last days, plus ``[adds]
-page_reserve_margin``, never under ``[adds] page_reserve`` (``StateStore.lineup_reserve``).
+``[limits] yahoo_daily_pages``: their pages on the second busiest of the last days that had
+any (with one such day, that day), plus
+``[adds] page_reserve_margin``, never under ``[adds] page_reserve``
+(``StateStore.lineup_reserve``).
 Its result is ``page_reserve``. The pages a pass's session reads count apart as the watch
 passes' (``state.watch_pages``), for the reserve, ``lineups status`` and the summary.
 

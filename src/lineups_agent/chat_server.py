@@ -201,7 +201,8 @@ def daemon_state(beat: dict | None, now: datetime, hung_after: int) -> Any:
 @mcp.tool()
 def status() -> dict:
     """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
-    adds watch passes' Yahoo pages today against the roto budget and the lineups' reserve,
+    adds watch passes' Yahoo pages today against the roto budget and the lineups' reserve
+    (``watch_shut_out``: the reserve leaves the watch passes no page today),
     what each post source gave the last watch pass that read them,
     the Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
     try:
@@ -224,13 +225,16 @@ def status() -> dict:
             adds_used = store.count("claude_adds", today)
             last_watch = store.value("adds:last_pass")
             day = now.astimezone(local).date()  # the page counters' day
+            cap = cfg.limits.yahoo_daily_pages
+            reserve = store.lineup_reserve(
+                "roto", day, cfg.adds.page_reserve, cfg.adds.page_reserve_margin
+            )
             pages = {
                 "watch_today": store.count(watch_pages("roto"), day),
                 "roto_today": store.count("pages:roto", day),
-                "cap": cfg.limits.yahoo_daily_pages,
-                "reserve": store.lineup_reserve(
-                    "roto", day, cfg.adds.page_reserve, cfg.adds.page_reserve_margin
-                ),
+                "cap": cap,
+                "reserve": reserve,
+                "watch_shut_out": reserve >= cap,  # the reserve leaves the watch passes no page
             }
             sources = _sources(store, now, local)
             chrome = store.value(tested_chrome.VERSION_KEY)

@@ -118,8 +118,9 @@ class AddsConfig:
     # The add decision's own daily cap of Claude calls, apart from [claude] daily_cap.
     claude_daily_cap: int = 10
     # Yahoo pages a day ([limits] yahoo_daily_pages) a watch pass never reads into: the last
-    # ones are the lineup checks'. The floor: the reserve grows to the most pages the lineups
-    # used in a day over the last 7 days, plus page_reserve_margin.
+    # ones are the lineup checks'. The floor: the reserve grows to the pages the lineups used
+    # on the second busiest of the last 7 days that had any (with one such day, that day),
+    # plus page_reserve_margin.
     page_reserve: int = 120
     page_reserve_margin: int = 40
     # A league's free-agent list is read again only after a new or changed event, a new

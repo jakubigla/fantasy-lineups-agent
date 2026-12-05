@@ -169,12 +169,16 @@ class StateStore:
         return self.count(f"pages:{account}", day) - self.count(watch_pages(account), day)
 
     def lineup_reserve(self, account: Account, today: date, floor: int, margin: int) -> int:
-        """The pages of a day the watch passes leave to ``account``'s lineups: the most its
-        lineups read in one of the ``RESERVE_DAYS`` days before ``today``, plus ``margin``,
-        and never under ``floor`` (``[adds] page_reserve``)."""
+        """The pages of a day the watch passes leave to ``account``'s lineups: what its
+        lineups read on the second busiest of the ``RESERVE_DAYS`` days before ``today`` that
+        have any, plus ``margin``, and never under ``floor`` (``[adds] page_reserve``). One
+        heavy day (a restart storm, a day of live checks) doesn't shut the watch passes out
+        for the week; two such days do. With one such day only (a fresh install, back from a
+        week off), it counts: there is no other day to judge it against."""
         days = (today - timedelta(days=n) for n in range(1, RESERVE_DAYS + 1))
-        most = max(self.lineup_pages(account, d) for d in days)
-        return max(floor, most + margin)
+        used = sorted((n for d in days if (n := self.lineup_pages(account, d)) > 0), reverse=True)
+        kept = used[min(1, len(used) - 1)] if used else 0
+        return max(floor, kept + margin)
 
     def page_counter(self, today: Callable[[], date]) -> Callable[[Account], int]:
         """A BrowserSession PageCounter: bumps ``pages:<account>`` for today."""
