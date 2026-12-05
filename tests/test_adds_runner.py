@@ -1425,8 +1425,8 @@ def test_the_backfill_stops_when_a_check_falls_due(home, monkeypatch):
 # --- a replay decides with the night's own history -------------------------------------------
 
 
-def earlier(game_id: str, days: int):
-    box = parse_boxscore(BOX)
+def earlier(game_id: str, days: int, raw: dict = BOX):
+    box = parse_boxscore(raw)
     return replace(box, game=replace(box.game, game_id=game_id, tip=box.game.tip - timedelta(days)))
 
 
@@ -3479,9 +3479,9 @@ def test_a_pass_decides_with_both_seasons_and_a_replay_with_the_games_the_pass_h
     assert seen == [(["0022600100"], ["0022500100"])] * 2
 
 
-def turner_seasons() -> list:
-    """Myles Turner plays 3 games this season; last season he missed 3, in which Pete Nance
-    scored 10 more, and played 3."""
+def turner_seasons(box: dict = BOX, gain: tuple[str, ...] = ("Pete Nance",)) -> list:
+    """Myles Turner plays 3 games of ``box`` this season; last season he missed 3, in which
+    each of ``gain`` scored 10 more, and played 3."""
 
     def turner(box, **line):
         rows = tuple(replace(p, **line) if p.person_id == TURNER else p for p in box.players)
@@ -3490,15 +3490,13 @@ def turner_seasons() -> list:
     def missed(box):
         box = turner(box, status="INACTIVE", not_playing_reason="INACTIVE_INJURY", played=False)
         box = turner(box, minutes=0.0, points=0)
-        rows = tuple(
-            replace(p, points=p.points + 10) if p.name == "Pete Nance" else p for p in box.players
-        )
+        rows = tuple(replace(p, points=p.points + 10) if p.name in gain else p for p in box.players)
         return replace(box, players=rows)
 
     return [
-        *(turner(earlier(f"00226001{n:02d}", 7 - n), minutes=32.0) for n in range(3)),
-        *(missed(earlier(f"00225001{n:02d}", 365 - n)) for n in range(3)),
-        *(turner(earlier(f"00225002{n:02d}", 360 - n), minutes=32.0) for n in range(3)),
+        *(turner(earlier(f"00226001{n:02d}", 7 - n, box), minutes=32.0) for n in range(3)),
+        *(missed(earlier(f"00225001{n:02d}", 365 - n, box)) for n in range(3)),
+        *(turner(earlier(f"00225002{n:02d}", 360 - n, box), minutes=32.0) for n in range(3)),
     ]
 
 
@@ -3521,6 +3519,27 @@ def test_a_pass_that_opens_no_yahoo_page_records_a_starter_out_learned_with_last
         if e["key"] == TURNER_OUT
     ]
     assert event["beneficiaries"] == ["Pete Nance"]
+
+
+def test_the_nights_record_says_which_learned_backup_the_league_size_cut_left_out(home):
+    w = backups_world(home)
+    for box in turner_seasons(BACKUPS_BOX, ("Kyle Kuzma", "Mitchell Robinson")):
+        w.history.add(box)
+    small = replace(LEAGUE, num_teams=1)  # a pool of 13: Kuzma ranks in it, Robinson not
+    yahoo = backups(Yahoo())
+    result = w.run(yahoo, opener=Opener(yahoo, leagues=(small,)))
+    (turner,) = [e for e in result.events if e.key == TURNER_OUT]
+    assert turner.beneficiaries == ("Kyle Kuzma", "Mitchell Robinson")  # both learned
+    (kuzma,) = w.adviser.packets[0]["candidates"]
+    assert (kuzma["name"], kuzma["while_out"][0]["estimate"]) == (
+        "Kyle Kuzma",
+        "estimated rank 2 vs pool 13",
+    )
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert json.loads((recorded.path / "result.json").read_text())["decisions"][0]["cut"] == [
+        "Mitchell Robinson left out for Myles Turner out: estimated rank 19 while he is out, "
+        "outside this league's pool of 13"
+    ]
 
 
 def test_a_history_that_fails_decides_by_position_and_the_pass_goes_on(home, monkeypatch, caplog):
