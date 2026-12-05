@@ -199,6 +199,10 @@ A candidate or droppable player Basketball Monster lists may carry its projected
 and minutes, the same in every league: bbm_today for the fantasy date's game (games 0: he \
 has none) and bbm_ros per game over the rest of the season. Weigh bbm_today for a one-night stream and \
 bbm_ros for a longer hold; compare the candidate's with the drop's.
+An event of kind rostered_out is the owner's own player whom Yahoo's status shows out, \
+seen on the roster, not in a box score; his backups come from the who-gains map of past \
+games. A candidate's while_out gives his estimated rank while that player is out against \
+the league's pool (while_out_note); owner_hints on an event are the owner's own call.
 An event of kind trending is no news itself: the player is being added across all Yahoo \
 leagues today (its reason gives the adds and % rostered). The crowd lags the news, so \
 find the role change behind it before you add him.

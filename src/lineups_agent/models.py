@@ -59,7 +59,9 @@ __all__ = [
 
 ScoringKind = Literal["h2h", "roto"]
 ChoiceKind = Literal["overflow", "late_swap", "roto_margin"]
-EventKind = Literal["starter_out", "returning", "lineup_change", "breakout", "trending"]
+EventKind = Literal[
+    "starter_out", "rostered_out", "returning", "lineup_change", "breakout", "trending"
+]
 Availability = Literal["FA", "W"]
 VerdictKind = Literal["lineup", "add"]
 VerdictValue = Literal["agree", "disagree"]
@@ -258,7 +260,9 @@ class SocialPost:
 class Event:
     """Something on the NBA side that can make a free agent worth adding; ``trending``:
     Yahoo-wide add activity (``engine.trends``), where ``person_id`` is the Yahoo player id,
-    ``team`` Yahoo's tricode and ``game_id`` empty."""
+    ``team`` Yahoo's tricode and ``game_id`` empty; ``rostered_out``: a regular on the owner's
+    roto roster whom Yahoo shows out (``engine.events.rostered_out``), where ``game_id`` is the
+    fantasy date, so it is one event a night."""
 
     kind: EventKind
     player: str  # the NBA player the event is about
@@ -266,11 +270,14 @@ class Event:
     team: str  # tricode
     game_id: str
     reason: str  # one line for Claude and the summary
-    # Who stands to gain: his backups for ``starter_out``, the player himself for the
-    # other kinds. NBA names, best first.
+    # Who stands to gain: his backups for ``starter_out`` and ``rostered_out``, the player
+    # himself for the other kinds. NBA names, best first, the owner's hints last.
     beneficiaries: tuple[str, ...]
-    # ``starter_out`` only: how the backups were found, with what they did when he was out.
+    # ``starter_out`` and ``rostered_out``: how the backups were found, with what they did
+    # when he was out.
     gains: "Beneficiaries | None" = None
+    # Of ``beneficiaries``, those the owner's hints name (``engine.hints``): never cut.
+    hinted: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:

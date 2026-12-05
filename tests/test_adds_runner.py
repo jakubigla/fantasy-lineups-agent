@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from helpers import orlando_seasons
 
-from lineups_agent import adds_runner
+from lineups_agent import adds_runner, paths
 from lineups_agent import notify as notify_module
 from lineups_agent.adds_runner import (
     AddedFor,
@@ -56,6 +56,7 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.dashboard import model as dashboard
 from lineups_agent.engine.droppable import Droppable, DroppableStore
+from lineups_agent.engine.hints import HintStore
 from lineups_agent.engine.trends import TrendRule
 from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.models import (
@@ -64,10 +65,13 @@ from lineups_agent.models import (
     BbmPage,
     BbmProjections,
     BbmRow,
+    Beneficiaries,
     Event,
+    Gain,
     SocialPost,
     Source,
     WebRead,
+    WhoGains,
 )
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals import health
@@ -775,12 +779,14 @@ def test_a_failing_history_store_falls_back_to_the_position_rule(home, monkeypat
     assert out.decisions[0].decision.add is not None
 
 
-def test_the_history_is_read_for_tonights_teams(home, monkeypatch):
+def test_the_history_is_every_teams_games_of_this_season_and_last(home, monkeypatch):
+    # Who gains reads every team's current roster from this season's games (a trade shows),
+    # and the season lines the league-size cut ranks among are every player's.
     w = World(home)
     asked = []
-    monkeypatch.setattr(w.history, "season", lambda teams: asked.append(teams) or ())
+    monkeypatch.setattr(w.history, "seasons", lambda n, teams=None: asked.append((n, teams)) or ())
     w.run()
-    assert asked == [{"MIL", "OKC"}]
+    assert asked == [(2, None)]
 
 
 def benched(box: dict, name: str, minutes: str, **game: object) -> dict:
@@ -2495,7 +2501,7 @@ def nba(monkeypatch):
     """Tonight's NBA events as the test sets them (``nba["now"]``), for the pass and its
     decision alike."""
     now: dict[str, tuple[Event, ...]] = {"now": (turner_out(),)}
-    monkeypatch.setattr(adds_runner, "detect", lambda games, history, positions: now["now"])
+    monkeypatch.setattr(adds_runner, "detect", lambda games, history, **kw: now["now"])
     return now
 
 
@@ -3277,3 +3283,158 @@ def test_bbm_not_asked_by_any_add_call_is_not_read_and_unset_is_not_configured(h
     unset = World(home / "unset").run(opener=Opener(Yahoo(), enter=BrowserBusy()), bbm=bbm)
     assert unset.source_health[-1].line == "BBM: not configured"
     assert bbm.opened == 0
+
+
+# --- who gains in the add decision: rostered_out, two seasons, the cut (#93) ----------------
+
+ROLLINS = 1641705  # an NBA person id, made up
+ROLLINS_O = (
+    '>Ryan Rollins</a><span class="ysf-player-status Nowrap F-injury Fz-xxs">'
+    '<span class="Pstart-sm" title="Out" alt="Out">O</span></span>'
+)
+ROLLINS_ENTRY = WhoGains(
+    ROLLINS,
+    "Ryan Rollins",
+    "MIL",
+    Beneficiaries(
+        ("Ryan Rollins",),
+        "learned",
+        (
+            Gain(
+                1642000,
+                "Kyle Kuzma",
+                5,
+                9,
+                "medium",
+                9.5,
+                0.03,
+                6.0,
+                2.0,
+                1.5,
+                0.4,
+                0.2,
+                1.1,
+                0.8,
+                0.04,
+                None,
+                past_without=4,
+                past_with=20,
+            ),
+        ),
+        "learned from 5 games without Ryan Rollins (vs 9 with) this season and 4 games "
+        "without Ryan Rollins (vs 20 with) last season, at half weight",
+    ),
+    5,
+    9,
+    4,
+    20,
+    "medium",
+)
+
+
+def rollins_out(w: World) -> Yahoo:
+    """The recorded team page with Ryan Rollins (MIL) shown out, a regular of the map whose
+    backup is Kyle Kuzma; and the owner's hint that Bobby Portis gains too."""
+    GainsMap(w.history.path).replace([ROLLINS_ENTRY], {"MIL": {ROLLINS: "Ryan Rollins"}}, NOW)
+    HintStore(paths.hints_file()).add("Ryan Rollins", "Bobby Portis", FDATE, {})
+    yahoo = Yahoo()
+    team = urls.team(LID, "5", FDATE)
+    yahoo.pages[team] = yahoo.pages[team].replace(">Ryan Rollins</a>", ROLLINS_O, 1)
+    return yahoo
+
+
+def test_a_regular_yahoo_shows_out_on_the_roto_roster_reaches_the_add_decision(home):
+    w = World(home, posts=(post(30),))
+    result = w.run(yahoo=rollins_out(w))
+    (rollins,) = [e for e in result.events if e.kind == "rostered_out"]
+    assert rollins.key == f"rostered_out:{ROLLINS}:2026-11-28"
+    assert rollins.beneficiaries == ("Kyle Kuzma", "Bobby Portis")
+    packet = w.adviser.packets[0]
+    (event,) = [e for e in packet["events"] if e["kind"] == "rostered_out"]
+    assert event["reason"] == "out by Yahoo's status (O) on the owner's own roster"
+    assert event["owner_hints"] == ["Bobby Portis"]
+    assert event["gains"]["samples"][0]["combined"] == 7.0  # 5 + 4 at half weight
+    (kuzma,) = packet["candidates"]
+    assert rollins.key in kuzma["events"]
+    # No season line of his in an empty history: unestimated, so never cut.
+    (estimate,) = [e for e in kuzma["while_out"] if e["event"] == rollins.key]
+    assert (estimate["basis"], estimate["pool"]) == ("unestimated", 13 * LEAGUE.num_teams)
+    assert result.decisions[0].decision.add.yahoo_id == KUZMA
+
+
+def test_a_replay_of_a_night_with_a_rostered_out_decides_the_same_and_sends_nothing(home):
+    w = World(home, posts=(post(30),))
+    night = w.run(yahoo=rollins_out(w))
+    assert all(m == "GET" for m, _, _ in night.requests)
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.who_gains == (ROLLINS_ENTRY,)
+    assert [(h.out, h.gains, h.until) for h in recorded.inputs.hints] == [
+        ("Ryan Rollins", "Bobby Portis", None)
+    ]
+    assert json.loads((recorded.path / "result.json").read_text())["decisions"][0]["cut"] == []
+    sent, read = len(w.transport.requests), list(w.yahoo.log)
+    # The map and the hints have changed since: the replay decides on the night's own.
+    GainsMap(w.history.path).replace([], {}, NOW)
+    HintStore(paths.hints_file()).remove(1)
+    passes = replay(home / "nights", FDATE, ())
+    assert replay_lines(passes)[0].endswith("[same as the night]")
+    asked = Adviser()
+    replay(home / "nights", FDATE, (), asked)
+    assert any(e["kind"] == "rostered_out" for e in asked.packets[0]["events"])
+    assert (len(w.transport.requests), w.yahoo.log) == (sent, read)  # nothing sent
+
+
+def test_a_pass_decides_with_both_seasons_and_a_replay_with_the_games_the_pass_had(
+    home, monkeypatch
+):
+    w = World(home)
+    w.history.add(earlier("0022600100", 7))
+    w.history.add(earlier("0022500100", 365))
+    seen = []
+    decide = adds_runner.decide_pass
+
+    def spy(inputs, history, adviser, **kw):
+        seen.append(([b.game.game_id for b in history], [b.game.game_id for b in kw["previous"]]))
+        return decide(inputs, history, adviser, **kw)
+
+    monkeypatch.setattr(adds_runner, "decide_pass", spy)
+    w.run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.previous_ids == ("0022500100",)
+    w.history.add(earlier("0022500101", 364))  # a later backfill
+    replay(home / "nights", FDATE, w.history.seasons(2))
+    assert seen == [(["0022600100"], ["0022500100"])] * 2
+
+
+def test_a_history_that_fails_decides_by_position_and_the_pass_goes_on(home, monkeypatch, caplog):
+    w = World(home)
+
+    def broken(n, teams=None):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(w.history, "seasons", broken)
+    with caplog.at_level("WARNING", logger="lineups_agent.adds_runner"):
+        result = w.run()
+    assert result.result == "ok"
+    assert "could not read the seasons (disk I/O error); by position tonight" in caplog.text
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert (recorded.inputs.history_ids, recorded.inputs.previous_ids) == ((), ())
+
+
+def test_an_unreadable_hints_file_or_map_costs_only_the_hints_or_rostered_out(
+    home, monkeypatch, caplog
+):
+    w = World(home, posts=(post(30),))
+    yahoo = rollins_out(w)
+    paths.hints_file().write_text("{not json")
+
+    def broken(self, player):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(GainsMap, "find", broken)
+    with caplog.at_level("WARNING", logger="lineups_agent.adds_runner"):
+        result = w.run(yahoo=yahoo)
+    assert result.result == "ok" and result.decisions[0].decision.add is not None
+    assert not any(e.kind == "rostered_out" for e in result.events)
+    assert "who-gains hints unreadable" in caplog.text
+    assert "who-gains map unreadable (database is locked); no rostered_out tonight" in caplog.text
