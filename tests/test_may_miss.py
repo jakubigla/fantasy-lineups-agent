@@ -702,7 +702,10 @@ def test_a_negated_play_before_a_days_game_says_he_is_out():
         "Ruled out Saturday, Alex Fakename (ankle) will be re-evaluated, Ben Madeup starts",
         "Sidelined with a sprained ankle, Alex Fakename will miss Saturday, Ben Madeup starts",
         "Sidelined with MCL soreness, Alex Fakename will miss Saturday, Ben Madeup starts",
-        "RULED OUT SATURDAY, ALEX FAKENAME (ANKLE) RE-EVALUATED NEXT WEEK",
+        "Ruled out Saturday (MCL sprain), Alex Fakename re-evaluated next week",
+        "Out Saturday, Alex Fakename will be re-evaluated, Ben Madeup starts",
+        "Doubtful Saturday, Alex Fakename will be re-evaluated, Ben Madeup starts",
+        "Alex Fakename (knee, Grade 2 sprain) out Saturday, Ben Madeup starts",
     ],
 )
 def test_his_injury_after_a_capitalised_word_that_names_nobody_raises_him(text):
@@ -725,11 +728,23 @@ def test_a_day_after_his_injury_word_names_nobody(day):
         "Out tonight: Fred Other, Ben Madeup starts",
         "Ben Madeup starts, Doubtful for Saturday: Fred Other",
         "Ruled out: Fred Other, Ben Madeup starts",
-        "Ben Madeup starts, McLeary (knee) out",
+        "Ben Madeup starts, Fridayson (knee) out",
+        "Ben Madeup starts, Saturday: Fred Other out",
         "Outlaw (knee) out, Ben Madeup starts",
     ],
 )
 def test_a_status_starting_a_part_about_another_player_is_not_the_regulars(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "X-rays negative, Alex Fakename (ankle) questionable",
+        "Alex Fakename (knee) questionable, MRI clean",
+    ],
+)
+def test_a_test_result_opening_a_part_says_nothing_of_him(text):
     assert said(text) == []
 
 
