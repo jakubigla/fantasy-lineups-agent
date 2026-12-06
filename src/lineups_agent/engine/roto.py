@@ -195,6 +195,7 @@ def plan_roto(
     claude_bench: Sequence[str] = (),
     pregame: bool = False,
     starters: Collection[str] | None = None,
+    added: Collection[str] = (),
 ) -> Plan:
     """Plan one roto league's lineup.
 
@@ -209,8 +210,10 @@ def plan_roto(
       per-game rank; the preseason rank in the preseason weeks).
     - Rank floor (``rank_floor``, sized by ``league.num_teams``): a player whose
       form rank is below it (or who has no rank) never moves into an active slot, and
-      plans after every player above it. Exempt: forced-start notes and the
-      user's starters; a below-floor player the agent started itself (not in
+      plans after every player above it. Exempt: forced-start notes, the
+      user's starters, and ``added`` (players a live add kept on this fantasy
+      date, #133), who fill an open slot by form like a player above it, never
+      past pace; a below-floor player the agent started itself (not in
       ``starters``) goes back to BN. Each one
       who sits while a slot is open (empty, or held by someone who can't play)
       gets a warning ``floor_sat:<id>:<floor>``, and each slot type he could
@@ -267,7 +270,7 @@ def plan_roto(
     if floor is not None:
         for r in rows:
             form = form_rank(r, use_preseason)
-            if r.yahoo_id not in top and (form is None or form > floor):
+            if r.yahoo_id not in top and r.yahoo_id not in added and (form is None or form > floor):
                 below.add(r.yahoo_id)
     order_key = _form_key(top, below, use_preseason)
     current = {r.yahoo_id: r.slot for r in rows}
