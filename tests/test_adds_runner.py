@@ -4185,3 +4185,41 @@ def test_may_misses_kept_in_another_shape_are_dropped_and_the_pass_goes_on(home,
     (e,) = w.run(now=REPORT_AT).may_miss
     assert e.player == "Myles Turner"
     assert "may_miss state unreadable" in caplog.text
+
+
+def test_tonights_box_score_with_him_playing_ends_a_may_miss(home, quiet):
+    w = World(home)
+    turner_regular(w)
+    assert len(w.run(now=REPORT_AT).may_miss) == 1
+    later = json.loads(json.dumps(BOX))
+    later["game"]["gameTimeUTC"] = "2026-12-07T01:00:00Z"  # tonight's game, after the report
+    w.transport.box = later
+    assert w.run(now=REPORT_AT + timedelta(days=1)).may_miss == ()
+
+
+def test_a_pass_with_nothing_standing_logs_no_may_miss_event(home, quiet):
+    w = World(home)
+    turner_regular(w)
+    w.transport.injuries = {}  # no report read
+    w.run(now=REPORT_AT)
+    w.run(now=REPORT_AT + timedelta(days=1))
+    assert w.store.events(REPORT_AT - timedelta(days=1), [adds_runner.MAY_MISS]) == []
+
+
+def test_the_summary_shows_the_nights_latest_may_misses_each_once():
+    def logged(minutes: int, fdate: date, *standing: dict) -> dict:
+        payload = {"fdate": fdate.isoformat(), "standing": list(standing)}
+        return {
+            "kind": adds_runner.MAY_MISS,
+            "at": NOW + timedelta(minutes=minutes),
+            "payload": payload,
+        }
+
+    a = {"player": "Alex Fakename", "team": "MIL", "reason": "may miss A", "beneficiaries": []}
+    b = {"player": "Ben Madeup", "team": "DAL", "reason": "may miss B", "beneficiaries": ["Cy"]}
+    events = [
+        logged(0, FDATE, a, b),
+        logged(17, FDATE, a),  # Ben ended
+        logged(34, FDATE + timedelta(days=1), b),  # another night's
+    ]
+    assert summary_lines(events, FDATE, WARSAW) == ["Alex Fakename (MIL) may miss A"]

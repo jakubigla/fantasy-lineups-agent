@@ -109,8 +109,8 @@ def test_a_report_status_that_does_not_say_he_misses_raises_nothing(status):
 
 def test_only_his_teams_next_game_counts_and_only_a_regular_of_that_team():
     rep = report(
+        row(status="Out", day=7),  # a later game, listed first
         row(status="Questionable", day=6),
-        row(status="Out", day=7),  # a later game
         row(player="Ben Madeup", team="MIL"),  # a regular of DAL, not MIL
         row(player="Ed Nobody", team="MIL"),  # no regular at all
         row(player="Ben Madeup", team="DAL", day=8),  # DAL's next game, out
@@ -224,6 +224,12 @@ def test_a_later_source_keeps_it_standing_from_its_own_time_with_its_first_time_
     assert again.since == PUBLISHED and again.source.at == later
     assert len(update((again,), now=PUBLISHED + timedelta(days=20))) == 1
     assert update((again,), now=later + timedelta(days=14)) == ()
+
+
+def test_a_later_post_keeps_it_listed_by_the_report():
+    later = PUBLISHED + timedelta(hours=3)
+    (m,) = update((raised(),), posts=(post("Alex Fakename (ankle) is out", later),), now=later)
+    assert m.listed and m.source.kind == "post"
 
 
 def test_an_older_source_than_the_one_it_stands_on_changes_nothing():

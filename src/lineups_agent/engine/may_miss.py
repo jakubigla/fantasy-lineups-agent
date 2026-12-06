@@ -105,15 +105,9 @@ def _plays(p: NbaPlayerLine, person_id: int) -> bool:
     return p.person_id == person_id and p.played and p.minutes > 0
 
 
-def _played_after(person_id: int, team: str, at: datetime, games: Iterable[NbaBoxScore]) -> bool:
-    """Whether he played (minutes in a box score line) in a game of ``team`` that tipped
-    after ``at``."""
-    return any(
-        box.game.tip > at and _plays(p, person_id)
-        for box in games
-        if team in (box.game.home, box.game.away)
-        for p in box.players
-    )
+def _played_after(person_id: int, at: datetime, games: Iterable[NbaBoxScore]) -> bool:
+    """Whether he played (minutes in a box score line) in a game that tipped after ``at``."""
+    return any(box.game.tip > at and _plays(p, person_id) for box in games for p in box.players)
 
 
 def _missed(m: MayMiss, games: Iterable[NbaBoxScore]) -> tuple[str, ...]:
@@ -164,7 +158,7 @@ def _raised(
 def _ended(
     m: MayMiss, report: InjuryReport | None, games: Sequence[NbaBoxScore], now: datetime
 ) -> bool:
-    if _played_after(m.person_id, m.team, m.source.at, games):
+    if _played_after(m.person_id, m.source.at, games):
         return True
     if now - m.source.at >= DAYS:
         return True
@@ -197,9 +191,7 @@ def update(
     keys = {(e.person_id, e.team) for e in regulars}
     out = {(m.person_id, m.team): m for m in standing if (m.person_id, m.team) in keys}
     raised = sorted(_raised(by_name, report, posts, accounts), key=lambda r: r[1].at)
-    for entry, source in raised:
-        if _played_after(entry.person_id, entry.team, source.at, games):
-            continue  # he has played since: old news
+    for entry, source in raised:  # one he has played since ends below: old news
         key = (entry.person_id, entry.team)
         listed = source.kind == "report"
         was = out.get(key)

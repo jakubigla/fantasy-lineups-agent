@@ -1853,7 +1853,7 @@ class AddsWatcher:
             ],
         }
         last = json.loads(self._store.value(MAY_MISS_LOGGED) or "{}")  # only ever ours
-        changed = last.get("standing") != payload["standing"]
+        changed = last.get("standing", []) != payload["standing"]
         if changed or (payload["standing"] and last.get("fdate") != payload["fdate"]):
             self._log(MAY_MISS, payload, now)
             self._store.set_value(MAY_MISS_LOGGED, json.dumps(payload))
