@@ -278,8 +278,9 @@ def _game(r: RowView) -> str:
     return f"{_e(r.opponent or '')}{tip}"
 
 
-def _roster(rows: Sequence[RowView]) -> str:
-    """The whole roster, folded: one slot column, ``before → after`` where it changed."""
+def _roster(rows: Sequence[RowView], retried: bool = False) -> str:
+    """The whole roster, folded: one slot column, ``before → after`` where it changed; after a
+    re-planned retry, the roster as saved."""
     body = "".join(
         f'<tr class="{"changed" if r.changed else ""}"><td class="c-slot">'
         + (
@@ -294,7 +295,8 @@ def _roster(rows: Sequence[RowView]) -> str:
         for r in rows
     )
     changed = sum(1 for r in rows if r.changed)
-    return f"""<details class="roster"><summary>Show the whole roster
+    saved = " as saved" if retried else ""
+    return f"""<details class="roster"><summary>Show the whole roster{saved}
 <span class="dim">· {_e(_s(len(rows), "player"))}, {changed} changed</span></summary>
 <div class="table-wrap"><table>
 <thead><tr><th>Slot</th><th>Player</th><th>Game</th><th>Status</th><th class="num">Rank</th></tr></thead>
@@ -391,7 +393,7 @@ def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
         extra.append(f"Kept in as you set: {_e(', '.join(c.kept_started))}")
     parts += [f'<p class="aside">{x}</p>' for x in extra]
     if c.rows:
-        parts.append(_roster(c.rows))
+        parts.append(_roster(c.rows, bool(c.retried)))
     parts.append(_judge(c, back, now))
     return _article(c, parts)
 

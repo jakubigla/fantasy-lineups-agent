@@ -399,6 +399,15 @@ def test_a_card_saved_after_a_retry_shows_what_yahoo_kept_and_the_plan_it_reject
     assert "after a retry" not in plain and "first plan" not in plain
 
 
+def test_a_card_saved_after_a_retry_folds_its_roster_as_saved():
+    # the model gives a retry card its roster as saved; the fold says so (#114)
+    kept = replace(ROW, id="b", name="Player B", before="BN", after="PG")
+    c = lineup(live=True, saved=True, retried=(START,), rows=(replace(ROW, after="PG"), kept))
+    roster = league(h2h(lineup=(c,))).split('<details class="roster">')[1].split("</details>")[0]
+    assert "Show the whole roster as saved\n" in roster and "· 2 players, 1 changed" in roster
+    assert "Show the whole roster\n" in league(h2h(lineup=(lineup(live=True, saved=True),)))
+
+
 def test_a_row_shows_the_lineup_changes_for_which_dates_and_the_count_to_judge():
     later = lineup(fdate=date(2026, 12, 7), key="k2")
     rate = model.Rate("h2h", "1001", "League 1", 0, 0, 2)
