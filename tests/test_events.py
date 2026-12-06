@@ -1401,6 +1401,7 @@ BOSTONS = {"Brandon Boston Jr.": "LAL", "Jaylen Brown": "BOS", "Mikel Brown Jr."
         ("Boston: Brown (ankle) is out", BOSTONS, ()),
         ("Boston (ankle) is out tonight", BOSTONS, ()),
         ("Boston sits tonight per Coach B", BOSTONS, ()),
+        ("Mavs: Washington sits tonight per Coach P", {"P.J. Washington": "DAL"}, ()),
         ("Dallas-Washington: Davis (knee) is out", {"P.J. Washington": "DAL"}, ()),
         ("Mavs' Washington (ankle) is out", {"P.J. Washington": "DAL"}, ()),
     ],
