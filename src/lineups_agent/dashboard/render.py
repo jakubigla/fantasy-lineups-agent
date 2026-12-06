@@ -1279,6 +1279,9 @@ def _regular(r: RegularView, *, team: str = "", open_: bool = False) -> str:
 def _out_card(o: OutCard, top: float) -> str:
     a = o.absence
     yours = '<span class="tag t-trend">your player</span>' if a.yours else ""
+    if a.may_miss:
+        yours += '<span class="tag t-live">may miss</span>'
+    why = f'<span class="out-why dim">{_e(a.reason)}</span>' if a.may_miss and a.reason else ""
     if o.regular is None:
         href = gains_href(a.team)
         body = '<span class="dim">Not in the who-gains map</span>'
@@ -1295,7 +1298,7 @@ def _out_card(o: OutCard, top: float) -> str:
         )
         body = bars or f'<span class="chips">{_chips(e.found)}</span>'
     return f"""<a class="out" href="{_e(href)}"><span class="out-h"><strong>{_e(a.player)}</strong>{yours}
-<span class="dim">{_e(pos)}</span></span>{body}</a>"""
+<span class="dim">{_e(pos)}</span></span>{why}{body}</a>"""
 
 
 def _out_tonight(g: GainsView) -> str:
@@ -1307,7 +1310,7 @@ def _out_tonight(g: GainsView) -> str:
     )
     cards = "".join(_out_card(o, top or 1) for o in g.out_tonight)
     return f"""<section class="outs" aria-labelledby="out-h">
-<h2 id="out-h" class="kicker">Out tonight <span class="dim">who the add calls saw out</span></h2>
+<h2 id="out-h" class="kicker">Out tonight <span class="dim">who the add calls saw out, and who may miss the next games</span></h2>
 <div class="out-grid">{cards}</div></section>"""
 
 
@@ -1707,6 +1710,7 @@ tr.changed td, tr.changed th { background: var(--changed); font-weight: 600; }
 .out-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .out-h strong { font-size: 16px; font-weight: 650; }
 .out-h .dim { margin-left: auto; font-size: 12px; }
+.out-why { font-size: 12px; overflow-wrap: anywhere; }
 .bar-row { display: grid; grid-template-columns: 1fr 56px 52px; align-items: center; gap: 10px; font-size: 14px; }
 .gbar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .gbar span { display: block; height: 100%; border-radius: 3px; background: var(--agree); }

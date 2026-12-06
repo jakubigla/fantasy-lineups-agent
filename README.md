@@ -299,6 +299,17 @@ reads NBA.com's scoreboard and box scores, the posts of the sources above, and a
 hour the NBA's official injury report (the latest of its quarter-hourly PDFs; a failed read too
 waits the hour, unless the daemon restarted since) and Yahoo's Transaction Trends (one page:
 today's adds and drops across all Yahoo leagues).
+From the report and the posts it keeps who **may miss** his team's next games: a regular of the
+who-gains map whom the report lists Out or Doubtful for his team's next game, or whom a post from
+one of the X accounts above says is out: his part of a sentence (cut at commas and before with,
+while, if, …) holds an injury word (out, sprain, contusion, left the game, won't play, not
+available, …) and no word that he plays (will play, available, probable, not listed on the injury
+report, …); "fouled out" and the like say nothing. Each stands across
+nights until he plays, a later report lists him Available or Probable (or drops him after listing
+him), or 14 days pass with no source naming him again; one a report ended stays ended for the
+night's earlier posts. The cockpit's Who
+gains page and the night's summary show each with its source, his games missed and who gains;
+none starts an add decision.
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask

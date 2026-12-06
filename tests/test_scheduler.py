@@ -1436,6 +1436,15 @@ class Watcher:
         if not self.runs[1:]:  # the first pass: a league is skipped for the night
             payload = {"fdate": FD.isoformat(), "league": "9", "league_name": "League 9"}
             h.store.log("adds_skip", {**payload, "reason": "team 9/1: missing table"}, now)
+            standing = [
+                {
+                    "player": "Alex Fakename",
+                    "team": "MIL",
+                    "reason": "may miss his team's next games, no game missed yet; post 1",
+                    "beneficiaries": ["Carl Backupson"],
+                }
+            ]
+            h.store.log("adds_may_miss", {"fdate": FD.isoformat(), "standing": standing}, now)
         h.store.log(
             "adds_decision",
             {
@@ -1488,6 +1497,11 @@ def test_watch_passes_run_with_the_day_pass_and_every_15_minutes_in_the_window(m
     assert (
         "League 9: not read again tonight, its team page could not be read in 2 passes in a row: team 9/1: "
         in summary
+    )
+    # The regulars who may miss their team's next games, as the night's passes left them.
+    assert (
+        "- Alex Fakename (MIL) may miss his team's next games, no game missed yet; post 1; "
+        "Carl Backupson gain" in summary
     )
 
 
