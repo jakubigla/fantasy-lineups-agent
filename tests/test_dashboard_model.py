@@ -952,16 +952,18 @@ def test_a_retry_cards_roster_is_the_one_yahoo_kept_with_the_plans_reasons_for_i
     assert [m.reason for m in card.moves] == ["reason for Player A", "reason for Player B"]
 
 
-def test_a_retry_move_the_plan_made_to_another_slot_has_no_reason(store):
+@pytest.mark.parametrize("other", [{"to": "Util"}, {"from": "Util"}])
+def test_a_retry_move_the_plan_made_between_other_slots_has_no_reason(store, other):
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     write(store, 0, verified=False)
-    write(store, 0, attempt=2, moves=[{**START, "to": "Util"}, SIT])
+    write(store, 0, attempt=2, moves=[{**START, **other}, SIT])
     (card,) = build(store).leagues[0].lineup
-    assert [(m.name, m.to_slot, m.reason) for m in card.retried] == [
-        ("Player A", "BN", "reason for Player A"),
-        ("Player B", "Util", None),
+    b = {**START, **other}
+    assert [(m.name, m.from_slot, m.to_slot, m.reason) for m in card.retried] == [
+        ("Player A", "PG", "BN", "reason for Player A"),
+        ("Player B", b["from"], b["to"], None),
     ]
-    assert {r.name: r.after for r in card.rows} == {"Player A": "BN", "Player B": "Util"}
+    assert {r.name: r.after for r in card.rows} == {"Player A": "BN", "Player B": b["to"]}
 
 
 def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):
