@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -24,6 +25,7 @@ from lineups_agent.bbm.reader import (
 from lineups_agent.bbm.source import BbmStateError
 from lineups_agent.browser.session import BrowserBusy, NeedsLogin, PageBudgetExceeded
 from lineups_agent.models import BbmProjections
+from lineups_agent.signals import health
 from lineups_agent.state import StateStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bbm"
@@ -32,6 +34,7 @@ ROS = parse_page((FIXTURES / "ros.html").read_text(encoding="utf-8"), "ros")
 FDATE = date(2026, 11, 25)
 NOW = datetime(2026, 11, 26, 3, 0, tzinfo=UTC)
 LEAGUE = "30101"
+WARSAW = ZoneInfo("Europe/Warsaw")  # the daemon writes its start in its own zone
 
 
 @pytest.fixture
@@ -250,6 +253,74 @@ def test_a_read_that_fails_now_reports_its_own_status_over_a_remembered_one(stor
     bbm.enter, bbm.fail = BrowserBusy(), {}
     read = reader(store, bbm, now=NOW + timedelta(minutes=10))
     assert read() is None and read.status == "could not read BBM: browser busy in another session"
+
+
+def test_a_failure_kept_from_before_a_restart_is_read_again(store, monkeypatch):
+    # The owner ships a parser fix for a changed BBM layout and restarts the daemon: the next
+    # add call tries the fixed code, not the failure kept from the old one (#153).
+    bbm = Bbm(monkeypatch, day=ParseError("daily", "no player table"))
+    reader(store, bbm)()
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).astimezone(WARSAW).isoformat())
+    bbm.fail, requests, later = {}, [], NOW + timedelta(minutes=15)
+    bbm.reads.clear()
+    read = reader(store, bbm, now=later, requests=requests)
+    got = read()
+    assert bbm.opened == 2 and len(requests) == 1
+    assert bbm.reads == [("day", LEAGUE, FDATE), ("ros", LEAGUE, None)]
+    assert got == BbmProjections(DAILY.rows, later, ROS.rows, later)
+    assert read.status == OK
+    assert bbm_reader.health(read.status, LEAGUE, got).line == f"BBM: {len(DAILY.rows)} players"
+
+
+def test_a_failure_before_a_restart_in_the_fall_back_hour_is_read_again(store, monkeypatch):
+    # 25 Oct 2026, Warsaw falls back at 03:00: the failure at 02:40+02:00 (00:40 UTC), the
+    # restart at 02:10+01:00 (01:10 UTC). Its clock reads earlier; the instant is later.
+    failed_at = datetime(2026, 10, 25, 2, 40, tzinfo=WARSAW)
+    started = datetime(2026, 10, 25, 2, 10, tzinfo=WARSAW, fold=1)
+    bbm = Bbm(monkeypatch, day=ParseError("daily", "no player table"))
+    reader(store, bbm, now=failed_at)()
+    store.set_value(health.STARTED, started.isoformat())
+    bbm.fail = {}
+    later = (started.astimezone(UTC) + timedelta(minutes=5)).astimezone(WARSAW)  # 02:15+01:00
+    assert (failed_at.utcoffset(), started.utcoffset(), later.utcoffset()) == (
+        timedelta(hours=2),
+        timedelta(hours=1),
+        timedelta(hours=1),
+    )
+    read = reader(store, bbm, now=later)
+    assert read() is not None and bbm.opened == 2 and read.status == OK
+
+
+@pytest.mark.parametrize(
+    "started",
+    [
+        # Its clock reads later than the failure's 03:00+00:00 (03:59+01:00); the instant is
+        # earlier.
+        (NOW - timedelta(minutes=1)).astimezone(WARSAW).isoformat(),
+        NOW.astimezone(WARSAW).isoformat(),
+        None,
+        "not a time",
+    ],
+    ids=["started-before-the-failure", "started-as-it-failed", "no-start", "start-unreadable"],
+)
+def test_a_failure_with_no_restart_after_it_is_kept(store, monkeypatch, started):
+    bbm = Bbm(monkeypatch, day=ParseError("daily", "no player table"))
+    first = reader(store, bbm)
+    first()
+    if started is not None:
+        store.set_value(health.STARTED, started)
+    bbm.fail = {}
+    read = reader(store, bbm, now=NOW + timedelta(minutes=15))
+    assert read() is None and bbm.opened == 1 and read.status == first.status
+
+
+def test_a_page_read_before_a_restart_is_kept(store, monkeypatch):
+    bbm = Bbm(monkeypatch)
+    reader(store, bbm)()
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).isoformat())
+    read = reader(store, bbm, now=NOW + timedelta(minutes=15))
+    assert read() == BbmProjections(DAILY.rows, NOW, ROS.rows, NOW)
+    assert bbm.opened == 1 and read.status == OK
 
 
 # --- its source health line (#74) -----------------------------------------------------------

@@ -12,6 +12,7 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from email.message import Message
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -36,6 +37,7 @@ FIX = Path(__file__).parent / "fixtures" / "nba"
 REPORT = (FIX / "Injury-Report_2026-12-06_07_30AM.pdf").read_bytes()
 URL = f"https://{HOST}/referee/injury/Injury-Report_2026-12-06_07_30AM.pdf"
 NOW = datetime(2026, 12, 6, 12, 39, 33, tzinfo=UTC)  # 07:39 ET
+WARSAW = ZoneInfo("Europe/Warsaw")  # the daemon's local zone, as it writes its start
 
 
 # --- the saved report ------------------------------------------------------------------------
@@ -446,10 +448,13 @@ def test_a_failure_kept_from_before_a_restart_is_read_again(store):
     # not the failure kept from the old one. A start before the failure keeps it.
     t = Transport({URL: b"%PDF-1.7 not a report"})
     NbaInjuries(store, transport=t).read(NOW)
-    store.set_value(health.STARTED, (NOW - timedelta(minutes=1)).isoformat())
+    # The daemon writes its start in the local zone and the cache keeps UTC: a start a minute
+    # before the failure reads 13:38+01:00 against the failure's 12:39+00:00.
+    started = (NOW - timedelta(minutes=1)).astimezone(WARSAW).isoformat()
+    store.set_value(health.STARTED, started)
     _, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(minutes=5))
     assert len(t.requests) == 1 and line_.status == "failed"  # kept: it failed after the start
-    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).isoformat())
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).astimezone(WARSAW).isoformat())
     t.answers = {URL: REPORT}
     report, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(minutes=15))
     assert t.urls()[1:] == [URL.replace("07_30AM", "07_45AM"), URL] and report is not None
