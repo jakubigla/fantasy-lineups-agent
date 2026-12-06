@@ -7,7 +7,7 @@ import pytest
 from helpers import make_free_agent, make_league, make_page, make_row
 
 from lineups_agent.config import AddsConfig
-from lineups_agent.engine.adds import Candidate
+from lineups_agent.engine.adds import Candidate, droppable_rows
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import (
     NO_SOURCE,
@@ -273,6 +273,16 @@ def _check(answer=None, league=None, page=None, free_agents=(WARE,), **kw) -> li
 
 def test_a_candidate_for_a_listed_unlocked_drop_passes():
     assert _check() == []
+
+
+def test_a_listed_drop_other_than_the_weakest_passes():
+    """Which listed player goes is Claude's choice, the weakest only preferred (ADR 0002)."""
+    page = _roster()
+    stronger = replace(make_row("d2", ["C"], slot="BN", rank=180), name="Old Stream")
+    page = make_page([*page.rows, stronger], {"C": 1, "BN": 2})
+    both = [*LISTED, Droppable(id=2, league="L1", player="Old Stream", added_by="agent")]
+    assert [r.yahoo_id for r in droppable_rows(page, both)] == ["d1", "d2"]  # d1 is weakest
+    assert _check(_answer(drop="d2"), page=page, droppable=both) == []
 
 
 def test_no_drop_passes_with_an_open_spot_only():

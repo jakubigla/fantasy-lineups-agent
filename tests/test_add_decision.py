@@ -224,6 +224,23 @@ def test_the_backup_of_a_starter_hurt_mid_game_is_added_for_the_weakest_droppabl
     assert linked["players"] == ["Kel'el Ware", "Myles Turner"]
 
 
+def test_the_packet_lists_the_weakest_droppable_first_and_claude_may_drop_another():
+    """ADR 0002, #132: the packet lists the droppable players weakest first by the roto
+    planner's ranks, whatever order the roster and the list give, and Claude may still
+    name a stronger one: the weakest is preferred, never required."""
+    page = roster()
+    giannis, weak, strong = page.rows
+    page = replace(page, rows=(giannis, strong, weak))  # the roster shows the stronger first
+    listed = tuple(reversed(LISTED))  # and so does the list
+    fake = FakeAdviser(answer(drop="d2"))
+
+    decision = decide(fake, page=page, droppable=listed)
+
+    (packet,) = fake.packets
+    assert [d["id"] for d in packet["droppable"]] == ["d1", "d2"]  # rank 250, then 180
+    assert decision.add == WARE and decision.drop == strong and decision.problems == ()
+
+
 def test_a_post_naming_a_candidate_by_surname_and_team_reaches_the_packet(monkeypatch):
     given = []
 
