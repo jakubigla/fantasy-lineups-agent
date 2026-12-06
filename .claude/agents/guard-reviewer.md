@@ -40,7 +40,7 @@ Check:
    (`FA`, never a claim or FAB bid), a drop not on the league's droppable list or not offered as
    droppable on the add page just read, a droppable entry kept or gained wrongly (one that
    outlives the player's time on the team, or an agent entry for a save that didn't hold), a
-   save past `adds_per_league_day` or `adds_per_night`, or a rejected save sent more than once.
+   save past `adds_per_league_day` or `adds_per_night`, or a rejected save sent again more than once.
 5. **Login handling**: any route that fetches a login host or fills credentials, or that tries to
    avoid bot detection.
 6. **Data leaks**: new fixtures or test data holding real emails, crumbs, cookies, league ids, or
