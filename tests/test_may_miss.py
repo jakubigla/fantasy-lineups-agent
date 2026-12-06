@@ -1341,6 +1341,8 @@ def test_a_perfect_negation_of_a_kind_of_game_or_part_of_one_says_nothing(text):
         "Alex Fakename didn't play tonight in a 118-102 loss",
         "Alex Fakename didn't play tonight because of the rest",
         "Alex Fakename didn't play vs LeBron tonight",
+        "Alex Fakename didn't play tonight looking sore",
+        "Alex Fakename hasn't played in the last of the season",
         "Alex Fakename didn't play against Smith tonight",
     ],
 )
@@ -1382,6 +1384,8 @@ def test_a_past_negation_with_part_of_a_game_or_form_after_its_day_says_nothing(
         "Alex Fakename didn't play tonight vs. the Celtics",
         "Alex Fakename didn't play tonight against the Celtics due to rest",
         "Alex Fakename didn't play again vs Boston tonight",
+        "Alex Fakename didn't play tonight due to illness the team said",
+        "Alex Fakename didn't play Saturday due to rest but played well Sunday",
         "Alex Fakename didn't play tonight vs boston",
         "Alex Fakename didn't play vs BOS tonight",
         "Alex Fakename didn't play against the Portland Trail Blazers on Saturday",

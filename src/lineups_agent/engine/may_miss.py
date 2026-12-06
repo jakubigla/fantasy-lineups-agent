@@ -230,9 +230,9 @@ SPAN_WORDS = (
     "time",
 )
 # A game's day, as a past negation needs ("didn't play tonight", "Saturday's loss"), with "Game
-# 3"; after it, only a team, a reason (``_reason``) or "either" leave it a game he missed. One
-# of ``GAME_PART_WORDS`` or ``FORM_WORDS`` anywhere after the play makes it part of a game or how
-# he played ("tonight in OT", "tonight as well as he did Friday").
+# 3"; after it, only a team, a reason (``_reason``) or "either" leave it a game he missed
+# ("tonight as well as he did Friday" is how he played). One of ``GAME_PART_WORDS`` anywhere
+# after the play makes it part of a game ("tonight due to rest in OT").
 DAY_WORDS = ("tonight", "today", "tomorrow", "weekend", *(d.lower() for d in _WEEKDAYS))
 GAME_WORDS = ("game", "loss", "win", "matchup", "contest")  # after a day's "'s"
 GAME_PART_WORDS = ("quarter", "half", "halftime", "overtime", "ot", "stretch")
@@ -402,12 +402,11 @@ def _about_form(words: Sequence[str], *, future: bool) -> bool:
     return False
 
 
-def _team(words: Sequence[str]) -> int:
-    """How many of ``words`` open with one of ``_TEAM_LEADS`` and a team: "the" or not, then
-    words of a team's names or its tricode (``events.TEAM_WORDS``: "vs Boston", "against the
-    Boston Celtics", "vs 76ers", "vs BOS", "loss to the Celtics"); 0 when they don't ("vs
-    size", "against his former team", "vs LeBron", "to Kerr's liking")."""
-    low = [w.lower() for w in words]
+def _team(low: Sequence[str]) -> int:
+    """How many of ``low`` (words in lower case) open with one of ``_TEAM_LEADS`` and a team: "the"
+    or not, then words of a team's names or its tricode (``events.TEAM_WORDS``: "vs Boston",
+    "against the Boston Celtics", "vs 76ers", "vs BOS", "loss to the Celtics"); 0 when they don't
+    ("vs size", "against his former team", "vs LeBron", "to Kerr's liking")."""
     if low[:1] == [] or low[0] not in _TEAM_LEADS:
         return 0
     i = 2 if low[1:2] == ["the"] else 1
@@ -417,14 +416,14 @@ def _team(words: Sequence[str]) -> int:
     return n if n > i else 0
 
 
-def _reason(words: Sequence[str]) -> bool:
-    """Whether ``words``, those right after a game's day, leave it a game he missed: a team
-    (``_team``) or not, then nothing, "either", or a reason: one of ``REASON_WORDS`` with no
-    "the" in its next two words and one of ``REST_WORDS`` in its next three ("because of rest",
-    "with a sore ankle", never "because of the rest"). Anything else makes it part of the game
-    or how he played ("tonight in the 4th", "tonight because of foul trouble", "tonight in
+def _reason(low: Sequence[str]) -> bool:
+    """Whether ``low``, the words in lower case right after a game's day, leave it a game he
+    missed: a team (``_team``) or not, then nothing, "either", or a reason: one of ``REASON_WORDS``
+    with no "the" in its next two words and one of ``REST_WORDS`` in its next three ("because of
+    rest", "with a sore ankle", never "because of the rest"). Anything else makes it part of the
+    game or how he played ("tonight in the 4th", "tonight because of foul trouble", "tonight in
     Boston")."""
-    low = [w.lower() for w in words[_team(words) :]]
+    low = low[_team(low) :]
     if not low or low == ["either"]:
         return True
     reason = low[0] in REASON_WORDS and "the" not in low[1:3]
@@ -438,21 +437,19 @@ def _reason(words: Sequence[str]) -> bool:
 # straight game"), a clause ("tonight as he rests", "and is day to day"), "after tweaking his
 # ankle", "Saturday or Sunday", "the second night of a back-to-back" and "against his former
 # team".
-def _game_day(words: Sequence[str]) -> bool:
-    """Whether ``words`` (those after a past negated play) open with a game's day: after
-    "again" or "at all" or not, a team (``_team``) or not, "in" or "on" or not, and "the" or
+def _game_day(low: Sequence[str]) -> bool:
+    """Whether ``low`` (the words after a past negated play, in lower case) open with a game's day:
+    after "again" or "at all" or not, a team (``_team``) or not, "in" or "on" or not, and "the" or
     "this" or not, one of ``DAY_WORDS`` with one of ``GAME_WORDS`` or "night" or not ("tonight",
     "this weekend", "the Saturday game", "Saturday night"), one with "'s" before one of
-    ``GAME_WORDS`` ("Saturday's loss"), or "Game 3"; with only a team, a reason or nothing after
-    it (``_reason``: never "tonight in the 4th" or "tonight aggressively") and none of
-    ``GAME_PART_WORDS`` or ``FORM_WORDS`` among them ("tonight in OT", "Saturday's loss as well
-    as Friday"). Any other word first is no day ("didn't play in the 4th tonight", "with energy
-    tonight")."""
-    low = [w.lower() for w in words]
-    if any(w in GAME_PART_WORDS or w in FORM_WORDS for w in low):
+    ``GAME_WORDS`` ("Saturday's loss"), or "Game 3"; with only a team, a reason or nothing after it
+    (``_reason``: never "tonight in the 4th", "tonight aggressively" or "Saturday's loss as well as
+    Friday") and none of ``GAME_PART_WORDS`` among them ("tonight due to rest in OT"). Any other
+    word first is no day ("didn't play in the 4th tonight", "with energy tonight")."""
+    if any(w in GAME_PART_WORDS for w in low):
         return False
     i = 1 if low[:1] == ["again"] else 2 if low[:2] == ["at", "all"] else 0
-    i += _team(words[i:])
+    i += _team(low[i:])
     i += low[i : i + 1] in (["in"], ["on"])
     i += low[i : i + 1] in (["the"], ["this"])
     day, after = low[i : i + 1], low[i + 1 : i + 2]
@@ -463,7 +460,7 @@ def _game_day(words: Sequence[str]) -> bool:
     else:
         ok = day != [] and day[0] in DAY_WORDS
         after = after if after != [] and after[0] in (*GAME_WORDS, "night") else []
-    return ok and _reason(words[i + 1 + len(after) :])
+    return ok and _reason(low[i + 1 + len(after) :])
 
 
 # ponytail: a count without a span word ("in 3 straight", "in 3"), a part of the games ("in
@@ -530,7 +527,7 @@ def _negation(m: re.Match[str]) -> str:
         out = _since(low)
     elif kind == "past":
         habit = neg == "doesn't" or (neg == "not" and aux == "does")
-        out = _game_day(words) or (habit and not low)
+        out = _game_day(low) or (habit and not low)
     else:
         return m.group()
     return f"{m.group()[: m.start('neg') - m.start()]} out " if out else m.group()
