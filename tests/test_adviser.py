@@ -517,17 +517,19 @@ def _gone(pid: int, within_s: float) -> bool:
 
 
 def test_timeout_sigkills_a_group_that_ignores_sigterm(started_fake, store, tmp_path, monkeypatch):
-    monkeypatch.setattr("lineups_agent.adviser.claude._GRACE_S", 1)
+    monkeypatch.setattr("lineups_agent.adviser.claude._GRACE_S", 2)
     pid_file = tmp_path / "grandchild.pid"
     exe = _write_fake(
         tmp_path,
-        # SIG_IGN survives fork and exec, so the grandchild ignores SIGTERM too.
+        # SIG_IGN survives fork and exec, so the grandchild ignores SIGTERM too. The sleeps
+        # outlast the test even with no SIGKILL (about 17 s) and bound the leak of a pytest
+        # itself killed mid-test.
         "import signal\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        "child = subprocess.Popen(['sleep', '60'])\n"
+        "child = subprocess.Popen(['sleep', '30'])\n"
         f"with open({str(pid_file)!r}, 'w') as f: f.write(str(child.pid))\n"
         "ready()\n"
-        "time.sleep(60)\n",
+        "time.sleep(30)\n",
     )
     try:
         out = _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY)
@@ -536,13 +538,14 @@ def test_timeout_sigkills_a_group_that_ignores_sigterm(started_fake, store, tmp_
         grandchild = int(pid_file.read_text())
         assert out is None
         assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
-        # The timeout, one grace for SIGTERM, then SIGKILL and a reap: not the hang of a
-        # SIGTERM that is never followed up.
-        assert elapsed < 1 + 1 + 3
+        # The timeout, one grace for SIGTERM, then SIGKILL and a reap (about 3 s): not a
+        # SIGTERM never followed up, nor a SIGKILL a second grace late (5 s and more).
+        assert elapsed < 1 + 2 + 2
         assert _gone(call["pid"], 5), "the fake survived the timeout"
         assert _gone(grandchild, 5), "the grandchild survived the timeout"
     finally:
-        with contextlib.suppress(ProcessLookupError, IndexError):
+        # PermissionError: macOS answers EPERM for a group left with only zombies.
+        with contextlib.suppress(ProcessLookupError, PermissionError, IndexError):
             os.killpg(_calls(tmp_path)[0]["pgid"], signal.SIGKILL)
 
 
