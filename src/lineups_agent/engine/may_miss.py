@@ -189,14 +189,14 @@ PAST_NEGATIONS = ("didn't", "doesn't", "wasn't", "weren't", "wouldn't", "couldn'
 PAST_AUX = ("did", "does", "was", "were", "would", "could", "had")
 OPINION_AUX = ("should",)
 FORWARD_AUX = ("will", "may", "might", "could")  # "will never play again"
-AHEAD_WORDS = ("expected", "going", "set", "slated", "able")  # "is never expected to play again"
+AHEAD_WORDS = ("expected", "going", "set", "slated")  # "is never expected to play again"
 SINCE_WORDS = ("since", "again", "yet")  # "hasn't played since"
 COUNT_WORDS = ("a", "an", "over", "two", "three", "four", "five")  # "hasn't played in a week"
 SEASON_WORDS = ("season", "year", "week", "month", "series")  # "hasn't played this season"
 # A game's day, as a past negation needs ("didn't play tonight", "Saturday's game"), with "Game
 # 3"; one of ``GAME_PART_WORDS`` after it makes it part of a game ("tonight's fourth quarter").
 DAY_WORDS = ("tonight", "today", "tomorrow", "weekend", *(d.lower() for d in _WEEKDAYS))
-GAME_PART_WORDS = ("quarter", "half", "halftime", "overtime", "ot", "minutes", "stretch")
+GAME_PART_WORDS = ("quarter", "half", "halftime", "overtime", "ot", "stretch")
 # Words that may stand between a negation and the play it negates ("won't really play", "will
 # not be able to play", "is not expected to play"): any other word ("won't miss and will play")
 # makes the negation another word's.
@@ -283,7 +283,7 @@ _QUOTES = ".\"'“”"  # stripped from each of those words
 # team".
 ANY_WORDS = ("any", "either")
 OWNER_WORDS = ("his", "her", "their", "either", "any")
-_AMOUNT_WORDS = ("minutes", "much", "way")
+_AMOUNT_WORDS = ("minutes", "way")
 _VERSUS = ("against", "vs", "versus")
 _POSITIONS = ("1", "2", "3", "4", "5", "one", "two", "three", "four", "five")  # "the 5"
 # After a future negation ("won't", "will not", "not going to"), "much" before one of these is a

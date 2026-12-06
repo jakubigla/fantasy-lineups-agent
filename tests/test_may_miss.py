@@ -1070,6 +1070,8 @@ def test_a_negated_play_before_a_team_or_a_time_says_he_is_out(text):
         "Alex Fakename can't play any better",
         "Alex Fakename can't play any worse",
         "Alex Fakename can't play any defense",
+        "Alex Fakename won't play much",
+        "Alex Fakename can't play pick-and-roll defense",
         "Alex Fakename isn't playing much this season",
         "Alex Fakename isn't playing much tonight",
         "Alex Fakename can't play much longer",
@@ -1091,6 +1093,8 @@ def test_a_negated_play_about_form_after_the_or_much_says_nothing(text):
         "Alex Fakename (ankle) doesn't play 🙁",
         "Alex Fakename doesn't play - ankle",
         "Alex Fakename doesn't play — ankle",
+        "Alex Fakename doesn't play – ankle",
+        "Alex Fakename doesn't play against the Boston Celtics on Saturday",
         "Alex Fakename doesn't play tonight…",
         "Alex Fakename doesn't play…",
         'Alex Fakename doesn\'t play "tonight"',
@@ -1141,6 +1145,8 @@ def test_a_past_negation_before_part_of_a_game_says_nothing(text):
         "Alex Fakename have not played for the fans",
         "Alex Fakename hasn't played this well",
         "Alex Fakename hasn't played a minute of defense",
+        "Alex Fakename hasn't played this.",
+        "Alex Fakename hasn't played in.",
     ],
 )
 def test_a_perfect_negation_about_how_he_plays_says_nothing(text):
