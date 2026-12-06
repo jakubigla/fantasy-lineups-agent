@@ -645,11 +645,18 @@ def test_every_post_host_is_pinned():
     } <= POST_HOSTS
 
 
-def test_a_page_whose_url_holds_a_backslash_is_no_second_source():
-    """#166, guard-reviewer: urlsplit reads news.example.com, a browser opens x.com."""
-    assert _second("https://x.com\\@news.example.com/a", packet=NO_POST_PACKET) == [
-        NO_SECOND_SOURCE
-    ]
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://x.com\\@news.example.com/a",
+        "https://x.com\\.news.example.com/a",
+        "https://x.com\\news.example.com/a",
+    ],
+)
+def test_a_page_whose_url_holds_a_backslash_is_no_second_source(url):
+    """#166, guard-reviewer and verifier V3: urlsplit reads a host past the backslash, a
+    browser opens x.com."""
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
 
 
 def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
