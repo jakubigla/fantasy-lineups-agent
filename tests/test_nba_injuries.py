@@ -261,6 +261,40 @@ def test_a_layout_it_cannot_read_raises_and_never_guesses(data, why):
     assert why in str(e.value)
 
 
+def header_with(*extra: tuple[float, str], without: str = "") -> list[tuple[float, float, str]]:
+    """The header with each label of ``extra`` added at its x, and the label ``without`` dropped."""
+    labels = [(x, w) for x, w in HEADER if w not in without.split()] + list(extra)
+    return [(x, 480.1, w) for x, w in sorted(labels)]
+
+
+IRVING = {**GAME, "team": "Dallas Mavericks", "player": "Irving, Kyrie", "status": "Out"}
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        pytest.param(header_with((540.0, "Pos")), id="between Player Name and Current Status"),
+        pytest.param(header_with((760.0, "Expected"), (800.0, "Return")), id="after Reason"),
+        pytest.param(header_with((175.0, "Arena")), id="between Game Time and Matchup"),
+        pytest.param(header_with((5.0, "Seq")), id="before Game Date"),
+        pytest.param(header_with(without="Reason"), id="Reason missing"),
+        pytest.param(header_with(without="Current"), id="Current Status renamed Status"),
+    ],
+)
+def test_a_header_with_a_label_added_or_missing_is_no_table_header(labels):
+    # Read past such a header, a new column's cells would fall into the one on its left: a
+    # player named "Kyrie G Irving", or a reason with a return date appended.
+    row = line(452, **IRVING, reason="Injury/Illness - Back Contusion")
+    with pytest.raises(SourceError, match="could not read the injury report: no table header"):
+        parse_report(pdf([*title(), *labels, *row]), "u")
+
+
+def test_a_header_with_a_label_added_on_a_later_page_is_not_read_either():
+    row = line(452, **IRVING)
+    with pytest.raises(SourceError, match="could not read the injury report: game date 'Game"):
+        parse_report(pdf([*title(), *header(), *row], [*header_with((540.0, "Pos")), *row]), "u")
+
+
 def test_a_header_on_a_later_page_moves_the_columns():
     # Moved far enough right that the first page's columns would read the status as a reason.
     moved = [(x + 100, y, w) for x, y, w in header()]

@@ -15,9 +15,12 @@ which column each piece falls in, and pieces drawn on one line make one table li
 time, matchup and team cells are written once, on the first line they cover (the team's first
 player, or ``NOT YET SUBMITTED`` for a team that has not reported), so each carries down to the
 lines after it, across pages too. A reason that wraps is drawn above and below its player's
-line, so each of its lines goes with the player line nearest it. Anything else, a status that
-is not one of the five, a team that is not an NBA team or not in its matchup, a player before
-any team, is a layout this parser can't read: ``SourceError``, never a guess.
+line, so each of its lines goes with the player line nearest it. Anything else is a layout this
+parser can't read: ``SourceError``, never a guess. That is a header line whose words are not
+exactly the published labels (``Game Date``, ``Game Time``, ``Matchup``, ``Team``,
+``Player Name``, ``Current Status``, ``Reason``: a column added, dropped or renamed), a status
+that is not one of the five, a team that is not an NBA team or not in its matchup, a player
+before any team.
 
 ``read`` gives the report with its source-health line: ``NBA report: 41 players``, or
 ``failed`` with why ("could not read the injury report: …"). Never an alert.
@@ -106,7 +109,9 @@ _TEAM_KEYS = {"".join(name.split()): code for name, code in TEAMS.items()}
 
 # The header's labels, in order, each naming one column by its first word's position.
 _COLUMNS = ("date", "time", "matchup", "team", "player", "status", "reason")
-_HEADER = ("Game", "Game", "Matchup", "Team", "Player", "Current", "Reason")
+_HEADER = ("Game Date", "Game Time", "Matchup", "Team", "Player Name", "Current Status", "Reason")
+_HEADER_WORDS = " ".join(_HEADER).split()
+_HEADER_FIRSTS = [len(" ".join(_HEADER[:i]).split()) for i in range(len(_HEADER))]
 _TITLE = re.compile(r"Injury Report:\s*(\d\d/\d\d/\d\d)\s+(\d\d:\d\d)\s*([AP]M)")
 _FOOTER = re.compile(r"Page\s*\d+\s*of\s*\d+")
 _MATCHUP = re.compile(r"([A-Z]{3})@([A-Z]{3})")
@@ -191,11 +196,11 @@ def _text(pieces: Sequence[_Piece]) -> str:
 
 
 def _header(line: Sequence[_Piece]) -> list[float] | None:
-    """Where each column starts, from a header line; None for any other line."""
-    words = [p for p in line if p.text in _HEADER]
-    if [p.text for p in words] != list(_HEADER):
+    """Where each column starts, from a header line: its pieces exactly the labels' words, as
+    the report draws them. None for any other line."""
+    if [p.text for p in line] != _HEADER_WORDS:
         return None
-    return [p.x for p in words]
+    return [line[i].x for i in _HEADER_FIRSTS]
 
 
 def _cells(line: Sequence[_Piece], starts: Sequence[float]) -> dict[str, str]:
