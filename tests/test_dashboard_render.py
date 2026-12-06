@@ -889,7 +889,7 @@ def test_the_tonight_tab_lists_the_waiver_players_worth_a_claim_after_the_no_add
         "Bobby <Portis>",
         "MIL",
         date(2026, 12, 5),
-        "Myles Turner",
+        "Myles <Turner> & co",
         datetime(2026, 12, 4, 4, 30, tzinfo=TZ),
     )
     body = league(view(no_adds=(), claims=(portis,)))
@@ -897,7 +897,7 @@ def test_the_tonight_tab_lists_the_waiver_players_worth_a_claim_after_the_no_add
     card = body.split('id="claims"')[1].split("</article>")[0]
     assert "<h2>Worth a claim</h2>" in card and "the agent never claims them" in card
     assert "<strong>worth a claim: Bobby &lt;Portis&gt; (clears Dec 5)</strong>" in card
-    assert "Myles Turner out, 04:30" in card
+    assert "Myles &lt;Turner&gt; &amp; co out, 04:30" in card  # the absent player's name too
     assert 'id="claims"' not in league(view())  # none: no card
     assert 'id="claims"' not in league(h2h(claims=(portis,)))  # roto only
 
