@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -756,6 +757,58 @@ def test_a_packet_posts_url_with_trailing_dots_still_excludes_its_page():
 )
 def test_a_host_idna_cannot_read_is_no_second_source(url):
     assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://%78.com/beat/status/1",
+        "https://x%2ecom/beat/status/1",
+        "https://t%2Eco/AbCdEf123",
+        "https://%54WITTER.com/beat/status/1",  # an upper-case T, percent-encoded
+    ],
+)
+def test_a_post_host_percent_encoded_is_no_second_source(url):
+    """#166, verifier V4: a browser percent-decodes the host."""
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://%6eews.example.com/a",
+        "https://\U0001d40dews.example.com/a",  # a mathematical bold N: NFKC's capital
+    ],
+)
+def test_a_posts_link_spelled_another_way_in_its_host_still_holds(url):
+    """#166, verifier V4: decoded and lower-cased after NFKC, it is the post's own link."""
+    linked = "Sam Starman out https://news.example.com/a"
+    assert _second(url, text=linked, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+    assert _second(url, packet=NO_POST_PACKET) == []  # with no such link, a page
+
+
+@pytest.mark.parametrize("char", ["%", "/", "?", "#", "@", ":", "[", "]", " ", "\x00"])
+def test_a_host_holding_what_no_host_holds_once_decoded_is_no_second_source(char):
+    url = f"https://news{quote(char, safe='')}example.com/a"
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE], url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news%EF%BC%8Fexample.com/a",  # a fullwidth solidus: NFKC's /
+        "https://x%ff.com/a",  # no UTF-8
+    ],
+)
+def test_a_host_that_folds_to_what_no_host_holds_is_no_second_source(url):
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url", ["https://example.org/a", "https://b\u00fccher.example/a", "https://News.Example.com/a"]
+)
+def test_a_page_of_its_own_still_folds_to_one(url):
+    assert _second(url, packet=NO_POST_PACKET) == []
 
 
 def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():

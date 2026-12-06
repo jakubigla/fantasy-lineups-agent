@@ -74,6 +74,8 @@ _TRAILING = ".,;:!?)]}\"'*_\u201d\u2019\u2026"
 _URL = re.compile(
     r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?", re.IGNORECASE
 )
+# What no host holds once decoded (a backslash, whitespace and controls: ``_unsure``).
+_NOT_IN_HOST = frozenset("%/?#@:[]")
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -246,10 +248,15 @@ def _bare(url: str) -> str | None:
 
 
 def _fold(host: str) -> str | None:
-    """``host`` as a browser reads it: NFKC, then IDNA, so ``\uff58.com`` and ``t\u3002co``
-    are ``x.com`` and ``t.co``. None when IDNA can't read it."""
+    """``host`` as a browser reads it: percent-decoded, NFKC, lower case, then IDNA, so
+    ``%78.com``, ``\uff58.com`` and ``t\u3002co`` are ``x.com`` and ``t.co``. None when,
+    so far folded, it holds what no host holds (``_NOT_IN_HOST`` or what ``_unsure``
+    refuses), or IDNA can't read it (bytes that are no UTF-8 among them)."""
+    folded = unicodedata.normalize("NFKC", unquote(host)).lower()
+    if _unsure(folded) or any(c in _NOT_IN_HOST for c in folded):
+        return None
     try:
-        return unicodedata.normalize("NFKC", host).encode("idna").decode("ascii")
+        return folded.encode("idna").decode("ascii")
     except UnicodeError:
         return None
 
