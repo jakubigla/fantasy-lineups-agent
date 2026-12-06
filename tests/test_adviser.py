@@ -227,7 +227,8 @@ def fake_claude_sleep(tmp_path):
     return _write_fake(
         tmp_path,
         "child = subprocess.Popen(['sleep', '60'])\n"
-        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        f"with open({str(pid_file)!r}, 'w') as f: f.write(str(child.pid))\n"
+        "ready()\n"
         "time.sleep(60)\n",
     )
 
@@ -380,12 +381,11 @@ def test_instructions_cover_the_rules():
 # --- failures ----------------------------------------------------------------
 
 
-def test_timeout_returns_none_and_logs(fake_claude_sleep, store, tmp_path):
-    started = time.monotonic()
+def test_timeout_returns_none_and_logs(fake_claude_sleep, started_fake, store, tmp_path):
     out = _adviser(store, tmp_path, fake_claude_sleep).advise(_packet(), 1, TODAY)
 
     assert out is None
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started_fake[0] < 10
     assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
     assert store.count("claude", TODAY) == 1
     # The whole process group is gone, grandchild included.
@@ -909,11 +909,10 @@ def test_the_add_call_has_its_own_cap_and_counter(fake_claude, store, tmp_path):
     assert _fallbacks(store) == []  # the lineup call's failures are its own
 
 
-def test_the_add_call_times_out_to_no_answer(fake_claude_sleep, store, tmp_path):
-    started = time.monotonic()
+def test_the_add_call_times_out_to_no_answer(fake_claude_sleep, started_fake, store, tmp_path):
     out = _add_adviser(store, tmp_path, fake_claude_sleep).decide("L1", ADD_PACKET, 1, TODAY)
     assert isinstance(out, NoAnswer) and out.reason == "timeout"
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started_fake[0] < 10
     assert [p["reason"] for p in _add_fallbacks(store)] == ["timeout"]
 
 
