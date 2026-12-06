@@ -905,6 +905,26 @@ def test_a_plan_card_is_saved_only_by_a_save_of_its_own_pass(store):
     assert v.lineup[0].outcome == "not_sent" and len(v.saves) == 1
 
 
+def test_a_card_whose_rejected_save_was_replanned_and_saved_is_not_on_yahoo_with_its_moves(
+    store,
+):
+    # attempt 1 rejected; the retry re-planned and Yahoo kept different moves (#66)
+    log(store, "plan_detail", detail([SIT, START], shadow=False))
+    write(store, 0, verified=False)
+    write(store, 0, attempt=2, moves=[START])
+    v = build(store).leagues[0]
+    assert v.lineup[0].outcome == "rejected"
+    assert [[m.name for m in s.moves] for s in v.saves] == [["Player B"]]
+
+
+def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):
+    log(store, "plan_detail", detail([SIT, START], shadow=False))
+    write(store, 0, verified=False)
+    write(store, 0, attempt=2, moves=[START, SIT])
+    v = build(store).leagues[0]
+    assert v.lineup[0].outcome == "on_yahoo" and v.saves == ()
+
+
 def test_each_live_card_is_saved_by_its_own_leagues_save(store):
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     log(store, "plan_detail", detail([SIT], league="1002", name="League 2", shadow=False))
