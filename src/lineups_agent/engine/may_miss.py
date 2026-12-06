@@ -144,7 +144,7 @@ IDIOMS = (
 
 
 def _words(words: Sequence[str]) -> str:
-    return "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in words)
+    return "|".join(re.escape(w) for w in words)
 
 
 def _whole(alternatives: str) -> re.Pattern[str]:
@@ -207,7 +207,7 @@ def _named(post: SocialPost, clause: str, players: Mapping[str, str]) -> tuple[s
 
 def _parts(sentence: str) -> list[str]:
     """``sentence`` cut at each comma, and before each word that starts a part of its own."""
-    return [p for clause in sentence.split(",") for p in _CUT.split(clause) if p.strip()]
+    return [p for clause in sentence.split(",") for p in _CUT.split(clause)]
 
 
 def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
@@ -220,7 +220,7 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     or nobody's when it starts with a capitalised word, as a part about another player
     does. His parts say he is out when they hold an injury word and no plays word. When
     they hold neither and are only his name, an item of a list ("Out: A, B"), the rest of the
-    sentence decides, less the parts "with", "while" and the like start that name another
+    sentence decides, less the parts "with", "while" and the like start that name a
     player. "Starters: A, B. C out." says C; "A (ankle) out, B (knee) probable" says A; "A
     starts with B out" and "A, with B out" say B; "A (ankle sprain) will play" says nobody."""
     out: set[str] = set()
@@ -239,7 +239,7 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
                 rest = [
                     p
                     for p, names in zip(parts, named, strict=True)
-                    if not (names and name not in names and _LEADS.match(p))
+                    if not (names and _LEADS.match(p))
                 ]
                 said = _says(_status(", ".join(rest)))
             if said:

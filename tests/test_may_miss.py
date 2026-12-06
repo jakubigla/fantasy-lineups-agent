@@ -549,6 +549,8 @@ def test_a_suffix_in_any_case_does_not_end_his_sentence(text):
         ("Out tonight: Alex Fakename, Ben Madeup", ["Alex Fakename", "Ben Madeup"]),
         ("Out: Fred Other, Alex Fakename and Ben Madeup", ["Alex Fakename", "Ben Madeup"]),
         ("Out: Fred Other (knee), Alex Fakename (ankle)", ["Alex Fakename"]),
+        ("Out: Ben Madeup (knee), Alex Fakename", ["Alex Fakename", "Ben Madeup"]),
+        ("With a sprained ankle, Alex Fakename sits Saturday", ["Alex Fakename"]),
         ("Alex Fakename, who sprained his ankle Friday, will sit", ["Alex Fakename"]),
         ("sidelined again, Alex Fakename (ankle) misses Saturday", ["Alex Fakename"]),
         ("Alex Fakename (ankle) out, Fred Other (knee) probable", ["Alex Fakename"]),
