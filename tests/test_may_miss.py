@@ -1754,7 +1754,9 @@ def test_a_month_before_anything_but_a_day_still_ends_his_sentence(text):
 
 @pytest.mark.parametrize(
     "unit", ["day", "days", "week", "weeks", "game", "games", "player", "players", "minute",
-             "minutes", "month", "months", "year", "years", "point", "points", "straight", "DAYS"]
+             "minutes", "month", "months", "year", "years", "point", "points", "straight", "DAYS",
+             "starter", "starters", "other", "others", "rebound", "rebounds", "assist",
+             "assists", "team", "teams", "Bucks", "Milwaukee", "MIL"]
 )  # fmt: skip
 def test_a_month_before_a_count_of_something_still_ends_his_sentence(unit):
     assert said(f"Alex Fakename was traded in Feb. 2 {unit} later Bo Smithname is out") == []
