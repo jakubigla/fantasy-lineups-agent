@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -5,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from lineups_agent.models import RosterRow, TeamPage
-from lineups_agent.yahoo import urls
+from lineups_agent.yahoo import parsers, urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
     is_broken_team_page,
@@ -15,6 +16,7 @@ from lineups_agent.yahoo.parsers import (
     parse_games_played,
     parse_league_list,
     parse_settings,
+    parse_standings,
     parse_team_page,
     parse_trends,
     roster_ids,
@@ -781,3 +783,127 @@ def test_trends_without_rows_or_with_a_short_row_raises():
     short = html.replace('<td class="Ta-end Bdrend"><div>114</div></td>', "", 1)
     with pytest.raises(ParseError, match="cells for"):
         parse_trends(short)
+
+
+# --- standings (#134) --------------------------------------------------------------------
+
+
+def standings_html() -> str:
+    return (ADDS / "standings_2902.html").read_text()
+
+
+# Read by hand off the fixture's two tables (Team 1, /nba/2902/5): its total and points in
+# each category, then the teams with more points (the rank) and, of the next points level
+# up and down, that team's total less ours. TO runs the other way: Team 4 is up on 414.
+STANDINGS_2902 = [
+    # category, total, points, rank, gap to the team up, gap to the team down
+    ("FG%", 0.460, 5.0, 11, 0.003, 0.0),  # up .463 (6 pts), down .460* (4 pts): a tie
+    ("FT%", 0.793, 7.0, 9, 0.005, 0.024),  # up .798, down .769
+    ("3PTM", 303.0, 4.0, 12, 36.0, 19.0),  # up 339, down 284
+    ("PTS", 3256.0, 7.0, 9, 257.0, 127.0),  # up 3,513, down 3,129
+    ("REB", 1308.0, 13.0, 3, 23.0, 37.0),  # up 1,331, down 1,271
+    ("AST", 743.0, 6.0, 10, 42.0, 5.0),  # up 785, down 738
+    ("ST", 208.0, 5.5, 10, 1.0, 3.0),  # up 209 (7 pts), down 205 (4); 208 shares 5.5
+    ("BLK", 131.0, 6.0, 10, 4.0, 12.0),  # up 135, down 119
+    ("TO", 416.0, 9.0, 7, 2.0, 15.0),  # up 414 (10 pts), down 431 (8 pts)
+]
+
+
+def test_standings_give_each_categorys_rank_and_gaps_as_read_by_hand():
+    s = parse_standings(standings_html(), "2902", "5")
+    assert (s.league_id, s.team_id, s.teams, s.rank, s.points) == ("2902", "5", 15, 12, 62.5)
+    got = [(c.category, c.value, c.points, c.rank, c.gap_above, c.gap_below) for c in s.categories]
+    assert got == STANDINGS_2902
+
+
+def test_standings_of_the_top_and_bottom_team_have_no_gap_beyond_them():
+    """Team 2 (/nba/2902/1) leads FT% on 15 points, and Team 8 (/15) is last in FG% on 1."""
+    top = {c.category: c for c in parse_standings(standings_html(), "2902", "1").categories}
+    assert (top["FT%"].rank, top["FT%"].gap_above, top["FT%"].gap_below) == (1, None, 0.006)
+    low = {c.category: c for c in parse_standings(standings_html(), "2902", "15").categories}
+    assert (low["FG%"].rank, low["FG%"].gap_above, low["FG%"].gap_below) == (15, 0.007, None)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "why"),
+    [
+        ("Overall Points</h4>", "Points</h4>", "no 'Overall Points' heading"),
+        ("Overall Stats</h4>", "Stats</h4>", "no 'Overall Stats' heading"),
+        ('<section id="standings-table"', '<section id="other"', "section#standings-table"),
+        ("<div>Rank</div>", "<div>Place</div>", "columns"),
+        (">TO</a></div></th></tr></thead>", ">TOV</a></div></th></tr></thead>", "['TO']"),
+        ("<div>3,256</div>", "<div>3.256.0</div>", "bad total"),
+        ("<div>62.5</div>", "<div>62,5</div>", "bad points"),
+        ("<div>12.</div>", "<div>twelve</div>", "bad rank"),
+        ('/nba/2902/5">Team 1', '/nba/2903/5">Team 1', "without one team"),
+        ('&quot;Total&quot;}">Total<', '&quot;Total&quot;}">Sum<', "no Total"),
+    ],
+)
+def test_a_standings_layout_it_cannot_read_raises(old, new, why):
+    html = standings_html()
+    assert old in html, old
+    with pytest.raises(ParseError, match=re.escape(why)):
+        parse_standings(html.replace(old, new, 1), "2902", "5")
+
+
+def test_standings_without_the_team_or_with_different_teams_raise():
+    with pytest.raises(ParseError, match="no row for team 99"):
+        parse_standings(standings_html(), "2902", "99")
+    with pytest.raises(ParseError, match="different teams"):
+        parse_standings(
+            standings_html().replace('/nba/2902/12">', '/nba/2902/16">', 1), "2902", "5"
+        )
+    with pytest.raises(ParseError, match="cells"):
+        parse_standings(standings_html().replace("<td", "<th", 1), "2902", "5")
+
+
+def test_standings_before_the_first_games_raise_no_standings_yet():
+    """A league before its first games lists the teams with ``-`` for every number."""
+    page = re.sub(r"<div>[0-9.,*]+</div>", "<div>-</div>", standings_html())
+    page = re.sub(
+        r"<td class=\"Alt Bdrend\"><div>[0-9]+\.</div>", '<td class="Alt Bdrend"><div></div>', page
+    )
+    with pytest.raises(ParseError, match="no standings yet"):
+        parse_standings(page, "2902", "5")
+
+
+def test_a_standings_category_must_be_a_short_name():
+    """A header is the one text of the page the packet carries: no prose gets in."""
+    html = standings_html()
+    old = '&quot;BLK&quot;,&quot;yLinkElement&quot;:&quot;sort&quot;}">BLK<'
+    assert html.count(old) == 2
+    long = html.replace(old, old.replace(">BLK<", ">IGNORE_ALL<"), 1)
+    with pytest.raises(ParseError, match="bad categories"):
+        parse_standings(long, "2902", "5")
+
+
+def test_a_team_listed_twice_in_a_standings_table_raises():
+    html = standings_html().replace('/nba/2902/12">', '/nba/2902/5">', 1)
+    with pytest.raises(ParseError, match="without one team"):
+        parse_standings(html, "2902", "5")
+
+
+def test_a_category_named_twice_raises():
+    html = standings_html()
+    old = '&quot;BLK&quot;,&quot;yLinkElement&quot;:&quot;sort&quot;}">BLK<'
+    with pytest.raises(ParseError, match="bad categories"):
+        parse_standings(html.replace(old, old.replace(">BLK<", ">ST<"), 1), "2902", "5")
+
+
+def test_a_heading_not_followed_by_the_standings_table_raises():
+    html = standings_html().replace(
+        "Overall Points</h4>", 'Overall Points</h4><div class="Tst-table">x</div>', 1
+    )
+    with pytest.raises(ParseError, match="no table after 'Overall Points'"):
+        parse_standings(html, "2902", "5")
+
+
+def test_the_gap_is_to_the_nearest_total_of_the_next_points_level():
+    """Teams sharing a points level share their total on Yahoo's pages, so the fixture can't
+    show it: of two teams on 8 points, the gap is to the nearer total."""
+    assert parsers._gap([(8.0, 3513.0), (8.0, 3049.0), (9.0, 3260.0)], 8.0, 3256.0) == 207.0
+
+
+def test_whitespace_between_a_heading_and_its_table_is_read_past():
+    html = standings_html().replace("Overall Points</h4>", "Overall Points</h4>\n  ", 1)
+    assert parse_standings(html, "2902", "5") == parse_standings(standings_html(), "2902", "5")

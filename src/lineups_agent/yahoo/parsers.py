@@ -13,6 +13,7 @@ from selectolax.lexbor import LexborHTMLParser, LexborNode
 from lineups_agent.models import (
     Account,
     AddForm,
+    CategoryStanding,
     DropOption,
     FormSnapshot,
     FreeAgent,
@@ -20,6 +21,7 @@ from lineups_agent.models import (
     LeagueInfo,
     Lineup,
     RosterRow,
+    RotoStandings,
     ScoringKind,
     TeamPage,
     TrendPlayer,
@@ -731,6 +733,160 @@ def _count(cell: LexborNode, page: str, name: str) -> int:
     if _COUNT.fullmatch(text) is None:
         raise ParseError(page, f"{name}: bad count {text!r}")
     return int(text.replace(",", ""))
+
+
+# --- standings (#134) -------------------------------------------------------
+
+STANDINGS = "standings"
+_POINTS_TABLE, _STATS_TABLE = "Overall Points", "Overall Stats"
+_RANK_CELL = re.compile(r"(\d+)\.?")
+_POINTS = re.compile(r"\d+(?:\.\d+)?")
+# A total as the stats table shows it: "3,844", "472", ".463" (a tie marked "*").
+_STAT = re.compile(r"(\d{1,3}(?:,\d{3})*|\d+)|(\d*\.\d+)\*?")
+_NOT_HEADER = re.compile(r"[^\x21-\x7e]")  # Yahoo's sort icon (U+E004) and spaces
+# A category as a column names it (FG%, 3PTM, TO, A/T): short, so a header can carry no prose
+# into Claude's packet.
+_CATEGORY = re.compile(r"[A-Za-z0-9%/]{1,6}")
+
+
+def parse_standings(html: str, league_id: str, team_id: str) -> RotoStandings:
+    """The owner's team (``team_id``) in a roto league's classic standings
+    (``urls.standings``): for each category, its total, its points, its rank and the gaps
+    to the next team up and down.
+
+    The page's ``section#standings-table`` holds two tables, each after its heading:
+    ``Overall Points`` (``Rank``, ``Team``, a column of points per category, ``Total``)
+    and ``Overall Stats`` (``Rank``, ``Team``, then a column of totals per category, with
+    others such as ``GP``).
+    Teams are matched across them by their team link, and a category's direction by its
+    points: the next team up has more points in it, whichever way its stat runs (TO). The
+    gap is to the nearest total among the teams of that next points level. Anything
+    missing or unexpected raises ``ParseError``.
+    """
+    section = _need(
+        LexborHTMLParser(html).css_first("section#standings-table"),
+        STANDINGS,
+        "section#standings-table",
+    )
+    points_table = _standings_table(section, _POINTS_TABLE)
+    stats_table = _standings_table(section, _STATS_TABLE)
+    points_head, points_rows = _standings_rows(points_table, league_id, _POINTS_TABLE)
+    stats_head, stats_rows = _standings_rows(stats_table, league_id, _STATS_TABLE)
+    if points_head[-1] != "Total":
+        raise ParseError(STANDINGS, f"{_POINTS_TABLE}: no Total column in {points_head!r}")
+    categories = points_head[:-1]
+    bad = [c for c in categories if _CATEGORY.fullmatch(c) is None]
+    if not categories or bad or len(set(categories)) != len(categories):
+        raise ParseError(STANDINGS, f"{_POINTS_TABLE}: bad categories {points_head!r}")
+    missing = [c for c in categories if c not in stats_head]
+    if missing:
+        raise ParseError(STANDINGS, f"{_STATS_TABLE}: no column for {missing!r}")
+    if set(points_rows) != set(stats_rows):
+        raise ParseError(STANDINGS, "the two tables list different teams")
+    if team_id not in points_rows:
+        raise ParseError(STANDINGS, f"no row for team {team_id}")
+
+    points = {
+        team: [_standing_number(c, _POINTS, "points") for c in cells[:-1]]
+        for team, (_, cells) in points_rows.items()
+    }
+    values = {
+        team: [_stat(cells[stats_head.index(c)]) for c in categories]
+        for team, (_, cells) in stats_rows.items()
+    }
+    rank, own = points_rows[team_id]
+    out = []
+    for i, category in enumerate(categories):
+        mine = points[team_id][i]
+        others = [(points[t][i], values[t][i]) for t in points if t != team_id]
+        up = [p for p, _ in others if p > mine]
+        down = [p for p, _ in others if p < mine]
+        out.append(
+            CategoryStanding(
+                category=category,
+                value=values[team_id][i],
+                points=mine,
+                rank=1 + len(up),
+                gap_above=_gap(others, min(up), values[team_id][i]) if up else None,
+                gap_below=_gap(others, max(down), values[team_id][i]) if down else None,
+            )
+        )
+    return RotoStandings(
+        league_id=league_id,
+        team_id=team_id,
+        teams=len(points_rows),
+        rank=rank,
+        points=_standing_number(own[-1], _POINTS, "points"),
+        categories=tuple(out),
+    )
+
+
+def _standings_table(section: LexborNode, heading: str) -> LexborNode:
+    """The ``table.Tst-table`` right after the ``h4`` reading ``heading``."""
+    for h4 in section.css("h4"):
+        if _norm(h4.text()) == heading:
+            table = h4.next
+            while table is not None and table.tag == "-text" and not _norm(table.text()):
+                table = table.next
+            if (
+                table is None
+                or table.tag != "table"
+                or "Tst-table" not in (table.attributes.get("class") or "")
+            ):
+                raise ParseError(STANDINGS, f"no table after {heading!r}")
+            return table
+    raise ParseError(STANDINGS, f"no {heading!r} heading")
+
+
+def _standings_rows(
+    table: LexborNode, league_id: str, name: str
+) -> tuple[list[str], dict[str, tuple[int, list[str]]]]:
+    """A standings table's columns after ``Rank`` and ``Team``, and per team id its rank
+    and those cells' text."""
+    headers = [_NOT_HEADER.sub("", th.text()) for th in table.css("thead tr:last-child th")]
+    if headers[:2] != ["Rank", "Team"]:
+        raise ParseError(STANDINGS, f"{name}: columns {headers!r}")
+    team_link = re.compile(rf"(?:https?://[^/]+)?/nba/{re.escape(league_id)}/(\d+)/?")
+    rows: dict[str, tuple[int, list[str]]] = {}
+    for tr in table.css("tbody tr"):
+        cells = tr.css("td")
+        if len(cells) != len(headers):
+            raise ParseError(STANDINGS, f"{name}: a row has {len(cells)} cells for {headers!r}")
+        links = [
+            m.group(1)
+            for a in cells[1].css("a[href]")
+            if (m := team_link.fullmatch(a.attributes.get("href") or ""))
+        ]
+        if len(links) != 1 or links[0] in rows:
+            raise ParseError(STANDINGS, f"{name}: a row without one team of league {league_id}")
+        text = [_norm(c.text()) for c in cells[2:]]
+        if all(t in ("-", "") for t in text):  # before the league's first games
+            raise ParseError(STANDINGS, f"{name}: no standings yet")
+        rank = _RANK_CELL.fullmatch(_norm(cells[0].text()))
+        if rank is None:
+            raise ParseError(STANDINGS, f"{name}: bad rank {_norm(cells[0].text())!r}")
+        rows[links[0]] = (int(rank.group(1)), text)
+    return headers[2:], rows
+
+
+def _standing_number(text: str, pattern: re.Pattern[str], what: str) -> float:
+    if pattern.fullmatch(text) is None:
+        raise ParseError(STANDINGS, f"bad {what} {text!r}")
+    return float(text)
+
+
+def _stat(text: str) -> float:
+    """A category total: a count ("3,844") or a percentage (".463", ".460*": tied as shown)."""
+    match = _STAT.fullmatch(text)
+    if match is None:
+        raise ParseError(STANDINGS, f"bad total {text!r}")
+    count, fraction = match.groups()
+    return float(count.replace(",", "")) if count is not None else float(fraction)
+
+
+def _gap(others: list[tuple[float, float]], level: float, mine: float) -> float:
+    """The nearest total to ``mine`` among the teams with ``level`` points, as far off."""
+    return round(min(abs(v - mine) for p, v in others if p == level), 4)
 
 
 # --- add/drop page ----------------------------------------------------------

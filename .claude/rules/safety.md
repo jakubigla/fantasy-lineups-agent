@@ -12,9 +12,11 @@ with at most one drop from the owner's droppable list (ADR 0002). Treat any chan
 weaken that promise as a security change.
 
 - **Guard first.** The guard denies when in doubt. Do not add a host, loosen an
-  `action_patterns` entry, widen `[lineup_post]` or `[add_drop_post]` or bypass the guard
-  without a test in `tests/test_guard.py` that shows the new request is a read, an own-team
-  lineup save or the registered add/drop. Login hosts are never fetched.
+  `action_patterns` entry or widen one of its two exceptions (`[add_page_get]`, the armed add
+  page; `[standings_get]`, exactly `/nba/{league}/standings?opt_out=1`, #134), widen
+  `[lineup_post]` or `[add_drop_post]` or bypass the guard without a test in
+  `tests/test_guard.py` that shows the new request is a read, an own-team lineup save or the
+  registered add/drop. Login hosts are never fetched.
 - **Validate before every write.** A save goes through `engine/validate.py` against the page just
   read and is re-read afterwards. Never post a lineup that skipped either step, and never retry a
   rejected save more than once.

@@ -19,6 +19,7 @@ __all__ = [
     "BbmProjections",
     "BbmRow",
     "BbmScope",
+    "CategoryStanding",
     "Backup",
     "Beneficiaries",
     "Confidence",
@@ -51,6 +52,7 @@ __all__ = [
     "NbaPlayerLine",
     "Plan",
     "RosterRow",
+    "RotoStandings",
     "ScoringKind",
     "Source",
     "SourceKind",
@@ -733,3 +735,30 @@ class BbmProjections:
     today_at: datetime | None = None
     ros: tuple[BbmRow, ...] = ()
     ros_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class CategoryStanding:
+    """The owner's team in one roto category of a league's standings (#134)."""
+
+    category: str  # as the standings name it: "FG%", "3PTM", "TO", ...
+    value: float  # the team's total (a percentage as a fraction, .463)
+    points: float  # its roto points in the category (a tie shares them: 5.5)
+    rank: int  # 1 + the teams with more points in it
+    # How far the team is from the next team up (more points) and the next team down, in
+    # the category's own unit and as the page shows it; None when there is none.
+    gap_above: float | None
+    gap_below: float | None
+
+
+@dataclass(frozen=True)
+class RotoStandings:
+    """A roto league's category standings for the owner's team (``parse_standings``), as
+    an add call sees them: no team's name, only the numbers."""
+
+    league_id: str
+    team_id: str
+    teams: int
+    rank: int  # overall, as the page ranks it (a tie shares it)
+    points: float  # total roto points
+    categories: tuple[CategoryStanding, ...]

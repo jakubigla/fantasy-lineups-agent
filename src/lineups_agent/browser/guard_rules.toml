@@ -30,8 +30,9 @@ action_patterns = [
     "transaction",
     "cancel",
     "propose",
-    # The standings page's "Turn off Live Standings" link (?opt_out=1) changes a Yahoo
-    # setting, a GET though it is (#151); opt_in, its likely opposite, too.
+    # The standings page's Live Standings links (#151): opt_out, opt_in and any
+    # other shape of them is denied. The one exception is the classic view,
+    # ?opt_out=1 exactly, which saves no setting: [standings_get] (#134).
     "opt_out",
     "opt_in",
 ]
@@ -44,6 +45,19 @@ action_patterns = [
 # its own team, for the accounts listed. Its link carries no crumb, and the one
 # load observed (a free agent, a full roster: docs/discovery.md) left the roster
 # as it was; the add itself is a POST from the page's form: [add_drop_post].
+host = "basketball.fantasysports.yahoo.com"
+accounts = ["roto"]
+
+[standings_get]
+# The one other read allowed past action_patterns (#134): a league's classic,
+# server-rendered standings, GET https://{host}/nba/{league}/standings?opt_out=1,
+# byte for byte (no encoding, no other parameter, no fragment, no port), only as
+# the top-frame document navigation, for the accounts listed. The plain
+# /standings serves Live Standings, rendered by a script from a host the guard
+# denies, so it holds no data. The owner checked in the roto profile that
+# ?opt_out=1 saves no setting: after it, plain /standings still serves Live
+# Standings there. h2h is not listed: nothing checked it there, and only the roto
+# adds read standings. Every other opt_out or opt_in stays denied by action_patterns.
 host = "basketball.fantasysports.yahoo.com"
 accounts = ["roto"]
 

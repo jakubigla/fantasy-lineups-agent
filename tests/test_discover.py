@@ -73,6 +73,7 @@ def test_discover_writes_sanitized_files(tmp_path):
     assert {p.name for p in paths} == {
         "home.html",
         "settings_777.html",
+        "standings_777.html",
         "team_777.html",
         "team_777_tomorrow.html",
         "team_777_season.html",
@@ -83,6 +84,44 @@ def test_discover_writes_sanitized_files(tmp_path):
     assert "SECRET" not in (tmp_path / "team_777.html").read_text()
     assert 'value="X"' in (tmp_path / "team_777.html").read_text()
     assert (tmp_path / "links_777.txt").read_text() == "/nba/777/4/addplayer\n"
+
+
+def test_discover_saves_each_leagues_standings_page_sanitized(tmp_path):
+    """#134: each league's classic standings view (``?opt_out=1``, the one shape the guard
+    lets out: Live Standings needs a script it denies), saved as
+    ``standings_<league>.html`` from that league's own URL, crumbs masked."""
+
+    class Pages(FakeSession):
+        def fetch(self, url):
+            r = super().fetch(url)
+            return PageResult(url, url, r.html + f"<p>page {url}</p>", r.fetched_at)
+
+    session = Pages()
+    paths = discover("roto", session, tmp_path, [("777", "4"), ("888", "2")], today=date.today())
+    for league in ("777", "888"):
+        url = f"https://basketball.fantasysports.yahoo.com/nba/{league}/standings?opt_out=1"
+        assert session.urls.count(url) == 1
+        page = tmp_path / f"standings_{league}.html"
+        assert page in paths
+        assert f"page {url}" in page.read_text()
+        assert "SECRET" not in page.read_text()
+
+
+@pytest.mark.parametrize("account", ["h2h", "bbm"])
+def test_discover_skips_the_standings_for_an_account_the_guard_denies_them(tmp_path, account):
+    """#134: the guard grants the standings view to roto alone, so discover for any other
+    account never asks for it (it would be a refused, alarming request) and saves the rest."""
+    session = FakeSession()
+    paths = discover(account, session, tmp_path, [("777", "4")], today=date(2026, 11, 26))
+    assert not any("standings" in u for u in session.urls)
+    assert {p.name for p in paths} == {
+        "home.html",
+        "settings_777.html",
+        "team_777.html",
+        "team_777_tomorrow.html",
+        "team_777_season.html",
+        "links_777.txt",
+    }
 
 
 def test_sanitize_cases_and_idempotent():

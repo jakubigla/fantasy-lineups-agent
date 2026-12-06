@@ -318,7 +318,11 @@ which, the weakest by the roto planner's ranks preferred and listed first). A tr
 is a candidate only where he is a free agent; a league hears of him again only once his adds
 have doubled. Decisions on trends alone take at most 2 of the day's add calls. Claude sees each
 add the league already got tonight next to the event it was made for, so a second backup for
-the same absence is a choice it makes knowingly; the caps stay as they are.
+the same absence is a choice it makes knowingly; the caps stay as they are. It also sees the
+league's category standings: your team's rank in each category and how far it is from the
+teams just above and below, read from Yahoo's classic standings page once a night per league,
+only when a call is made there. A standings page it can't read is a `Yahoo standings` line in
+the source health, and the call goes on without them.
 
 A league's pages are not read again every pass. Its free-agent list is read again when an event
 is new or changes who gains (a game clock in its reason, or the order of who gains, is no

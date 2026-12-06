@@ -1,7 +1,7 @@
 import dataclasses
 import re
 from importlib import resources
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 
@@ -509,6 +509,203 @@ def test_the_url_builders_make_pages_the_guard_lets_out():
     assert add_page(get(url), armed=url).allowed
     for account in ("roto", "h2h"):
         assert decide(get(urls.free_agents("51006")), R, OWN, account=account).allowed
+
+
+STANDINGS = "https://basketball.fantasysports.yahoo.com/nba/51006/standings"
+
+
+STANDINGS_VIEW = STANDINGS + "?opt_out=1"
+
+
+@pytest.mark.parametrize("account", ["roto", "h2h", None])
+def test_the_standings_page_is_a_plain_read_and_nothing_else_on_it_is(account):
+    """#134: a league's standings (the team page's nav links ``/nba/<L>/standings``) is a
+    top-frame GET with no rule of its own, not caught by any action pattern, and any
+    other method on it or on its classic view, a POST in adds mode ``live`` with a
+    registered pair included, is denied."""
+    verdict = decide(get(STANDINGS), R, OWN, account=account, top_frame=True)
+    assert verdict.allowed and verdict.reason == "GET read"
+    assert not any(p in "/nba/51006/standings" for p in R.action_patterns)
+    for url in (STANDINGS, STANDINGS_VIEW):
+        for body in ("", "stage=2&crumb=X&apid=6632&dpid=5765", GOOD):
+            req = RequestInfo("POST", url, "document", True, body, FORM)
+            assert not decide(req, R, OWN, account=account, top_frame=True).allowed, body
+            assert not add_drop(req, account=account or "roto").allowed, body
+        for m in ("PUT", "DELETE", "PATCH", "OPTIONS", *(("HEAD",) if "?" in url else ())):
+            req = RequestInfo(m, url, "document", True)
+            assert not decide(req, R, OWN, account=account, top_frame=True).allowed, m
+
+
+def view(req, account="roto", top_frame=True, **grants):
+    return decide(req, R, OWN, account=account, top_frame=top_frame, **grants)
+
+
+def test_the_classic_standings_view_is_the_one_opt_out_read():
+    """#134: Live Standings needs a script the guard denies, so the standings are read
+    from ``/nba/<L>/standings?opt_out=1``, the classic server-rendered view, which the
+    owner checked in the roto profile saves no setting. Exactly that URL, as
+    ``urls.standings`` builds it, is a GET the guard lets out as the top-frame document
+    navigation of the roto account, in any league (a read changes no team, and
+    ``lineups discover`` runs with none), with its own reason."""
+    assert urls.standings("51006") == STANDINGS_VIEW
+    assert urls.standings("7") == BASE + "/nba/7/standings?opt_out=1"
+    for url in (STANDINGS_VIEW, urls.standings("7"), urls.standings("1234567890")):
+        verdict = view(get(url))
+        assert verdict.allowed and verdict.reason == "standings view read", url
+    assert decide(get(STANDINGS_VIEW), R, frozenset(), account="roto", top_frame=True).allowed
+    assert R.standings_accounts == frozenset({"roto"})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # another path
+        BASE + "/nba/51006/standings/x?opt_out=1",
+        BASE + "/nba/51006/standings/?opt_out=1",
+        BASE + "/nba/51006/standingsx?opt_out=1",
+        BASE + "/nba/51006/9/standings?opt_out=1",
+        BASE + "/nba/51006/settings?opt_out=1",
+        BASE + "/x/nba/51006/standings?opt_out=1",
+        BASE + "/nba/standings?opt_out=1",
+        BASE + "/nba//standings?opt_out=1",
+        BASE + "/nba/abc/standings?opt_out=1",
+        BASE + "/nba/-1/standings?opt_out=1",
+        BASE + "/nba/\u0665\u0661/standings?opt_out=1",  # Arabic-Indic digits
+        BASE + "/NBA/51006/standings?opt_out=1",
+        BASE + "/nba/51006/Standings?opt_out=1",
+        BASE + "/nba/51006/st%61ndings?opt_out=1",
+        BASE + "/nba/51006%2Fstandings?opt_out=1",
+        BASE + "//nba/51006/standings?opt_out=1",
+        # another query
+        STANDINGS + "?opt_out=1&x=1",
+        STANDINGS + "?x=1&opt_out=1",
+        STANDINGS + "?opt_out=1&opt_out=1",
+        STANDINGS + "?opt_out=1&opt_in=1",
+        STANDINGS + "?opt_out=1;x=1",
+        STANDINGS + "?opt_out=2",
+        STANDINGS + "?opt_out=01",
+        STANDINGS + "?opt_out=1 ",
+        STANDINGS + "?opt_out=",
+        STANDINGS + "?opt_out",
+        STANDINGS + "?OPT_OUT=1",
+        STANDINGS + "?Opt_Out=1",
+        STANDINGS + "?opt_out=%31",
+        STANDINGS + "?opt%5Fout=1",
+        STANDINGS + "?opt%255Fout=1",
+        STANDINGS + "?%6Fpt_out=1",
+        STANDINGS + "?opt_in=1",
+        STANDINGS + "?opt_in=0",
+        STANDINGS + "?opt_out=0",
+        STANDINGS + "?&opt_out=1",
+        STANDINGS + "??opt_out=1",
+        STANDINGS + "?opt_out=1\n",
+        STANDINGS + "?opt_out=\t1",
+        BASE + "/nba/51006/standings\n?opt_out=1",
+        BASE + "/nba/510\t06/standings?opt_out=1",
+        BASE + "/nba/5%31006/standings?opt_out=1",
+        BASE + "/nba/51006/standings%3Fopt_out=1",
+        # a fragment, even an empty one
+        STANDINGS_VIEW + "#",
+        STANDINGS_VIEW + "#x",
+        # another host, scheme, port or spelling of the host
+        "https://s.yimg.com/nba/51006/standings?opt_out=1",
+        "https://sp.yimg.com/nba/51006/standings?opt_out=1",
+        "https://login.yahoo.com/nba/51006/standings?opt_out=1",
+        "https://football.fantasysports.yahoo.com/nba/51006/standings?opt_out=1",
+        "http://basketball.fantasysports.yahoo.com/nba/51006/standings?opt_out=1",
+        "https://basketball.fantasysports.yahoo.com:443/nba/51006/standings?opt_out=1",
+        "https://basketball.fantasysports.yahoo.com:8443/nba/51006/standings?opt_out=1",
+        "https://basketball.fantasysports.yahoo.com./nba/51006/standings?opt_out=1",
+        "https://Basketball.Fantasysports.Yahoo.com/nba/51006/standings?opt_out=1",
+        "https://u@basketball.fantasysports.yahoo.com/nba/51006/standings?opt_out=1",
+        "HTTPS://basketball.fantasysports.yahoo.com/nba/51006/standings?opt_out=1",
+    ],
+)
+def test_every_other_opt_out_or_opt_in_shape_stays_denied(url):
+    """#134: only the byte-exact view is let out. Another path, query, fragment, host,
+    scheme, port or spelling, with or without encoding or a stray tab or newline, stays
+    denied, armed as an add page too, and each one on the fantasy host is still an
+    alarming action pattern."""
+    for req in (get(url), RequestInfo("HEAD", url, "document", True)):
+        verdict = view(req)
+        assert not verdict.allowed, (url, verdict)
+        assert not view(req, armed_add_page=url).allowed, url
+    if urlsplit(url).hostname.rstrip(".") == "basketball.fantasysports.yahoo.com":
+        assert is_alarming(get(url), R, top_frame=True), url
+
+
+@pytest.mark.parametrize(
+    "resource, nav, top",
+    [
+        ("document", True, False),  # an iframe's navigation
+        ("document", False, True),
+        ("document", False, False),
+        ("xhr", False, False),
+        ("fetch", False, False),
+        ("xhr", True, True),
+        ("script", True, True),
+        ("other", True, True),
+        ("Document", True, True),
+        ("", True, True),
+    ],
+)
+def test_the_standings_view_is_only_the_top_frame_document_navigation(resource, nav, top):
+    """#134: a subframe, a page script or anything but the top frame's own document load
+    of the exact view is denied, and alarming."""
+    req = RequestInfo("GET", STANDINGS_VIEW, resource, nav)
+    verdict = view(req, top_frame=top)
+    assert not verdict.allowed and verdict.reason == "action pattern 'opt_out'", verdict
+    assert is_alarming(req, R, top_frame=top)
+
+
+@pytest.mark.parametrize("account", ["h2h", None, "", "bbm", "ROTO", "Roto", " roto", "h2h "])
+def test_the_standings_view_is_only_for_the_roto_account(account):
+    """#134: like the add page, the view is granted per account, and only to roto, the
+    profile where the owner checked it saves no setting: h2h, a session without an
+    account, or any other, is denied it."""
+    verdict = view(get(STANDINGS_VIEW), account=account)
+    assert not verdict.allowed and verdict.reason == "action pattern 'opt_out'", verdict
+
+
+def test_the_standings_view_is_not_granted_without_the_grants():
+    """#134: the hop guard's bare check (no account, no top frame) and a session that
+    passes neither deny the view, as they deny the add page."""
+    assert not decide(get(STANDINGS_VIEW), R, OWN).allowed
+    assert not decide(get(STANDINGS_VIEW), R, OWN, account="roto").allowed
+    assert not decide(get(STANDINGS_VIEW), R, OWN, top_frame=True).allowed
+
+
+def test_rules_without_the_standings_section_do_not_load(tmp_path):
+    text = resources.files("lineups_agent.browser").joinpath("guard_rules.toml").read_text()
+    start = text.index("\n[standings_get]\n")
+    end = text.index("\n[add_drop_post]\n")
+    path = tmp_path / "rules.toml"
+    path.write_text(text[:start] + text[end:], encoding="utf-8")
+    with pytest.raises(KeyError):
+        GuardRules.load(path)
+
+
+@pytest.mark.parametrize(
+    "host, accounts, allowed",
+    [
+        ('"s.yimg.com"', '["roto", "h2h"]', set()),
+        ('"basketball.fantasysports.yahoo.com"', "[]", set()),
+        ('"basketball.fantasysports.yahoo.com"', '["roto", "h2h"]', {"roto", "h2h"}),
+    ],
+)
+def test_the_standings_view_follows_its_rules_section(tmp_path, host, accounts, allowed):
+    """#134: the host and accounts come from ``[standings_get]``: another host there
+    denies the view on the fantasy host, and the view goes to the accounts listed alone."""
+    text = resources.files("lineups_agent.browser").joinpath("guard_rules.toml").read_text()
+    start = text.index("\n[standings_get]\n")
+    end = text.index("\n[add_drop_post]\n")
+    section = f"\n[standings_get]\nhost = {host}\naccounts = {accounts}\n\n"
+    path = tmp_path / "rules.toml"
+    path.write_text(text[:start] + section + text[end:], encoding="utf-8")
+    rules = GuardRules.load(path)
+    for account in ("roto", "h2h"):
+        verdict = decide(get(STANDINGS_VIEW), rules, OWN, account=account, top_frame=True)
+        assert verdict.allowed is (account in allowed), account
 
 
 TRENDS = (
@@ -1185,10 +1382,16 @@ STANDINGS_READ = "https://basketball.fantasysports.yahoo.com/nba/51006/standings
     [("document", True, True), ("document", True, False), ("xhr", False, False)],
 )
 def test_the_standings_opt_out_and_opt_in_links_are_denied(account, query, resource, nav, top):
-    """#151: the standings page's "Turn off Live Standings" link,
-    ``GET /nba/<L>/standings?opt_out=1``, changes a Yahoo setting, as would its opposite:
-    denied (and alarming) as the top frame's navigation, a subframe's or a page script's
-    request, in any case or encoding, for any account, and with an add page armed on it."""
+    """#151: an ``opt_out`` or ``opt_in`` link on the standings page is denied (and
+    alarming) as the top frame's navigation, a subframe's or a page script's request, in
+    any case or encoding, for any account, and with an add page armed on it. #134 lets out
+    one shape, ``?opt_out=1`` exactly, as the top frame's document load of the roto account
+    (the classic view, which the owner checked saves no setting): skipped here, and
+    pinned with every shape around it in the #134 tests above."""
+    if (query, resource, nav, top) == ("opt_out=1", "document", True, True) and account == "roto":
+        verdict = decide(get(f"{STANDINGS_READ}?{query}"), R, OWN, account=account, top_frame=True)
+        assert verdict.allowed and verdict.reason == "standings view read"
+        return
     url = f"{STANDINGS_READ}?{query}"
     req = RequestInfo("GET", url, resource, nav)
     verdict = decide(req, R, OWN, account=account, top_frame=top)

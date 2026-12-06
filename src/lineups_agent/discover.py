@@ -9,8 +9,10 @@ from typing import Protocol
 
 from selectolax.lexbor import LexborHTMLParser
 
+from lineups_agent.browser.guard import GuardRules
 from lineups_agent.browser.session import PageResult
 from lineups_agent.sanitize import sanitize
+from lineups_agent.yahoo import urls
 
 BASE = "https://basketball.fantasysports.yahoo.com"
 _MID1 = re.compile(r"/nba/(\d+)/matchup\?[^#]*?\bmid1=(\d+)")
@@ -76,8 +78,11 @@ def discover(
     *,
     today: date,
 ) -> list[Path]:
-    """Fetch home, settings and team pages; save them sanitized under ``out_dir``."""
+    """Fetch home, settings, standings and team pages; save them sanitized under
+    ``out_dir``. Standings only for an account the guard lets read them
+    (``[standings_get]``): any other would be a refused, alarming request."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    standings = account in GuardRules.load().standings_accounts
     written: list[Path] = []
 
     def save(name: str, html: str) -> str:
@@ -97,6 +102,8 @@ def discover(
             f"settings_{league}.html",
             session.fetch(f"{BASE}/nba/{league}/settings").html,
         )
+        if standings:
+            save(f"standings_{league}.html", session.fetch(urls.standings(league)).html)
         team_page = session.fetch(f"{BASE}/nba/{league}/{team}")
         team_clean = save(f"team_{league}.html", team_page.html)
         save(

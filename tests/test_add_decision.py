@@ -21,9 +21,11 @@ from lineups_agent.adviser.packet import (
     MAX_TAG_CHARS,
     POSTS_NOTE,
     PROJECTIONS_NOTE,
+    STANDINGS_NOTE,
     WHILE_OUT_NOTE,
     _tag,
     build_add_packet,
+    standings_view,
 )
 from lineups_agent.config import AddsConfig, ClaudeConfig
 from lineups_agent.engine import events as nba_events
@@ -47,6 +49,7 @@ from lineups_agent.models import (
 from lineups_agent.models import Source as Cited
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore
+from lineups_agent.yahoo.parsers import parse_standings
 
 NOV28 = parse_boxscore(
     json.loads((Path(__file__).parent / "fixtures/nba/boxscore_0022600300.json").read_text())
@@ -434,13 +437,14 @@ def test_the_add_packet_carries_ranks_lines_gains_and_standings():
     assert packet["droppable"][0]["rank_current"] == 250
     assert packet["droppable"][0]["game"] is None
     assert packet["standings"] == {"PTS": 3} and packet["open_spot"] is True
+    assert packet["standings_note"] == STANDINGS_NOTE
 
 
 def test_the_add_packet_leaves_out_what_is_unknown():
     lone = Candidate(agent=WARE, events=(replace(EVENTS[1], gains=None),), tonight=None)
     rows = (replace(make_row("d1", ["C"], tip="20:00"), name="Stream"),)
     packet = build_add_packet((lone,), rows, False, (), NOW)
-    assert "standings" not in packet
+    assert "standings" not in packet and "standings_note" not in packet
     assert packet["candidates"][0]["tonight"] is None
     assert "gains" not in packet["events"][0]
     assert packet["droppable"][0]["game"] == {"tip": at("20:00").isoformat(), "opponent": "SAC"}
@@ -699,6 +703,72 @@ def test_a_check_due_after_the_bbm_read_stops_before_the_call():
     assert asks == [1] and fake.packets == []  # asked once BBM was read; Claude never
     decision = decide(fake, projections=bbm, must_yield=lambda: False)
     assert decision.add == WARE and len(fake.packets) == 1
+
+
+# --- the league's standings (#134) ---------------------------------------------------------
+
+TABLE = {"teams": 15, "rank": 12, "points": 62.5, "categories": []}
+
+
+class Standings:
+    def __init__(self, value=TABLE, fail: bool = False) -> None:
+        self.value, self.fail, self.calls = value, fail, 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("broke its promise")
+        return self.value
+
+
+def test_the_standings_are_read_only_for_a_call_and_reach_its_packet():
+    fake, table = FakeAdviser(answer()), Standings()
+    decision = decide(fake, standings=table)
+    assert table.calls == 1 and decision.add == WARE
+    assert fake.packets[0]["standings"] == TABLE
+    assert fake.packets[0]["standings_note"] == STANDINGS_NOTE
+    table = Standings()
+    decide(FakeAdviser(answer()), adds_today=2, standings=table)  # the league's cap: no call
+    assert table.calls == 0
+
+
+@pytest.mark.parametrize("table", [Standings(fail=True), Standings(value=None)])
+def test_standings_that_fail_or_are_unknown_cost_only_the_standings(table):
+    fake = FakeAdviser(answer())
+    decision = decide(fake, standings=table)
+    assert decision.add == WARE and table.calls == 1
+    assert "standings" not in fake.packets[0] and "standings_note" not in fake.packets[0]
+
+
+def test_a_check_due_after_the_standings_read_stops_before_the_call():
+    asks: list[int] = []
+    fake, table = FakeAdviser(answer()), Standings()
+
+    def must_yield() -> bool:
+        asks.append(table.calls)
+        return True
+
+    with pytest.raises(Yielded):
+        decide(fake, standings=table, must_yield=must_yield)
+    assert asks == [1] and fake.packets == []
+
+
+def test_the_packets_standings_are_numbers_only_with_no_league_or_team():
+    """The view of the parsed fixture (``tests/test_parsers.py`` reads its values by hand)."""
+    html = (Path(__file__).parent / "fixtures/yahoo/roto/adds/standings_2902.html").read_text()
+    view = standings_view(parse_standings(html, "2902", "5"))
+    assert set(view) == {"teams", "rank", "points", "categories"}
+    assert (view["teams"], view["rank"], view["points"]) == (15, 12, 62.5)
+    assert view["categories"][0] == {
+        "category": "FG%",
+        "total": 0.46,
+        "points": 5.0,
+        "rank": 11,
+        "gap_above": 0.003,
+        "gap_below": 0.0,
+    }
+    assert [c["category"] for c in view["categories"]][-1] == "TO"
+    assert "2902" not in json.dumps(view)
 
 
 def test_no_call_to_make_never_asks_whether_to_yield():

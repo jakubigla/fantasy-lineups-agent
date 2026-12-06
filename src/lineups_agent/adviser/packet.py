@@ -24,6 +24,7 @@ from lineups_agent.models import (
     NbaPlayerLine,
     Plan,
     RosterRow,
+    RotoStandings,
     TeamPage,
 )
 
@@ -34,10 +35,12 @@ __all__ = [
     "MAX_POST_CHARS",
     "POSTS_NOTE",
     "PROJECTIONS_NOTE",
+    "STANDINGS_NOTE",
     "WHILE_OUT_NOTE",
     "PacketItem",
     "build_add_packet",
     "build_packet",
+    "standings_view",
     "packet_hash",
 ]
 
@@ -283,6 +286,37 @@ PROJECTIONS_NOTE = (
     "minutes: BBM's projected minutes; line: per game. Cite one as kind projection with its "
     "ref."
 )
+STANDINGS_NOTE = (
+    "standings: this team in the league's roto standings (#134): teams, its overall rank "
+    "and points, and per category its total, its points, its rank, and gap_above and "
+    "gap_below, how far its total is from the next team up and the next team down in that "
+    "category (TO: fewer is up), in the category's own unit as Yahoo shows it (a percentage "
+    "to 3 places); null when there is none. A small gap above is a point an add can win, a "
+    "small gap below one it can lose."
+)
+
+
+def standings_view(standings: RotoStandings) -> dict:
+    """A league's standings as the add packet carries them: numbers only, no league or
+    team id (the packet names no league)."""
+    return {
+        "teams": standings.teams,
+        "rank": standings.rank,
+        "points": standings.points,
+        "categories": [
+            {
+                "category": c.category,
+                "total": c.value,
+                "points": c.points,
+                "rank": c.rank,
+                "gap_above": c.gap_above,
+                "gap_below": c.gap_below,
+            }
+            for c in standings.categories
+        ],
+    }
+
+
 MAX_TAG_CHARS = 200  # an analyst's note, as BBM's tooltip gives it
 # A projection's scope as its ref and the packet name it: today's game, rest of season.
 SCOPES = (("today", "bbm_today"), ("ros", "bbm_ros"))
@@ -351,7 +385,8 @@ def build_add_packet(
     ``droppable``: the players Claude may drop, weakest first (``engine.adds.droppable_rows``,
     unlocked and not in IL). ``posts``: linked to the candidates, newest first; the first
     ``MAX_POSTS`` are passed on, each cut to ``MAX_POST_CHARS``, under ``POSTS_NOTE``.
-    ``standings``: the league's category standings, when known. ``added_tonight``: event key
+    ``standings``: the league's category standings, when known (``standings_view``), under
+    ``STANDINGS_NOTE``. ``added_tonight``: event key
     -> the players this league already added tonight for that event (players' names only,
     never the league's), shown on the event as ``added_tonight``. ``projections``: what the
     pass read of Basketball Monster, None when it read nothing: each candidate and droppable
@@ -393,5 +428,6 @@ def build_add_packet(
             if key in p
         ]
     if standings:
+        packet["standings_note"] = STANDINGS_NOTE
         packet["standings"] = dict(standings)
     return packet
