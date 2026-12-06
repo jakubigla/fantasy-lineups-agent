@@ -1129,7 +1129,7 @@ class _Pass:
             if verified:
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
                 self._remember(t, work.starters, plan.lineup)
-                held = plan.lineup
+                held = lineup_of(response)  # a row locked before it moved is not a move
                 return done(True, [])
             fresh = self._read(t)
             held = lineup_of(fresh)

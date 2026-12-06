@@ -2527,6 +2527,33 @@ def test_a_failed_save_that_kept_nothing_reports_every_move_as_not_saved(
     assert o.landed == [] and _moved(o.moves) == PX | QY
 
 
+def _locked(page: TeamPage, *ids: str) -> TeamPage:
+    return replace(page, rows=tuple(replace(r, locked=r.yahoo_id in ids) for r in page.rows))
+
+
+@pytest.mark.parametrize(
+    ("case", "locked"),
+    [
+        ("verified", ("q", "y")),
+        ("confirmed on the re-read", ("q", "y")),
+        ("what landed is enough", ("y",)),
+    ],
+)
+def test_a_kept_save_reports_no_move_of_a_row_that_locked_before_it_moved(
+    store, notes, alerts, synthetic, case, locked
+):
+    # q and y tip between the read and the save: Yahoo keeps p<->x and shows q and y
+    # locked where they were, so the pass reports only the moves Yahoo shows (#128 M1)
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    shown = synthetic.add(_locked(four_rows(p="PG", x="BN"), *locked))
+    response = shown if case == "verified" else ""
+    session = SynSession(url(league), synthetic.add(four_rows()), [(shown, response)])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and o.wrote
+    assert _moved(o.moves) == PX and o.landed == []
+
+
 def _records(store, alerts, session, o) -> dict:
     db = store._db
     return {
