@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urljoin
 
 import h2.config
 import h2.connection
@@ -695,6 +695,43 @@ def proxy(yahoo_tls):
     LocalProxy.yahoo = None
 
 
+# Chrome's own fetch of the startup check page's icon. The guard denies it like any
+# other request off Yahoo, but Chrome sends it whenever it likes, so it can land in the
+# middle of what a test records (#83).
+CHECK_PAGE_FAVICON = ("GET", urljoin(session_mod.STARTUP_CHECK_URL, "/favicon.ico"))
+
+
+def record_blocks(blocks: list | None, alarms: list | None):
+    """An ``on_block`` that records each block in ``blocks`` and its alarm in ``alarms``,
+    all but ``CHECK_PAGE_FAVICON``'s."""
+
+    def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
+        if (method, url) == CHECK_PAGE_FAVICON:
+            return
+        if blocks is not None:
+            blocks.append((method, url, reason))
+        if alarms is not None:
+            alarms.append(alarming)
+
+    return on_block
+
+
+def test_the_recorded_blocks_leave_out_only_the_check_pages_favicon():
+    blocks: list = []
+    alarms: list = []
+    on_block = record_blocks(blocks, alarms)
+    on_block("GET", "https://lineups-agent.invalid/favicon.ico", "foreign host", True)
+    on_block("POST", "https://lineups-agent.invalid/favicon.ico", "POST", True)
+    on_block("GET", "https://lineups-agent.invalid/favicon.ico?x", "foreign host", True)
+    on_block("GET", f"{BASE}/favicon.ico", "not allowed", False)
+    assert blocks == [
+        ("POST", "https://lineups-agent.invalid/favicon.ico", "POST"),
+        ("GET", "https://lineups-agent.invalid/favicon.ico?x", "foreign host"),
+        ("GET", f"{BASE}/favicon.ico", "not allowed"),
+    ]
+    assert alarms == [True, True, False]
+
+
 def open_session(
     stub: Stub,
     proxy: dict,
@@ -703,18 +740,12 @@ def open_session(
     alarms: list | None = None,
     **kwargs,
 ) -> BrowserSession:
-    def on_block(method: str, url: str, reason: str, alarming: bool) -> None:
-        if blocks is not None:
-            blocks.append((method, url, reason))
-        if alarms is not None:
-            alarms.append(alarming)
-
     LocalProxy.yahoo = stub  # what reaches the network gets the same answers
     kwargs.setdefault("limits", FAST)
     return BrowserSession(
         account,
         OWN,
-        on_block=on_block,
+        on_block=record_blocks(blocks, alarms),
         sleep=lambda s: None,
         proxy=proxy,
         before_guard=stub.install,
