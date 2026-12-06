@@ -10,8 +10,9 @@ when
 - an X post from one of the accounts the agent reads (``[adds] x_accounts`` and
   ``x_filtered_accounts``) names him (``events.link_posts``: his full name, or a surname the
   post's team makes his) and says it of him: his part of a sentence (or line) of the post
-  (``_says_out``: cut at commas and before ``PART_WORDS``) holds one of ``INJURY_WORDS``,
-  or a plays word negated ("not available", "won't play"), and none of ``PLAYS_WORDS``.
+  (``_says_out``: cut at commas outside parentheses and before ``PART_WORDS``) holds one of
+  ``INJURY_WORDS``, or a plays word negated ("not available", "won't play Saturday", never
+  "isn't playing well"), and none of ``PLAYS_WORDS``.
   "Starters: A, B. C out." raises only C; "A starts with B out" only B; "A (ankle sprain)
   will play Saturday.", "A not listed on injury report" and "A fouled out" (``IDIOMS``)
   nobody.
@@ -43,6 +44,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from lineups_agent.engine.events import link_posts, team_city
 from lineups_agent.models import (
@@ -59,8 +61,12 @@ from lineups_agent.names import normalize_name
 
 __all__ = [
     "DAYS",
+    "FORM_WORDS",
     "IDIOMS",
     "INJURY_WORDS",
+    "LEAD_WORDS",
+    "MAYBE_WORDS",
+    "NOT_NAMES",
     "PART_WORDS",
     "PLAYS_WORDS",
     "from_json",
@@ -110,7 +116,20 @@ PLAYS_WORDS = (
     "probable",
     "upgraded",
 )
-
+# The report's statuses that say only he may not play: a part holding one, in any case and in
+# parentheses or not, is more than a name ("B (knee) - Questionable", "B (GTD)", "B - Game Time
+# Decision"), and says nothing of him.
+MAYBE_WORDS = ("questionable", "gtd", "game time", "game-time")
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# Words right after "won't play" or "isn't playing" that make it about how he plays ("isn't
+# playing well", "can't play center"), not about a game, as any other word does ("won't play
+# in tonight's game", "won't play for two weeks").
+FORM_WORDS = ("well", "like", "center")
+# Capitalised words that are no one's name ("with Achilles soreness", "ruled out Saturday").
+NOT_NAMES = ("Achilles", "ACL", "MCL", *_WEEKDAYS)
+# Injury words that say he is out when they open a sentence, whose capital names no one ("Ruled
+# out Saturday, A …"); not "MRI" or "X-rays", which open news that he plays ("X-rays negative").
+LEAD_WORDS = ("out", "doubtful", "ruled out", "sidelined")
 
 # Words that start a part of a sentence of its own: "A starts with B out" says B is out, not A.
 PART_WORDS = (
@@ -159,19 +178,38 @@ _SUBORDINATE = _words(PART_WORDS)
 _CLEARED = _whole(r"(?:not\s+(?:listed\s+)?on|off|removed\s+from)\s+(?:the\s+)?injury\s+report")
 _REPORT = _whole(r"injury\s+report")  # the report itself names no injury
 # A word that he plays, negated, says he is out: "not available", "will not be available",
-# "won't play", "is not expected to play".
+# "is not expected to play", "won't play in tonight's game", unless one of ``FORM_WORDS``
+# follows ("isn't playing well").
 _NEGATED = _whole(
-    rf"(?:not|never|won't|can't|cannot|isn't)\s+(?:be\s+)?(?:play|playing|{_words(PLAYS_WORDS)})"
+    r"(?:not|never|won't|can't|cannot|isn't)\s+(?:be\s+)?"
+    rf"(?:(?:play|playing)(?!\s+(?:{_words(FORM_WORDS)})(?![\w'-]))|{_words(PLAYS_WORDS)})"
 )
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
-_LEADS = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
+_PART_WORD_START = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
+_NOT_NAME = rf"(?:{_words(NOT_NAMES)})(?![\w'-])"
 # A part that starts with a capitalised word, after one of those or not, is about a person or
 # team it names: one the map lacks when it names no regular ("A (ankle) out, Fred Other (knee)
 # probable", "A gains if Fred is out").
-_ANOTHER = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))[A-Z]")
+_CAPITAL_START = re.compile(
+    rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))[A-Z]"
+)
+# One that opens with one of ``NOT_NAMES``, after one of those or not, or a sentence's first
+# part that opens with one of ``LEAD_WORDS``, is so only when a later capitalised word names
+# him: "with Achilles soreness" and "Ruled out Saturday, A (ankle) …" are A's, "Saturday vs
+# Boston: Fred Other out" and "Out tonight: Fred Other, A starts" Fred's. A later part starts
+# with a space, so a ``LEAD_WORDS`` word there is a capital.
+_NOT_NAME_START = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
+# "Out of nowhere," or "Out of the break," says nothing of him.
+_LEAD_WORD_START = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])(?!\s+(?i:of)(?![\w'-]))")
+_NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
-# A word in lower case, other than those of a list or a name: a part without one is a name.
+# A word in lower case, other than those of a list or a name, outside parentheses: a part
+# without one, and without one of ``MAYBE_WORDS``, is a name.
 _PLAIN_WORD = re.compile(r"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]")
+_MAYBE = re.compile(rf"(?i:{_words(MAYBE_WORDS)})")
+# A comma, or a parenthesis a comma inside doesn't cut ("(knee, Achilles)"); a ")" that closes
+# nothing opened before the comma ("B starts :)") is no parenthesis.
+_COMMA_OR_ASIDE = re.compile(r",|\([^()]*\)")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
 # case), "vs." or a capital initial ("P.J. Washington").
 _SENTENCE = re.compile(r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
@@ -188,7 +226,8 @@ def _status(text: str) -> str:
 
 def _says(text: str) -> bool | None:
     """True when ``text`` (read by ``_status``) says he is out: an injury word and no plays
-    word; False when it says he plays, or holds no injury word; None when it holds neither."""
+    word; False when a plays word says he plays; None when it holds neither, which says
+    nothing of him."""
     if _PLAYS.search(text):
         return False
     return True if _INJURY.search(text) else None
@@ -205,24 +244,48 @@ def _named(post: SocialPost, clause: str, players: Mapping[str, str]) -> tuple[s
     )
 
 
+def _another(part: str) -> bool:
+    """Whether ``part`` is about a person or team it names rather than the player before it."""
+    if lead := _LEAD_WORD_START.match(part) or _NOT_NAME_START.match(part):
+        return _NAME_WORD.search(part, lead.end()) is not None
+    return _CAPITAL_START.match(part) is not None
+
+
+def _clauses(sentence: str) -> list[str]:
+    """``sentence`` cut at each comma outside parentheses."""
+    cuts = [m.start() for m in _COMMA_OR_ASIDE.finditer(sentence) if m.group() == ","]
+    ends = [-1, *cuts, len(sentence)]
+    return [sentence[a + 1 : b] for a, b in pairwise(ends)]
+
+
+def _bare(text: str) -> bool:
+    """Whether ``text`` is only a name, an item of a list ("Out: A, B")."""
+    return not _MAYBE.search(text) and not _PLAIN_WORD.search(_ASIDE.sub(" ", text))
+
+
 def _parts(sentence: str) -> list[str]:
-    """``sentence`` cut at each comma, and before each word that starts a part of its own."""
-    return [p for clause in sentence.split(",") for p in _CUT.split(clause)]
+    """``sentence`` cut at each comma outside parentheses, and before each word that starts a
+    part of its own."""
+    return [p for clause in _clauses(sentence) for p in _CUT.split(clause)]
 
 
 def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     """Those of ``players`` (the post names each; name to team) a sentence of the post says
     are out.
 
-    A sentence is cut into parts at commas and before "with", "while", "so", "if", "when",
-    "after", "but" and the like. Each part is the player it names (``_named``); one that names
-    none is the player the last part before it named (the first named player's before any),
-    or nobody's when it starts with a capitalised word, as a part about another player
-    does. His parts say he is out when they hold an injury word and no plays word. When
-    they hold neither and are only his name, an item of a list ("Out: A, B"), the rest of the
-    sentence decides, less the parts "with", "while" and the like start that name a
-    player. "Starters: A, B. C out." says C; "A (ankle) out, B (knee) probable" says A; "A
-    starts with B out" and "A, with B out" say B; "A (ankle sprain) will play" says nobody."""
+    A sentence is cut into parts at commas outside parentheses and before "with", "while",
+    "so", "if", "when", "after", "but" and the like. Each part is the player it names
+    (``_named``); one that names none is the player the last part before it named (the first
+    named player's before any), or nobody's when it starts with a capitalised word, as a part
+    about another player does; one that opens with one of ``NOT_NAMES``, or opens the sentence
+    with one of ``LEAD_WORDS``, only when a capitalised word follows ("with Achilles soreness"
+    and "Ruled out Saturday, A …" are A's). His parts say he is out when they hold an injury
+    word and no plays word. When they hold neither and are only his name, an item of a list
+    ("Out: A, B"), the rest of the sentence decides, less the parts "with", "while" and the
+    like start that name a player; a status of ``MAYBE_WORDS``, in parentheses or not, is
+    more than his name ("A (ankle) - Out, B (knee) - Questionable" says A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee)
+    probable" says A; "A starts with B out" and "A, with B out" say B; "A (ankle sprain) will
+    play" says nobody."""
     out: set[str] = set()
     for sentence in _SENTENCE.split(post.text.replace("’", "'")):
         parts = _parts(sentence)
@@ -230,16 +293,16 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
         who = next((n for n in named if n), ())
         mine: dict[str, list[str]] = {}
         for part, names in zip(parts, named, strict=True):
-            who = names or (() if _ANOTHER.match(part) else who)
+            who = names or (() if _another(part) else who)
             for name in who:
                 mine.setdefault(name, []).append(part)
         for name, own in mine.items():
             said = _says(_status(", ".join(own)))
-            if said is None and not _PLAIN_WORD.search(_ASIDE.sub(" ", " ".join(own))):
+            if said is None and _bare(" ".join(own)):
                 rest = [
                     p
                     for p, names in zip(parts, named, strict=True)
-                    if not (names and _LEADS.match(p))
+                    if not (names and _PART_WORD_START.match(p))
                 ]
                 said = _says(_status(", ".join(rest)))
             if said:

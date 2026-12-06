@@ -619,3 +619,185 @@ def test_a_record_kept_before_ended_was_reads_back():
     raw = may_miss.to_json(raised())
     del raw["ended"]
     assert may_miss.from_json(raw) == raised()
+
+
+# --- #158: lists with statuses, form talk, capitalised words that name nobody ------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename (ankle) - Out, Ben Madeup (knee) - Questionable",
+        "Ben Madeup (knee) - Questionable, Alex Fakename (ankle) - Out",
+        "Out: Alex Fakename, Questionable: Ben Madeup",
+        "Alex Fakename: Out, Ben Madeup: Questionable",
+        "Alex Fakename (ankle) out, Ben Madeup (knee) GTD",
+        "ALEX FAKENAME (ANKLE) - OUT, BEN MADEUP (KNEE) - QUESTIONABLE",
+        "Alex Fakename (ankle) - out, Ben Madeup (knee) - Questionable",
+    ],
+)
+def test_a_teammate_listed_questionable_or_gtd_in_the_same_list_is_not_raised(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename isn't playing well lately, sell high",
+        "Alex Fakename can't play center, Ben Madeup starts",
+        "Alex Fakename is not playing like a top-50 guy",
+    ],
+)
+def test_a_negated_play_about_how_he_plays_says_nothing(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename will not play in tonight's game vs. Boston, sources say",
+        "Alex Fakename won't play in Sunday's game",
+        "Alex Fakename won't play for at least two weeks",
+        "Alex Fakename won't play the rest of the season",
+        "Alex Fakename will not play in Game 3",
+        "Alex Fakename won't be playing on the second night of the back-to-back",
+        "Alex Fakename won't play at Boston",
+        "Alex Fakename won't play tonight vs. Boston",
+        "Alex Fakename won't play until after the break",
+        "Alex Fakename won't play\nBen Madeup starts",
+        "Alex Fakename won't play wellness-protocol games",
+    ],
+)
+def test_a_negated_play_says_he_is_out_whatever_game_words_follow(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename (knee, Achilles) out Saturday, Ben Madeup starts",
+        "Alex Fakename (ankle, MRI pending) out Saturday, Ben Madeup starts",
+        "Alex Fakename will miss Sunday's game with Achilles soreness, Ben Madeup starts",
+        "Alex Fakename will miss Sunday's game with ACL soreness, Ben Madeup starts",
+        "Alex Fakename will miss Sunday's game with MCL soreness, Ben Madeup starts",
+        "Ruled out Saturday, Alex Fakename (ankle) will be re-evaluated, Ben Madeup starts",
+        "Sidelined with a sprained ankle, Alex Fakename will miss Saturday, Ben Madeup starts",
+        "Sidelined with MCL soreness, Alex Fakename will miss Saturday, Ben Madeup starts",
+        "Ruled out Saturday (MCL sprain), Alex Fakename re-evaluated next week",
+        "Out Saturday, Alex Fakename will be re-evaluated, Ben Madeup starts",
+        "Doubtful Saturday, Alex Fakename will be re-evaluated, Ben Madeup starts",
+        "Out officially, Alex Fakename (ankle) misses Saturday, Ben Madeup starts",
+        "Alex Fakename (knee, Grade 2 sprain) out Saturday, Ben Madeup starts",
+    ],
+)
+def test_his_injury_after_a_capitalised_word_that_names_nobody_raises_him(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "day", ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+)
+def test_a_day_after_his_injury_word_names_nobody(day):
+    assert said(f"Ruled out {day}, Alex Fakename (ankle) re-evaluated next week") == [
+        "Alex Fakename"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ben Madeup starts, Out tonight: Fred Other",
+        "Out tonight: Fred Other, Ben Madeup starts",
+        "Ben Madeup starts, Doubtful for Saturday: Fred Other",
+        "Ruled out: Fred Other, Ben Madeup starts",
+        "Ben Madeup starts, Fridayson (knee) out",
+        "Ben Madeup starts, Saturday: Fred Other out",
+        "Outlaw (knee) out, Ben Madeup starts",
+    ],
+)
+def test_a_status_starting_a_part_about_another_player_is_not_the_regulars(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "X-rays negative, Alex Fakename (ankle) questionable",
+        "Alex Fakename (knee) questionable, MRI clean",
+    ],
+)
+def test_a_test_result_opening_a_part_says_nothing_of_him(text):
+    assert said(text) == []
+
+
+def test_a_surname_ending_in_a_part_word_is_not_cut():
+    regs = (REGULARS[0], entry(9003, "Rico Peraso", "OKC"))
+    assert said("Rico Peraso (ankle) out Saturday", regs) == ["Rico Peraso"]
+
+
+def test_a_name_with_an_apostrophe_is_a_bare_list_item():
+    regs = (REGULARS[0], entry(9003, "Dal'on Testerly", "MIA"))
+    assert said("Out tonight: Fred Other, Dal'on Testerly", regs) == ["Dal'on Testerly"]
+
+
+def test_a_list_item_whose_next_item_starts_with_a_part_word_keeps_the_rest():
+    regs = (REGULARS[0], entry(9003, "Jeremy Sotester", "SAS"))
+    assert said("Alex Fakename, Sotester out tonight", regs) == ["Alex Fakename", "Jeremy Sotester"]
+
+
+def test_a_regular_the_post_never_linked_is_never_raised():
+    regs = (REGULARS[0], entry(9003, "Ned Holiday", "POR"))
+    assert said("Holiday slate: Alex Fakename (ankle) out", regs) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename out, Ben Madeup starts :)",
+        "Alex Fakename (ankle) out, 2) Ben Madeup starts",
+        "Alex Fakename (ankle out, Ben Madeup starts",
+    ],
+)
+def test_a_parenthesis_that_closes_nothing_opened_before_the_comma_still_cuts(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ben Madeup starts, Saturday vs Boston: Fred Other (knee) out",
+        "Ben Madeup scored 30, Sunday night Fred Other (ankle) was ruled out",
+        "Ben Madeup will start Saturday, Achilles soreness rules Fred Other out",
+        "Ben Madeup starts, ACL tear for Fred Other, out for the season",
+    ],
+)
+def test_a_word_that_names_nobody_opening_a_part_about_another_is_not_the_regulars(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Out of nowhere, Alex Fakename dropped 40 on Boston",
+        "Out of the break, Alex Fakename is averaging 25 a night",
+    ],
+)
+def test_out_of_opening_a_sentence_says_nothing_of_the_player_after_it(text):
+    assert said(text) == []
+
+
+def test_a_lead_word_after_the_sentence_opens_is_a_capital():
+    assert said("Ben Madeup starts tonight, Doubtful he sees 30 minutes") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bucks injury report: Alex Fakename (out), Ben Madeup (questionable)",
+        "Alex Fakename (ankle) out, Ben Madeup (GTD)",
+        "Alex Fakename (ankle) - Out, Ben Madeup (knee) - Game Time Decision",
+        "ALEX FAKENAME (ANKLE) - OUT, BEN MADEUP (KNEE) - GAME-TIME DECISION",
+    ],
+)
+def test_a_teammates_status_in_parentheses_or_spelled_out_is_not_raised(text):
+    assert said(text) == ["Alex Fakename"]
