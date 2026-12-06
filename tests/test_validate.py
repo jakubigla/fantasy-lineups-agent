@@ -564,6 +564,8 @@ def test_the_windows_own_post_found_by_a_search_is_no_second_source():
         "http://X.com/UnderdogNBA/status/2129087793553117328/",
         OWN_POST + "?s=20&t=abc",
         OWN_POST + "#reply",
+        "https://user@x.com.:443/UnderdogNBA/status/2129087793553117328",  # user, dot, port
+        "https://BSKY.app./profile/a/post/1",  # a post host with a trailing dot
     ):
         assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
 
@@ -576,6 +578,12 @@ def test_a_post_in_the_packet_cited_as_a_page_is_no_second_source():
         NO_SECOND_SOURCE
     ]
     assert _second(NEWS, packet=packet) == []  # another page is
+    # Its host however written: a user, a port, a trailing dot, www.
+    for url in (
+        "https://a@news.example.com:8443/beat/status/9",
+        "https://www.news.example.com./beat/status/9",
+    ):
+        assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
 
 
 @pytest.mark.parametrize(
@@ -613,6 +621,32 @@ def test_a_link_a_post_or_a_windows_source_holds_is_no_second_source():
     ):
         assert _check(own, candidates=plain, packet=packet) == [NO_SECOND_SOURCE]
     assert _check(own, candidates=plain, packet=WINDOW_PACKET) == []  # held by none
+    # A link written without its scheme, the page fetched under www.
+    page = "https://www.espn.example.com/nba/story/_/id/1"
+    bare = _answer(
+        sources=(FROM_ABSENCE, Source("web", page, "out")), web=(WebRead("fetch", page),)
+    )
+    linked = _post_only("Sam Starman out (espn.example.com/nba/story/_/id/1),")
+    assert _check(bare, candidates=linked, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    assert _check(bare, candidates=plain, packet=WINDOW_PACKET) == []
+    # Closing quotes, stars or an ellipsis after it.
+    encoded = "https://news.example.com/a%20b"
+    cited = _answer(
+        sources=(FROM_ABSENCE, Source("web", encoded, "out")), web=(WebRead("fetch", encoded),)
+    )
+    for end in ("\u201d", "*", "_", "\u2026", "\u2019"):
+        held = _post_only(f"Sam Starman out \u201chttps://news.example.com/a%20b{end}")
+        assert _check(cited, candidates=held, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE], end
+    # Percent-encoded in the post, plain where cited.
+    plain_path = "https://news.example.com/a-b"
+    fetched_plain = _answer(
+        sources=(FROM_ABSENCE, Source("web", plain_path, "out")),
+        web=(WebRead("fetch", plain_path),),
+    )
+    encoded_in_post = _post_only("Sam Starman out https://news.example.com/a%2Db")
+    assert _check(fetched_plain, candidates=encoded_in_post, packet=WINDOW_PACKET) == [
+        NO_SECOND_SOURCE
+    ]
 
 
 def test_a_post_hosts_page_still_backs_an_add_that_needs_no_second_source():

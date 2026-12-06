@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from lineups_agent.browser.guard import SLOT_VALUES
 from lineups_agent.config import AddsConfig
@@ -50,7 +50,12 @@ NO_SECOND_SOURCE = (
 POST_HOSTS = frozenset(
     {"x.com", "twitter.com", "mobile.twitter.com", "bsky.app", "reddit.com", "old.reddit.com"}
 )
-_URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+# A link in a post's text, with its scheme or without: "https://t.co/x", "espn.com/nba/a",
+# less what ends the sentence around it.
+_TRAILING = ".,;:!?)]}\"'*_\u201d\u2019\u2026"
+_URL = re.compile(
+    r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?", re.IGNORECASE
+)
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -206,13 +211,19 @@ def check_sources(
 
 
 def _bare(url: str) -> str | None:
-    """``normalize_url`` without the query: one page however it is linked."""
-    normal = normalize_url(url)
-    return None if normal is None else urlunsplit(urlsplit(normal)._replace(query=""))
+    """``url`` as one page however it is linked: https, the host alone (no user, port,
+    trailing dot or leading www.) in lower case, the path unquoted, no trailing slash, query
+    or fragment."""
+    normal = normalize_url(url if "://" in url else f"https://{url}")
+    if normal is None:
+        return None
+    parts = urlsplit(normal)
+    host = (parts.hostname or "").rstrip(".").removeprefix("www.")
+    return urlunsplit(("https", host, unquote(parts.path).rstrip("/"), "", ""))
 
 
-def _on_post_host(url: str) -> bool:
-    host = urlsplit(url).hostname or ""
+def _on_post_host(bare: str) -> bool:
+    host = urlsplit(bare).hostname or ""
     return any(host == h or host.endswith(f".{h}") for h in POST_HOSTS)
 
 
@@ -228,7 +239,7 @@ def _post_urls(packet: Mapping, texts: Iterable[str]) -> set[str]:
         ),
         *texts,
     ]
-    links = [m.rstrip(".,;:!?)]}") for t in said if isinstance(t, str) for m in _URL.findall(t)]
+    links = [m.rstrip(_TRAILING) for t in said if isinstance(t, str) for m in _URL.findall(t)]
     urls = (*_refs(packet, "posts", "url"), *links)
     return {b for u in urls if isinstance(u, str) and (b := _bare(u))}
 
@@ -236,8 +247,9 @@ def _post_urls(packet: Mapping, texts: Iterable[str]) -> set[str]:
 def second_source(sources: Sequence[Source], packet: Mapping, texts: Iterable[str] = ()) -> bool:
     """Whether a verified ``web`` source among ``sources`` is a page of its own: not a post
     in ``packet``, not on a post host (``POST_HOSTS``), and no link any post or window source
-    (or ``texts``, the windows' sources in full) holds. Compared bare: scheme, host case, a
-    trailing slash, the query and the fragment aside."""
+    (or ``texts``, the windows' sources in full) holds, with its scheme or without. Compared
+    bare (``_bare``): scheme, host case, user, port, a trailing dot, www., percent-encoding,
+    a trailing slash, the query and the fragment aside."""
     posted = _post_urls(packet, texts)
     return any(
         (b := _bare(s.ref)) is not None and not _on_post_host(b) and b not in posted
