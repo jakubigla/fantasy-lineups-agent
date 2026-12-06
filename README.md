@@ -125,8 +125,8 @@ uv run lineups dashboard             # opens your browser; --no-open prints the 
 - **A league's page:** tabs for Tonight, History and (roto) Droppable, with the adds used against
   the cap, the last pass and the droppable list beside them. Tonight: for roto, each add as a
   card (the player in against the player out, with their ranks, % rostered, status and news,
-  Claude's reason and the sources it cited, and what it acted on folded underneath), or why it
-  added nobody; then the lineup changes with a reason per move, the problems the last pass raised
+  Claude's reason and the sources it cited, and what it acted on folded underneath), and why
+  the watch passes that added nobody did not, each reason once; then the lineup changes with a reason per move, the problems the last pass raised
   (rank floor, games-played pace) and the whole roster folded. History: earlier actions, newest
   first, each folded with its outcome. Press **Agree** or **I'd do it differently**, with an
   optional note, on any action. A lineup the agent changes after you judged it comes back as a

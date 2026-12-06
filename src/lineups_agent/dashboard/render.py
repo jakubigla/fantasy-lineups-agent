@@ -843,7 +843,8 @@ def _reason(g: ReasonGroup, now: datetime) -> str:
 
 
 def _no_add(v: LeagueView, now: datetime) -> str:
-    """The night without an add, as one compact card: the passes and why."""
+    """The night's passes that added nobody, as one compact card: how many and why, each
+    reason once. Beside an add it is titled for those passes; the side panel links here."""
     if not v.no_adds:
         body = '<p class="dim">The adds watch made no call in this league on this night.</p>'
     else:
@@ -855,7 +856,8 @@ def _no_add(v: LeagueView, now: datetime) -> str:
         )
     return (
         '<article class="card noadd" id="no-add"><div class="card-in"><header class="card-head">'
-        '<p class="tags"><span class="kind k-add">ADD</span></p><h2>No add tonight</h2>'
+        '<p class="tags"><span class="kind k-add">ADD</span></p>'
+        f"<h2>{'Passes that added nobody' if v.adds else 'No add tonight'}</h2>"
         f"</header>{body}</div></article>"
     )
 
@@ -1008,9 +1010,9 @@ def _tonight_tab(cp: Cockpit, v: LeagueView, back: str) -> str:
     now = cp.now
     parts = []
     if v.roto:
-        parts.append(
-            "".join(_add_card(c, back, now) for c in v.adds) if v.adds else _no_add(v, now)
-        )
+        parts += [_add_card(c, back, now) for c in v.adds]
+        if v.no_adds or not v.adds:
+            parts.append(_no_add(v, now))
     if v.lineup:
         parts += [_lineup_card(c, back, now) for c in v.lineup]
     else:

@@ -1037,6 +1037,20 @@ def test_two_passes_with_the_same_reason_show_one_line_with_two_watch_passes():
     assert "2 watch passes, 11:00 to 13:00" in card
 
 
+def test_passes_that_added_nobody_beside_an_add_show_their_reasons_where_the_panel_links():
+    full = "no add: nobody on the droppable list can be dropped, and no open spot"
+    groups = (model.ReasonGroup(full, 2, NOW.replace(hour=11), NOW),)
+    body = league(view(adds=(add(),), no_adds=groups))
+    assert 'href="/league/roto/2001?tab=tonight#no-add">Tonight</a>' in side_panel(body)
+    main = body.split('<div class="main-col">')[1].split('<aside class="side-col"')[0]
+    assert main.index('class="card is-') < main.index('<article class="card noadd" id="no-add">')
+    card = main.split('<article class="card noadd"')[1].split("</article>")[0]
+    assert "<h2>Passes that added nobody</h2>" in card and "No add tonight" not in card
+    assert "2 watch passes looked at this league and added nobody:" in card
+    assert "<strong>no droppable player</strong>" in card and full in card
+    assert "2 watch passes, 11:00 to 13:00" in card
+
+
 def test_the_tonight_tab_puts_the_adds_first_then_the_lineups_by_date():
     body = league(
         view(adds=(add(),), lineup=(lineup(key="a"), lineup(key="b", fdate=date(2026, 12, 7))))
