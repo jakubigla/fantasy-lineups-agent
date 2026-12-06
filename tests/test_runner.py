@@ -156,12 +156,19 @@ class FakeAlerts:
 
 class FakeAdviser:
     """Answers every league by reversing its candidate order (``agree``: keeping the rules'
-    order), or returns None."""
+    order; ``order``: those ids, offered or not), or returns None."""
 
-    def __init__(self, store: StateStore, fail: bool = False, agree: bool = False):
+    def __init__(
+        self,
+        store: StateStore,
+        fail: bool = False,
+        agree: bool = False,
+        order: tuple[str, ...] | None = None,
+    ):
         self.store = store
         self.fail = fail
         self.agree = agree
+        self.order = order
         self.calls: list[tuple[dict, int, date]] = []
 
     def advise(self, packet: dict, timeout_s: int, today: date):
@@ -173,7 +180,8 @@ class FakeAdviser:
         return {
             part["league_id"]: AdviceAnswer(
                 league_id=part["league_id"],
-                start_priority=tuple(
+                start_priority=self.order
+                or tuple(
                     c["id"]
                     for c in (part["candidates"] if self.agree else reversed(part["candidates"]))
                 ),
@@ -1801,6 +1809,125 @@ def test_claude_is_asked_about_the_held_plan_when_only_it_has_a_choice(
     ((packet, _, _),) = adviser.calls
     assert [c["id"] for c in packet["leagues"][0]["candidates"]] == ["x"]
     assert o.used_claude and held_lines(o) == ["IL swap held: allen would sit on the bench"]
+
+
+def two_back_page(allen="IL", bea="IL", cade="Util", b="BN") -> TeamPage:
+    """cade is out in Util; x holds PG; b (rank 30) on BN; allen (rank 60, first in
+    page order) and bea (rank 40) are both back from IL with a game. One out player,
+    so only one swap is possible: ``find_swaps`` pairs allen."""
+    rows = [
+        make_row("cade", ("PG", "Util", "BN", "IL"), slot=cade, status="O", rank=10),
+        make_row("x", ("PG", "Util", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("b", ("PG", "Util", "BN"), slot=b, tip="20:00", rank=30),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot=allen, tip="20:00", rank=60),
+        make_row("bea", ("PG", "Util", "BN", "IL"), slot=bea, tip="20:00", rank=40),
+    ]
+    return form_page(rows, IL_COUNTS | {"IL": 2})
+
+
+@BOTH
+def test_claude_is_offered_every_returning_player_and_its_pick_takes_the_swap(
+    scoring, store, notes, alerts, synthetic
+):
+    # The rules sit allen and bea in turn; Claude is offered both and ranks bea first
+    # (FakeAdviser reverses the candidates), so cade's one swap is bea's: allen is held.
+    league = il_league(scoring)
+    page = synthetic.add(two_back_page())
+    after = synthetic.add(two_back_page(bea="Util", cade="IL"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    ((packet, _, _),) = adviser.calls
+    (part,) = packet["leagues"]
+    assert [c["id"] for c in part["candidates"]] == ["b", "allen", "bea"]
+    assert part["open_slots"] == 1
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "b": "BN", "bea": "Util"}
+    assert o.used_claude and o.wrote and held_lines(o) == []
+
+
+def test_claudes_first_returning_pick_keeps_the_swap(store, notes, alerts, synthetic):
+    # Claude ranks allen above bea: the swap find_swaps pairs first stands.
+    league = syn_league()
+    page = synthetic.add(two_back_page())
+    after = synthetic.add(two_back_page(allen="Util", cade="IL"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, order=("allen", "bea", "b"))
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "b": "BN", "allen": "Util"}
+    assert o.used_claude and o.wrote and held_lines(o) == []
+
+
+def test_a_returning_player_claude_ranks_alone_takes_the_swap(store, notes, alerts, synthetic):
+    # Claude ranks bea and not allen, whom the rules plan starts: bea is ranked above him.
+    league = syn_league()
+    page = synthetic.add(two_back_page())
+    after = synthetic.add(two_back_page(bea="Util", cade="IL"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, order=("bea",))
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "b": "BN", "bea": "Util"}
+    assert o.used_claude and held_lines(o) == []
+
+
+def test_claudes_returning_pick_who_cant_start_leaves_the_swap(store, notes, alerts, synthetic):
+    # cade's C place opens; Claude ranks bea first, but she plays only PG, which x holds:
+    # holding allen for her would sit her and lose the swap, so allen keeps it.
+    league = syn_league()
+
+    def rows_page(allen="IL", cade="C"):
+        rows = [
+            make_row("cade", ("C", "BN", "IL"), slot=cade, status="O", rank=10),
+            make_row("x", ("PG", "BN"), slot="PG", tip="20:00", rank=20),
+            make_row("b", ("C", "PG", "BN"), slot="BN", tip="20:00", rank=30),
+            make_row("allen", ("C", "BN", "IL"), slot=allen, tip="20:00", rank=60),
+            make_row("bea", ("PG", "BN", "IL"), slot="IL", tip="20:00", rank=40),
+        ]
+        return form_page(rows, {"PG": 1, "C": 1, "BN": 2, "IL": 2})
+
+    page = synthetic.add(rows_page())
+    after = synthetic.add(rows_page(allen="C", cade="IL"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, order=("bea", "allen", "b"))
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "b": "BN", "allen": "C"}
+    assert o.used_claude and o.wrote
+
+
+def test_claudes_order_never_holds_a_swap_no_other_takes(store, notes, alerts, synthetic):
+    # cade and cy are out; allen and bea return and both swap in. Claude ranks bea
+    # above allen, but holding allen would free cy's swap for nobody: both stand.
+    league = syn_league()
+
+    def rows_page(after=False):
+        def slot(before, then):
+            return then if after else before
+
+        rows = [
+            make_row(
+                "cade", ("PG", "Util", "BN", "IL"), slot=slot("PG", "IL"), status="O", rank=10
+            ),
+            make_row(
+                "cy", ("PG", "Util", "BN", "IL"), slot=slot("Util", "IL"), status="O", rank=15
+            ),
+            make_row(
+                "allen", ("PG", "Util", "BN", "IL"), slot=slot("IL", "PG"), tip="20:00", rank=60
+            ),
+            make_row(
+                "bea", ("PG", "Util", "BN", "IL"), slot=slot("IL", "Util"), tip="20:00", rank=40
+            ),
+            make_row("b", ("PG", "Util", "BN"), slot="BN", tip="20:00", rank=30),
+        ]
+        return form_page(rows, {"PG": 1, "Util": 1, "BN": 2, "IL": 2})
+
+    page = synthetic.add(rows_page())
+    after = synthetic.add(rows_page(after=True))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, order=("bea", "allen", "b"))
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    fields = digit_fields(session)
+    assert (fields["cade"], fields["cy"]) == ("IL", "IL")
+    assert {fields["allen"], fields["bea"]} == {"PG", "Util"} and fields["b"] == "BN"
+    assert o.used_claude and o.wrote and held_lines(o) == []
 
 
 def test_illegal_roster_swap_that_sits_goes_out_with_another_change(

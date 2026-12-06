@@ -452,8 +452,9 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 > one IL change it makes is a swap: an out player whom Yahoo lets go to IL takes the slot of a
 > player there who is no longer out, in the same save, so IL never gains or loses a player.
 > It swaps only on a date the player coming back has a game and would start (the rules start
-> him, or Claude does when he is one of a choice point's candidates): Yahoo carries a
-> lineup forward, so a swap that gains nothing that day could strand the out player in IL once
+> him, or Claude does when he is one of a choice point's candidates; with more players back
+> than out, every one the rules would sit is a candidate, and Claude's pick among them takes
+> the swap): Yahoo carries a lineup forward, so a swap that gains nothing that day could strand the out player in IL once
 > he is cleared. The nightly summary lists each swap it holds ("IL swap held: …").
 >
 > One more change is opt-in: in your **roto** account, with adds mode set to `live` (it is `off`
