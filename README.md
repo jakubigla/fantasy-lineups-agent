@@ -193,7 +193,7 @@ a 03:00 tip in Europe still belongs to the previous day.
     <td width="33%" valign="top"><b>🧠 Claude only when it matters</b><br><sub>Rules fill the slots. Claude picks only when more bench players can play than there are open slots, about 2–6 calls a day, with a daily cap and a rules fallback.</sub></td>
   </tr>
   <tr>
-    <td valign="top"><b>📊 H2H and roto</b><br><sub>It never benches a starter who plays: it only fills slots left empty or held by a player with no game or ruled out. H2H: every such slot that a bench player with a game can take gets one. Roto: top-100 bench players fill first; the rest go by form (season and last-14-days rank), those below a floor sized by the league (0.75 × teams × active slots, never under 100) never fill a slot (except a player a live add brought in that day), and the others fill while the games-played pace allows.</sub></td>
+    <td valign="top"><b>📊 H2H and roto</b><br><sub>It never benches a starter who plays: it only fills slots left empty or held by a player with no game or ruled out. H2H: every such slot that a bench player with a game can take gets one. Roto: top-100 bench players fill first; the rest go by form (season and last-14-days rank), those below a floor sized by the league (0.75 × teams × active slots, never under 100) never fill a slot (except a player an add brought in, on his first day on the roster), and the others fill while the games-played pace allows.</sub></td>
     <td valign="top"><b>✋ Respects your choices</b><br><sub>Your starters stay in. If you bench or start someone by hand, it keeps that for the day. When a starter it covered for can play again, he gets his slot back.</sub></td>
     <td valign="top"><b>👀 Shadow first</b><br><sub>Plans and reports without writing until you switch to live. Each save is re-read to confirm Yahoo kept it, and a cap on writes per league per day stops a runaway.</sub></td>
   </tr>
@@ -378,9 +378,12 @@ In `live` the pass saves each add it decided: the add is checked against the pag
 registered with the guard, posted once (a rejected save once more at most), and re-read on
 Yahoo. Each outcome raises a `roster:` notification. A kept add puts the new player on that
 league's droppable list (`added_by: agent`) and runs the league's lineup pass, so he starts if he
-plays: that fantasy day the rank floor does not hold him back, so he fills an open slot (empty,
-or held by a player who can't play) by form like any player above it, while the games-played
-pace allows, and never in place of a starter who plays. Every save that reached Yahoo counts
+plays: on the fantasy day he first shows on the roster (the next day in a league whose roster
+changes take effect tomorrow) the rank floor does not hold him back, so he fills an open slot
+(empty, or held by a player who can't play) by form like any player above it, while the
+games-played pace allows, and never in place of a starter who plays. A player you add with
+`lineups adds-once` gets the same that day, from the daemon's next lineup pass of the league.
+Every save that reached Yahoo counts
 against `adds_per_league_day` and `adds_per_night`, as `lineups adds-once` saves do. A lineup check that falls due comes first: the save waits for
 the next pass. The summary's "Overnight adds (live)" section lists what was added and dropped,
 and why. For your first week of live, set `adds_per_league_day = 1` in `[adds]`.

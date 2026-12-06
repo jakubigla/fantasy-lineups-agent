@@ -154,7 +154,7 @@ class DroppableStore:
 
     def mark_agent_added(self, league: str, name: str, on: date) -> Droppable:
         """A player the agent added joins that league's list, until the owner removes him.
-        ``on`` is the first fantasy date the roster shows him (``adds_once.effective_date``):
+        ``on`` is the first fantasy date the roster shows him (``scheduler.effective_date``):
         a read of an earlier date's roster, which can't show him yet, never retires him."""
         return self._put(league, name, "agent", None, on)
 

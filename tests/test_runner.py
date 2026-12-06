@@ -35,7 +35,7 @@ from lineups_agent.models import (
 )
 from lineups_agent.notify import Alerts
 from lineups_agent.runner import LeagueOutcome, load_leagues, run_pass
-from lineups_agent.state import ADDS_DECISION, StateStore
+from lineups_agent.state import ADD_DROP, ADDS_DECISION, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import lineup_of, parse_settings, parse_team_page
 
@@ -761,6 +761,92 @@ def test_only_an_add_kept_today_in_this_league_lifts_the_floor(
     o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
     assert moved(o) == {}
     assert any(p.startswith("sat below the top-150 floor") for p in o.problems)
+
+
+def log_once(store, league="R1", fdate=FDATE, add="streamer", saved=True):
+    """One ``lineups adds-once`` save in ``league``, as ``adds_once`` logs it."""
+    payload = {
+        "account": "roto",
+        "league": league,
+        "add": add,
+        "drop": None,
+        "fdate": fdate.isoformat(),
+        "supervised": True,
+        "saved": saved,
+        "posts": 1,
+        "problem": None,
+    }
+    store.log(ADD_DROP, payload, NOW - timedelta(hours=1))
+
+
+def test_an_add_in_a_tomorrow_league_starts_him_on_the_day_he_shows(
+    store, notes, alerts, synthetic
+):
+    # Saved yesterday in a "Daily - Tomorrow" league: he shows on the roster today (#140).
+    league = replace(roto_league(), deadline="tomorrow")
+    log_add(store, fdate=FDATE - timedelta(days=1))
+    page, gp = added_page(40)
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    assert moved(o) == {"streamer": "Util"}  # the starter stays
+    assert not any(p.startswith("sat below") for p in o.problems)
+
+
+def test_an_add_in_a_tomorrow_league_is_not_exempt_on_the_day_it_was_made(
+    store, notes, alerts, synthetic
+):
+    league = replace(roto_league(), deadline="tomorrow")
+    log_add(store)  # saved today: he shows tomorrow, so today the floor stands
+    page, gp = added_page(40)
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    assert moved(o) == {}
+    assert any(p.startswith("sat below the top-150 floor") for p in o.problems)
+
+
+def test_an_adds_once_add_kept_today_starts_him(store, notes, alerts, synthetic):
+    league = roto_league()
+    log_once(store)
+    page, gp = added_page(40)
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    assert moved(o) == {"streamer": "Util"}
+
+
+@pytest.mark.parametrize(
+    "logged",
+    [{"saved": False}, {"saved": None}, {"league": "R2"}, {"fdate": FDATE - timedelta(days=1)}],
+    ids=["not-kept", "unconfirmed", "other-league", "yesterday"],
+)
+def test_an_adds_once_save_not_kept_today_here_leaves_the_floor(
+    store, notes, alerts, synthetic, logged
+):
+    league = roto_league()
+    log_once(store, **logged)
+    page, gp = added_page(40)
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    assert moved(o) == {}
+
+
+def test_claudes_packet_marks_the_added_player(store, notes, alerts, synthetic):
+    # Two bench players with a game for one open Util slot: an overflow choice point.
+    league = roto_league()
+    log_add(store)
+    rows = [
+        make_row("star", ("Util", "BN"), slot="Util", tip="20:00", rank=40),
+        make_row("regular", ("Util", "BN"), tip="20:00", rank=120),
+        make_row("streamer", ("Util", "BN"), tip="20:00", rank=266),
+    ]
+    page = form_page(rows, {"Util": 2, "BN": 2}, league_id="R1")
+    session = FakeSession({url(league): synthetic.add(page, {"Util": (40, 82)})})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, SHADOW, adviser), "R1")
+    (part,) = adviser.calls[0][0]["leagues"]
+    marks = {c["id"]: c.get("just_added") for c in part["candidates"]}
+    assert marks == {"regular": None, "streamer": True}
+    assert moved(o) == {"streamer": "Util"}  # Claude's order (reversed) starts him
+    assert o.used_claude
 
 
 def test_timeout_follows_pregame(store, notes, alerts, synthetic):
