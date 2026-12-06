@@ -460,6 +460,37 @@ def test_status_keeps_bbms_last_real_read_over_a_pass_without_an_add_call():
     assert line["status"] == "ok" and datetime.fromisoformat(line["at"]) == now - timedelta(hours=1)
 
 
+def test_status_says_bbm_is_not_read_once_configured_not_still_unconfigured():
+    """#86 V3-2: the owner set bbm_league_id after a pass that found none."""
+    now = datetime.now(UTC)
+    none = {"source": "BBM", "status": "not configured", "count": 0, "reason": ""}
+    idle = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-05", "sources": [none]}, now - timedelta(days=1))
+    st.log("adds_sources", {"fdate": "2026-12-06", "sources": [idle]}, now)
+    st.close()
+    (line,) = cs.status()["adds"]["sources"]["lines"]
+    assert {k: v for k, v in line.items() if k != "at"} == idle
+    assert datetime.fromisoformat(line["at"]) == now
+
+
+def test_status_keeps_a_login_needed_nights_ago_failing_through_nights_bbm_was_not_read():
+    """#107: the cockpit carries it the same way (test_dashboard_model)."""
+    now = datetime.now(UTC)
+    login = {"source": "BBM", "status": "off", "count": 0, "reason": "needs login"}
+    idle = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-03", "sources": [login]}, now - timedelta(days=3))
+    for days in (2, 1, 0):
+        st.log(
+            "adds_sources", {"fdate": "2026-12-06", "sources": [idle]}, now - timedelta(days=days)
+        )
+    st.close()
+    (line,) = cs.status()["adds"]["sources"]["lines"]
+    assert {k: v for k, v in line.items() if k != "at"} == login
+    assert datetime.fromisoformat(line["at"]) == now - timedelta(days=3)
+
+
 # A BBM failure at 10:16, the daemon restarted at 21:00, then passes without an add call (#105).
 WARSAW = ZoneInfo("Europe/Warsaw")
 BBM_DOWN = {"source": "BBM", "status": "failed", "count": 0, "reason": "Playwright error"}
@@ -486,7 +517,7 @@ def test_status_shows_a_failure_from_before_the_daemons_start_as_not_read_since_
     (line,) = restarted(monkeypatch, (10, 16, BBM_DOWN), (12, 7, BBM_IDLE), (21, 6, BBM_IDLE))
     assert line["status"] == "not read"
     assert line["line"] == (
-        "BBM: not read since the restart (last read failed at Sat 10:16: Playwright error)"
+        "BBM: not read since the restart (last read failed at Sat 5 Dec, 10:16: Playwright error)"
     )
     assert datetime.fromisoformat(line["at"]) == datetime(2026, 12, 5, 10, 16, tzinfo=WARSAW)
 

@@ -291,7 +291,9 @@ def test_needs_you_names_a_source_down_since_it_began_failing_and_a_league_yahoo
     )
     part = needs(page(cp))
     # 02:10 Friday in Warsaw is Thursday's fantasy night: an earlier one, so its day (#105)
-    assert "B&lt;b&gt;M failing since Fri 02:10" in part and "off: needs &lt;login&gt;" in part
+    assert (
+        "B&lt;b&gt;M failing since Fri 4 Dec, 02:10" in part and "off: needs &lt;login&gt;" in part
+    )
     assert "Reddit failing since 13:00" in part and "X failing" not in part
     assert '<a class="need need-unread" href="/league/roto/2001?tab=tonight">' in part
     assert "League &lt;7&gt;: Yahoo&#x27;s page couldn&#x27;t be read" not in part  # fixed words
@@ -483,7 +485,7 @@ def test_the_sources_line_is_only_the_alerts_before_a_pass_read_the_sources_and_
 
 
 def test_a_failure_from_the_previous_local_day_names_its_day_on_the_card_and_the_panel():
-    """Verifier F1 on #106: Sat 10:16, seen Sun 01:17 in Warsaw (still 5 Dec in LA)."""
+    """Verifier F1 on #106: Sat 5 Dec, 10:16, seen Sun 01:17 in Warsaw (still 5 Dec in LA)."""
     sat = datetime(2026, 12, 5, 10, 16, tzinfo=TZ)
     down = model.SourceHealthView(
         model.SourceHealth("BBM", "failed", 0, "boom"), sat, (), since=sat
@@ -491,8 +493,8 @@ def test_a_failure_from_the_previous_local_day_names_its_day_on_the_card_and_the
     cp = replace(
         cockpit([view()]), source_health=(down,), now=datetime(2026, 12, 6, 1, 17, tzinfo=TZ)
     )
-    assert "BBM failing since Sat 10:16" in needs(page(cp))
-    assert "read at Sat 10:16" in side_panel(league(view(), cp))
+    assert "BBM failing since Sat 5 Dec, 10:16" in needs(page(cp))
+    assert "read at Sat 5 Dec, 10:16" in side_panel(league(view(), cp))
 
 
 def test_a_failure_from_before_the_restart_shows_as_not_read_with_no_pill_card_or_panel():
@@ -633,7 +635,7 @@ def test_the_side_panel_shows_the_sources_only_when_one_is_failing():
     part = side_panel(league(view(), failing))
     assert "<h2>Sources</h2>" in part
     assert '<li class="src bad"><span class="who"><span class="lamp off"' in part
-    assert "Earlier: X: failed: HTTP 503, 2 watch passes, the last at Fri 02:10" in part
+    assert "Earlier: X: failed: HTTP 503, 2 watch passes, the last at Fri 4 Dec, 02:10" in part
     fine = replace(cockpit([view()]), source_health=SOURCES[:1])
     assert "<h2>Sources</h2>" not in side_panel(league(view(), fine))
 
@@ -643,7 +645,7 @@ def test_a_source_carried_from_an_earlier_night_says_so():
         model.SourceHealth("Reddit", "off", 0, "no API key"), EARLY, (), True
     )
     part = side_panel(league(view(), replace(cockpit([view()]), source_health=(v,))))
-    assert "read at Fri 02:10, an earlier night: not read yet tonight" in part
+    assert "read at Fri 4 Dec, 02:10, an earlier night: not read yet tonight" in part
     tonight = replace(cockpit([view()]), source_health=(replace(v, carried=False),))
     assert "not read yet tonight" not in league(view(), tonight)
 
