@@ -16,6 +16,7 @@ from lineups_agent.adviser.claude import AddAdviser, NoAnswer
 from lineups_agent.adviser.packet import build_add_packet
 from lineups_agent.config import AddsConfig
 from lineups_agent.engine.adds import (
+    Candidate,
     SeasonLine,
     droppable_rows,
     has_open_spot,
@@ -129,6 +130,7 @@ def decide_add(
     """
     lid = league.league_id
     cut: tuple[str, ...] = ()
+    found: tuple[Candidate, ...] = ()
 
     def none(
         reason: str,
@@ -137,7 +139,12 @@ def decide_add(
         packet: Mapping | None = None,
         unchecked: bool = False,
     ) -> AddDecision:
-        cited = check_sources(answer.sources, packet, answer.web) if answer and packet else ()
+        cited: tuple[Source, ...] = ()
+        if answer is not None and packet is not None and answer.add_id is None:
+            cited = check_sources(answer.sources, packet, answer.web)
+        elif answer is not None and packet is not None:  # a rejected add: as validate_add saw it
+            chosen = next((c for c in found if c.agent.yahoo_id == answer.add_id), None)
+            cited = add_sources(answer.sources, packet, answer.web, chosen)
         return AddDecision(
             lid,
             None,

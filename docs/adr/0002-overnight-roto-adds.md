@@ -58,7 +58,10 @@ with at most one drop, and the drop only from the owner's droppable list.
   doubtful. A window only a post raised also needs a page the call fetched or a search in it
   returned that says he is out (the owner's rule of 6 Dec 2026, while the post rule's
   precision is unmeasured): "only a post says he is out, and no page the call fetched backs
-  the absence it is judged over".
+  the absence it is judged over". That page must be one of its own: not a post in the packet,
+  not on a post host (x.com, twitter.com, bsky.app, reddit.com and their subdomains,
+  `validate.POST_HOSTS`), and no link a post's or window source's text holds, compared without
+  scheme, host case, trailing slash, query or fragment. Such a URL may still back another add.
 - **A guard shape tied to the validated pair.** The guard gets a new `[add_drop_post]` shape:
   roto account, own team, and the add and drop ids exactly the pair validate registered with
   the session for that one request. The add/drop confirmation page GET is allowed in its exact

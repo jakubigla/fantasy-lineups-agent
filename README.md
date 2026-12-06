@@ -321,7 +321,8 @@ Max Games Played: a slot type over pace counts his games at none. Tonight's game
 reason against such an add, and it stands only on a game of his in the window and on the report
 or post that says the player is out, cited as its source. The report listing him Out or
 Doubtful is enough on its own; a window only a post raised also needs a page Claude fetched
-that says he is out, or there is no add.
+that says he is out, or there is no add. That page can't be a post itself (on X, Bluesky or
+Reddit, or one the agent read) or a link out of a post.
 Only when a player is out, may miss games, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask

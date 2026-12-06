@@ -13,6 +13,7 @@ from lineups_agent.engine.validate import (
     NO_SECOND_SOURCE,
     NO_SOURCE,
     NO_WINDOW_SOURCE,
+    POST_HOSTS,
     add_sources,
     check_sources,
     diff,
@@ -536,6 +537,90 @@ def test_a_listed_window_cited_beside_a_post_only_one_needs_no_second_source():
     assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=both, packet=packet) == [
         NO_SECOND_SOURCE
     ]
+    # Citing both, the listed one backs it: the report needs no page beside it.
+    cites_both = _answer(sources=(FROM_ABSENCE, Source("absence", listed.event, "Out")))
+    assert _check(cites_both, candidates=both, packet=packet) == []
+
+
+# The window's own post, as x_api builds its URL (made-up id), and a link in a post's text.
+OWN_POST = "https://x.com/UnderdogNBA/status/2129087793553117328"
+LINK_IN_POST = "https://t.co/AbCdEf123"
+
+
+def _second(url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET) -> list[str]:
+    """The problems of an add over a post-only window citing its absence and ``url`` as a
+    page, which a search in the call returned."""
+    searched = (WebRead("search", url, "Sam Starman"),)
+    answer = _answer(sources=(FROM_ABSENCE, Source("web", url, "Starman out")), web=searched)
+    return _check(answer, candidates=_post_only(text), packet=packet)
+
+
+def test_the_windows_own_post_found_by_a_search_is_no_second_source():
+    """Verifier pass 2, G1: the post that raised the window, cited as a page."""
+    packet = {**WINDOW_PACKET, "posts": [{"url": OWN_POST, "untrusted_text": "x"}]}
+    assert _second(OWN_POST, packet=packet) == [NO_SECOND_SOURCE]
+    # Nor any variant of it: scheme, host case, a trailing slash, a query or a fragment.
+    for url in (
+        "http://X.com/UnderdogNBA/status/2129087793553117328/",
+        OWN_POST + "?s=20&t=abc",
+        OWN_POST + "#reply",
+    ):
+        assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
+
+
+def test_a_post_in_the_packet_cited_as_a_page_is_no_second_source():
+    # Off any post host, but a post the packet holds.
+    beat = "https://news.example.com/beat/status/9"
+    packet = {**WINDOW_PACKET, "posts": [{"url": beat + "?ref=x", "untrusted_text": "y"}]}
+    assert _second("HTTPS://News.Example.com/beat/status/9/#top", packet=packet) == [
+        NO_SECOND_SOURCE
+    ]
+    assert _second(NEWS, packet=packet) == []  # another page is
+
+
+@pytest.mark.parametrize(
+    "url",
+    [f"https://{host}/a/status/1" for host in sorted(POST_HOSTS)]
+    + ["https://www.reddit.com/r/nba/comments/1", "https://np.reddit.com/r/nba/comments/1"],
+)
+def test_a_page_on_a_post_host_is_no_second_source(url):
+    assert _second(url) == [NO_SECOND_SOURCE]
+
+
+def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
+    for url in (
+        "https://notx.com/a",
+        "https://x.com.example.org/a",
+        "https://news.example.com/x.com",
+    ):
+        assert _second(url) == [], url
+
+
+def test_a_link_a_post_or_a_windows_source_holds_is_no_second_source():
+    """G1's sibling: Claude fetched a link out of the post's own untrusted text."""
+    fetched = (WebRead("fetch", LINK_IN_POST),)
+    own = _answer(sources=(FROM_ABSENCE, Source("web", LINK_IN_POST, "out")), web=fetched)
+    raised = _post_only(f"Sam Starman out, more: {LINK_IN_POST}.")
+    assert _check(own, candidates=raised, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    # Shown in the packet: a post's text, or a window's source, holds it.
+    plain = _post_only(FALSE_POSTS[0])
+    for packet in (
+        {**WINDOW_PACKET, "posts": [{"url": POST, "untrusted_text": f"({LINK_IN_POST})"}]},
+        {
+            **WINDOW_PACKET,
+            "windows": [{"ref": WINDOW_KEY, "source": {"untrusted_text": LINK_IN_POST}}],
+        },
+    ):
+        assert _check(own, candidates=plain, packet=packet) == [NO_SECOND_SOURCE]
+    assert _check(own, candidates=plain, packet=WINDOW_PACKET) == []  # held by none
+
+
+def test_a_post_hosts_page_still_backs_an_add_that_needs_no_second_source():
+    searched = (WebRead("search", OWN_POST, "Ware starts"),)
+    answer = _answer(sources=(Source("web", OWN_POST, "Ware starts"),), web=searched)
+    assert _check(answer) == []  # no window: a verified page backs it
+    listed = _answer(sources=(FROM_ABSENCE, Source("web", OWN_POST, "out")), web=searched)
+    assert _check(listed, candidates=IN_WINDOW, packet=WINDOW_PACKET) == []
 
 
 def test_an_absences_source_backs_no_add_but_one_over_its_window():

@@ -217,7 +217,9 @@ games-played pace (window_note). A candidate with a window can be added only wit
 it, citing its source. A window with listed true is one the NBA's injury report lists out or \
 doubtful: its source may stand alone. A window with listed false is one only a post says he \
 misses: before you add over it, find a page that says he is out (WebSearch, WebFetch) and \
-cite it too as a web source; without one, add nobody over it.
+cite it too as a web source; without one, add nobody over it. That page must be a page of its \
+own: no post (nothing on x.com, twitter.com, bsky.app or reddit.com), no post in the packet, \
+and no link a post or a window source holds.
 An event of kind trending is no news itself: the player is being added across all Yahoo \
 leagues today (its reason gives the adds and % rostered). The crowd lags the news, so \
 find the role change behind it before you add him.

@@ -990,6 +990,9 @@ def test_the_packet_frames_an_absence_over_its_window_with_his_games_gain_and_pa
     ware = replace(ware, estimates=(est,), windows=(CandidateWindow(TURNER_WINDOW, MIL_NEXT[1:]),))
     packet = build_add_packet((ware,), roster().rows[1:], False, (), NOW, pace=PACE)
     assert packet["window_note"] == WINDOW_NOTE
+    note = " ".join(WINDOW_NOTE.split())
+    assert "never a post (x.com, twitter.com, bsky.app, reddit.com)" in note
+    assert "a link a post or a window source holds" in note
     assert packet["windows"] == [
         {
             "ref": TURNER_KEY,
@@ -1037,6 +1040,10 @@ def test_a_window_with_no_gain_or_pace_known_says_so_and_a_post_source_is_capped
     packet = build_add_packet((ware,), roster().rows[1:], False, (), NOW)
     (shown,) = packet["windows"]
     assert (shown["returns"], shown["listed"]) == (None, False)
+    # Raised by a post, then listed by the report: listed, whatever its source's kind.
+    later = replace(ware, windows=(CandidateWindow(replace(window, listed=True), ()),))
+    (shown_later,) = build_add_packet((later,), roster().rows[1:], False, (), NOW)["windows"]
+    assert (shown_later["source"]["kind"], shown_later["listed"]) == ("post", True)
     source = shown["source"]
     assert len(source["ref"]) == len(source["author"]) == MAX_POST_FIELD_CHARS
     assert len(source["untrusted_text"]) == MAX_POST_CHARS
@@ -1114,3 +1121,12 @@ def test_an_add_over_a_window_he_has_no_game_in_is_refused():
         NO_SOURCE,
         "add w1 has no game in the window of Myles Turner's absence",
     )
+    # Recorded as validate_add saw it: the absence of a window he has no game in, unverified.
+    assert [(s.kind, s.verified) for s in decision.sources] == [("absence", False)]
+    # An answer adding nobody records its sources as checked against the packet alone.
+    nobody = decide(
+        FakeAdviser(replace(answer(sources=FROM_REPORT, web=()), add_id=None, drop_id=None)),
+        windows={TURNER_KEY: TURNER_WINDOW},
+        report=report,
+    )
+    assert nobody.add is None and [s.verified for s in nobody.sources] == [True]

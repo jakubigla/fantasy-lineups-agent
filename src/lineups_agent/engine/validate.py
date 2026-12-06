@@ -1,5 +1,6 @@
 """Last checks: before a lineup is posted to Yahoo, and on an add Claude chose."""
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -27,12 +28,14 @@ __all__ = [
     "NO_SECOND_SOURCE",
     "NO_SOURCE",
     "NO_WINDOW_SOURCE",
+    "POST_HOSTS",
     "add_blocked",
     "add_sources",
     "check_sources",
     "diff",
     "form_fields",
     "normalize_url",
+    "second_source",
     "validate",
     "validate_add",
 ]
@@ -42,6 +45,12 @@ NO_WINDOW_SOURCE = "no source of the absence it is judged over (the report or th
 NO_SECOND_SOURCE = (
     "only a post says he is out, and no page the call fetched backs the absence it is judged over"
 )
+# Where posts live (each with its subdomains): a page there is a post, never the second source
+# a window only a post raised needs (#148).
+POST_HOSTS = frozenset(
+    {"x.com", "twitter.com", "mobile.twitter.com", "bsky.app", "reddit.com", "old.reddit.com"}
+)
+_URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -196,6 +205,47 @@ def check_sources(
     return tuple(replace(s, verified=verified(s)) for s in sources)
 
 
+def _bare(url: str) -> str | None:
+    """``normalize_url`` without the query: one page however it is linked."""
+    normal = normalize_url(url)
+    return None if normal is None else urlunsplit(urlsplit(normal)._replace(query=""))
+
+
+def _on_post_host(url: str) -> bool:
+    host = urlsplit(url).hostname or ""
+    return any(host == h or host.endswith(f".{h}") for h in POST_HOSTS)
+
+
+def _post_urls(packet: Mapping, texts: Iterable[str]) -> set[str]:
+    """The packet's posts' URLs and every URL in the packet's posts' and windows' sources'
+    text or in ``texts``: what a post links to, bare."""
+    said = [
+        *_refs(packet, "posts", "untrusted_text"),
+        *(
+            s.get("untrusted_text")
+            for s in _refs(packet, "windows", "source")
+            if isinstance(s, Mapping)
+        ),
+        *texts,
+    ]
+    links = [m.rstrip(".,;:!?)]}") for t in said if isinstance(t, str) for m in _URL.findall(t)]
+    urls = (*_refs(packet, "posts", "url"), *links)
+    return {b for u in urls if isinstance(u, str) and (b := _bare(u))}
+
+
+def second_source(sources: Sequence[Source], packet: Mapping, texts: Iterable[str] = ()) -> bool:
+    """Whether a verified ``web`` source among ``sources`` is a page of its own: not a post
+    in ``packet``, not on a post host (``POST_HOSTS``), and no link any post or window source
+    (or ``texts``, the windows' sources in full) holds. Compared bare: scheme, host case, a
+    trailing slash, the query and the fragment aside."""
+    posted = _post_urls(packet, texts)
+    return any(
+        (b := _bare(s.ref)) is not None and not _on_post_host(b) and b not in posted
+        for s in sources
+        if s.kind == "web" and s.verified
+    )
+
+
 def _played(candidate: Candidate | None) -> set[str]:
     """The windows (event keys) ``candidate`` has a game in."""
     spans = candidate.windows if candidate is not None else ()
@@ -247,7 +297,9 @@ def validate_add(
     (``add_sources``). It stands alone only for a window the NBA's injury report lists him
     ``Out`` or ``Doubtful`` for (``Window.listed``); one only a post raised also needs a
     verified ``web`` source, a page the call fetched or a search in it returned, that says he
-    is out (``NO_SECOND_SOURCE``; the owner's rule on #148).
+    is out (``NO_SECOND_SOURCE``; the owner's rule on #148). A post is no such page: not one
+    in the packet, nor one on a post host, nor a link a post or a window's source holds
+    (``second_source``).
 
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
@@ -287,9 +339,10 @@ def validate_add(
     elif played and packet is not None and not absences:
         problems.append(NO_WINDOW_SOURCE)
     elif played and packet is not None:
-        # Only a post says he is out: a page the call fetched must say so too.
+        # Only a post says he is out: a page of its own the call fetched must say so too.
         on_report = any(w.window.listed for w in spans if w.window.event in absences)
-        if not on_report and not any(s.kind == "web" for s in backing):
+        texts = [w.window.source.text for w in spans]
+        if not on_report and not second_source(backing, packet, texts):
             problems.append(NO_SECOND_SOURCE)
 
     drop = answer.drop_id
