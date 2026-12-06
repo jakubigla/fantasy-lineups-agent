@@ -45,8 +45,11 @@ SETTINGS_KEY = "settings"
 VERDICT_KINDS = ("lineup", "add")
 VERDICTS = ("agree", "disagree")
 # The event kind of one league's decision in one adds watch pass (``adds_runner``): the
-# lineup passes read it too, for the players a live add kept today (``runner.agent_added``).
+# lineup passes read it too, for the players a live add kept (``runner.agent_added``).
 ADDS_DECISION = "adds_decision"
+# The event kind of one ``lineups adds-once`` save (``adds_once``): a kept one is an agent
+# add for the lineup passes too (``runner.agent_added``).
+ADD_DROP = "add_drop"
 
 
 def watch_pages(account: Account) -> str:

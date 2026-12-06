@@ -211,10 +211,10 @@ def plan_roto(
     - Rank floor (``rank_floor``, sized by ``league.num_teams``): a player whose
       form rank is below it (or who has no rank) never moves into an active slot, and
       plans after every player above it. Exempt: forced-start notes, the
-      user's starters, and ``added`` (players a live add kept on this fantasy
-      date, #133), who fill an open slot by form like a player above it, never
-      past pace; a below-floor player the agent started itself (not in
-      ``starters``) goes back to BN. Each one
+      user's starters, and ``added`` (players an add kept who show on the roster
+      on this fantasy date, ``runner.agent_added``, #133, #140), who fill an open
+      slot by form like a player above it, never past pace; a below-floor player
+      the agent started itself (not in ``starters``) goes back to BN. Each one
       who sits while a slot is open (empty, or held by someone who can't play)
       gets a warning ``floor_sat:<id>:<floor>``, and each slot type he could
       have filled that is more than

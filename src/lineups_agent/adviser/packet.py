@@ -3,7 +3,7 @@ and the add decision's, for one roto league."""
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 
 from lineups_agent.bbm.identity import match_all
@@ -47,8 +47,8 @@ BUILD_HINT = "use h2h-advisor analyze_week for this league's build"
 PacketItem = tuple[LeagueInfo, TeamPage, Plan, list[Note], dict | None]
 
 
-def _candidate(row: RosterRow) -> dict:
-    out = {
+def _candidate(row: RosterRow, added: Collection[str]) -> dict:
+    out: dict = {
         "id": row.yahoo_id,
         "name": row.name,
         "team": row.nba_team,
@@ -60,6 +60,8 @@ def _candidate(row: RosterRow) -> dict:
     }
     if row.rank_l14 is not None:  # roto Ranks view: per-game rank, last 14 days
         out["rank_last14"] = row.rank_l14
+    if row.yahoo_id in added:  # an add kept for today: the rank floor lets him start
+        out["just_added"] = True
     return out
 
 
@@ -74,6 +76,7 @@ def _league_part(
     plan: Plan,
     notes: list[Note],
     pace: dict | None,
+    added: Collection[str] = (),
 ) -> dict:
     if plan.choice is None:
         raise ValueError(f"plan for {league.league_id} has no choice point")
@@ -94,7 +97,7 @@ def _league_part(
     if plan.choice.slot_types:  # roto_margin: the slot types ahead of pace
         part["slot_types"] = list(plan.choice.slot_types)
     part.update(
-        candidates=[_candidate(rows[pid]) for pid in plan.choice.candidates if pid in rows],
+        candidates=[_candidate(rows[pid], added) for pid in plan.choice.candidates if pid in rows],
         fixed=[
             {"id": pid, "name": rows[pid].name if pid in rows else pid, "slot": slot}
             for pid, slot in plan.lineup.items()
@@ -108,11 +111,22 @@ def _league_part(
     return part
 
 
-def build_packet(items: list[PacketItem], now: datetime) -> dict:
-    """One packet for all leagues; plans without a choice point are skipped."""
+def build_packet(
+    items: list[PacketItem],
+    now: datetime,
+    added: Mapping[str, Collection[str]] | None = None,
+) -> dict:
+    """One packet for all leagues; plans without a choice point are skipped. ``added``:
+    league id -> the players an add kept for this date (``runner.agent_added``), each
+    marked ``just_added`` among the candidates."""
+    added = added or {}
     return {
         "generated_at": now.isoformat(),
-        "leagues": [_league_part(*item) for item in items if item[2].choice is not None],
+        "leagues": [
+            _league_part(*item, added=added.get(item[0].league_id, ()))
+            for item in items
+            if item[2].choice is not None
+        ],
     }
 
 

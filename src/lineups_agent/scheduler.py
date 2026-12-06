@@ -11,12 +11,14 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from lineups_agent.config import Config
+from lineups_agent.models import LeagueInfo
 from lineups_agent.paths import Account
 
 __all__ = [
     "Event",
     "EventKind",
     "Slate",
+    "effective_date",
     "evening",
     "fantasy_date",
     "next_watch",
@@ -54,6 +56,17 @@ class Event:
 def fantasy_date(now: datetime, tz: str) -> date:
     """Yahoo's fantasy date: the calendar date in ``tz`` (Pacific by default)."""
     return now.astimezone(ZoneInfo(tz)).date()
+
+
+def effective_date(league: LeagueInfo, fdate: date) -> date | None:
+    """The fantasy date an add made on ``fdate`` shows on the roster: that day in a
+    league whose roster changes take effect today, the next in one where they take
+    effect tomorrow. None for a weekly league (not supported)."""
+    if league.deadline == "today":
+        return fdate
+    if league.deadline == "tomorrow":
+        return fdate + timedelta(days=1)
+    return None
 
 
 def evening(cfg: Config) -> time:
