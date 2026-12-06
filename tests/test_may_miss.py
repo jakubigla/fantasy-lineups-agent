@@ -1333,6 +1333,7 @@ def test_a_past_negation_with_part_of_a_game_or_form_after_its_day_says_nothing(
         "Alex Fakename didn't play Saturday at Boston",
         "Alex Fakename didn't play tonight vs. the Celtics",
         "Alex Fakename didn't play in Saturday's loss to the Celtics per the coach",
+        "Alex Fakename didn't play again vs Boston tonight",
         "Alex Fakename doesn't play \u201ctonight\u201d",
     ],
 )
@@ -1340,22 +1341,65 @@ def test_a_past_negation_of_a_games_day_after_a_team_or_before_a_reason_says_he_
     assert said(text) == ["Alex Fakename"]
 
 
-@pytest.mark.parametrize("lead", may_miss.SPAN_LEAD_WORDS)
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "in",
+        "for",
+        "over",
+        "at",
+        "all",
+        "the",
+        "this",
+        "last",
+        "past",
+        "nearly",
+        "almost",
+        "a",
+        "an",
+        "single",
+        "straight",
+        "consecutive",
+        "long",
+        "nba",
+    ],
+)
 def test_each_span_lead_word_before_a_span_of_games_says_he_is_out(lead):
     assert said(f"Alex Fakename hasn't played {lead} games") == ["Alex Fakename"]
 
 
-@pytest.mark.parametrize("count", may_miss.COUNT_WORDS)
+@pytest.mark.parametrize(
+    "count", ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few"]
+)
 def test_each_count_word_last_says_he_is_out(count):
     assert said(f"Alex Fakename hasn't played in {count}") == ["Alex Fakename"]
 
 
-@pytest.mark.parametrize("span", may_miss.SPAN_WORDS)
+@pytest.mark.parametrize(
+    "span",
+    [
+        "game",
+        "games",
+        "day",
+        "days",
+        "week",
+        "weeks",
+        "month",
+        "months",
+        "season",
+        "year",
+        "series",
+        "while",
+        "time",
+    ],
+)
 def test_each_span_word_after_a_perfect_negation_says_he_is_out(span):
     assert said(f"Alex Fakename hasn't played in a {span}") == ["Alex Fakename"]
 
 
-@pytest.mark.parametrize("word", may_miss.REASON_WORDS)
+@pytest.mark.parametrize(
+    "word", ["because", "due", "following", "as", "per", "either", "and", "but", "so", "while"]
+)
 def test_each_reason_word_after_a_games_day_says_he_is_out(word):
     assert said(f"Alex Fakename didn't play tonight {word} of rest") == ["Alex Fakename"]
 
@@ -1383,6 +1427,8 @@ def test_a_place_after_a_games_day_with_its_article_says_he_is_out(text):
     "text",
     [
         "Alex Fakename doesn't play against the weekend",
+        "Alex Fakename didn't play at times tonight",
+        "Alex Fakename didn't play in tonight's rotation",
         "Alex Fakename hasn't played in a pinch",
     ],
 )
