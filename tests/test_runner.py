@@ -2144,9 +2144,9 @@ def test_a_retrys_detail_never_changes_what_is_sent_saved_or_re_read(
         else:  # the same pass with the retry's log call taken out
             real_detail = runner._Pass._detail
 
-            def detail(self, work, moves, kind="plan_detail"):
+            def detail(self, work, moves, kind="plan_detail", **kw):
                 if kind != "retry_detail":
-                    real_detail(self, work, moves, kind)
+                    real_detail(self, work, moves, kind, **kw)
 
             monkeypatch.setattr(runner._Pass, "_detail", detail)
         other_alerts = FakeAlerts()
@@ -2162,19 +2162,216 @@ def test_a_retrys_detail_never_changes_what_is_sent_saved_or_re_read(
         other.close()
 
 
-def test_what_landed_being_enough_sends_no_retry_and_logs_no_retry_detail(
-    store, notes, alerts, synthetic
-):
-    # y is healthy again on the re-read: the starter plays, so nothing is left to send.
+def landed_enough(store, notes, alerts, synthetic) -> tuple[SynSession, LeagueOutcome]:
+    """Yahoo keeps only p<->x of the first save, and y is healthy again on the re-read:
+    the starter plays, so nothing is left to send."""
     league = syn_league()
     store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
     landed = four_rows(p="PG", x="BN")
     *rest, y = landed.rows
     fresh = synthetic.add(replace(landed, rows=(*rest, replace(y, status=None))))
     session = SynSession(url(league), synthetic.add(four_rows()), [(fresh, "")])
-    o = only(run(session, [league], store, notes, alerts), "L1")
+    return session, only(run(session, [league], store, notes, alerts), "L1")
+
+
+def test_what_landed_being_enough_sends_no_retry_and_logs_no_retry_detail(
+    store, notes, alerts, synthetic
+):
+    session, o = landed_enough(store, notes, alerts, synthetic)
     assert len(session.submitted) == 1 and o.wrote
     assert events(store, "retry_detail") == [] and events(store, "retry_detail_failed") == []
+
+
+def test_what_landed_being_enough_logs_the_moves_yahoo_kept_beside_its_return(
+    store, notes, alerts, synthetic
+):
+    # The cockpit shows the card as partly on Yahoo: p<->x kept, q<->y not needed (#122).
+    landed_enough(store, notes, alerts, synthetic)
+    logged = store.events(SINCE, kinds=["plan_detail", "lineup_write", "landed_detail"])
+    assert [e["kind"] for e in logged] == ["plan_detail", "lineup_write", "landed_detail"]
+    assert len({e["at"] for e in logged}) == 1  # one pass
+    plan, first, kept = (e["payload"] for e in logged)
+    assert first["attempt"] == 1 and not first["verified"]
+    assert {(m["id"], m["to"]) for m in plan["moves"]} == {
+        ("p", "PG"),
+        ("x", "BN"),
+        ("q", "SG"),
+        ("y", "BN"),
+    }
+    assert {(m["id"], m["from"], m["to"]) for m in kept["moves"]} == {
+        ("p", "BN", "PG"),
+        ("x", "PG", "BN"),
+    }
+    rows = {r["id"]: (r["before"], r["after"], r["status"]) for r in kept["rows"]}
+    assert rows == {  # as the re-read shows them: y is healthy again
+        "p": ("BN", "PG", None),
+        "x": ("PG", "BN", "O"),
+        "q": ("BN", "BN", None),
+        "y": ("SG", "SG", None),
+    }
+    assert set(kept["reasons"]) == {"p", "x"}
+    assert kept["shadow"] is False and kept["league_name"] == "L1"
+    assert events(store, "landed_detail_failed") == []
+
+
+@pytest.mark.parametrize("logging", ["raises", "cannot_store", "absent"])
+def test_a_landed_detail_never_changes_what_is_sent_saved_or_re_read(
+    tmp_path, store, notes, alerts, synthetic, monkeypatch, logging
+):
+    session, o = landed_enough(store, notes, alerts, synthetic)
+    logged = _sends_saves_and_reads(store, alerts, session, o)
+    assert len(events(store, "landed_detail")) == 1 and len(session.submitted) == 1
+    other = StateStore(tmp_path / f"{logging}.db")
+    try:
+        if logging == "raises":  # the first plan's detail reads fine; the landed part's raises
+            real, calls = runner.reasons, []
+
+            def reasons(*args, **kwargs):
+                calls.append(1)
+                if len(calls) > 1:
+                    raise RuntimeError("no reasons")
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(runner, "reasons", reasons)
+        elif logging == "cannot_store":
+            real_log = other.log
+
+            def log(kind, payload, now):
+                if kind.startswith("landed_detail"):
+                    raise RuntimeError("database is locked")
+                real_log(kind, payload, now)
+
+            monkeypatch.setattr(other, "log", log)
+        else:  # the same pass with the landed part's log call taken out
+            real_detail = runner._Pass._detail
+
+            def detail(self, work, moves, kind="plan_detail", **kw):
+                if kind != "landed_detail":
+                    real_detail(self, work, moves, kind, **kw)
+
+            monkeypatch.setattr(runner._Pass, "_detail", detail)
+        other_alerts = FakeAlerts()
+        session, o = landed_enough(other, notes, other_alerts, synthetic)
+        assert _sends_saves_and_reads(other, other_alerts, session, o) == logged
+        assert events(other, "landed_detail") == [] and len(events(other, "plan_detail")) == 1
+        failed = events(other, "landed_detail_failed")
+        if logging == "raises":
+            assert [f["error"] for f in failed] == ["RuntimeError('no reasons')"]
+        else:
+            assert failed == []
+    finally:
+        other.close()
+
+
+def test_a_landed_detail_credits_no_move_to_claude_as_a_retrys_does(
+    store, notes, alerts, synthetic
+):
+    # Claude picked r over p; Yahoo kept r<->x only, and y is healthy again on the re-read
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "r": "BN", "x": "PG", "y": "SG"})
+
+    def page(r="BN", x="PG", y_status="O"):
+        return form_page(
+            [
+                make_row("p", ("PG", "BN"), slot="BN", tip="20:00", rank=1),
+                make_row("q", ("SG", "BN"), slot="BN", tip="20:00", rank=2),
+                make_row("r", ("PG", "BN"), slot=r, tip="20:00", rank=3),
+                make_row("x", ("PG", "BN"), slot=x, status="O", tip="20:00", rank=50),
+                make_row("y", ("SG", "BN"), slot="SG", status=y_status, tip="20:00", rank=60),
+            ],
+            {"PG": 1, "SG": 1, "BN": 3},
+        )
+
+    fresh = synthetic.add(page(r="PG", x="BN", y_status=None))
+    session = SynSession(url(league), synthetic.add(page()), [(fresh, "")])
+    run(session, [league], store, notes, alerts, adviser=FakeAdviser(store))
+    (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert plan["reasons"]["r"].startswith("Claude: picked him")
+    assert kept["reasons"] == {
+        "r": "plays vs SAC 20:00 (rank 3); fills in for x (out: O)",
+        "x": "out: O",
+    }
+
+
+def test_a_landed_details_rows_carry_the_re_reads_locks(store, notes, alerts, synthetic):
+    # y's game started between the read and the save: Yahoo kept p<->x, and y is locked in
+    # SG, so the re-plan can change nothing more (#124 C2)
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    landed = four_rows(p="PG", x="BN")
+    *rest, y = landed.rows
+    fresh = synthetic.add(replace(landed, rows=(*rest, replace(y, locked=True))))
+    session = SynSession(url(league), synthetic.add(four_rows()), [(fresh, "")])
+    run(session, [league], store, notes, alerts)
+    (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert {r["id"]: r["locked"] for r in plan["rows"]}["y"] is False
+    rows = {r["id"]: (r["before"], r["after"], r["locked"]) for r in kept["rows"]}
+    assert rows == {
+        "p": ("BN", "PG", False),
+        "x": ("PG", "BN", False),
+        "q": ("BN", "BN", False),
+        "y": ("SG", "SG", True),
+    }
+
+
+def landed_page(p="BN", q="BN", r="BN", x="PG", y="SG"):
+    return form_page(
+        [
+            make_row("p", ("PG", "BN"), slot=p, tip="20:00", rank=1),
+            make_row("q", ("SG", "BN"), slot=q, tip="20:00", rank=2),
+            make_row("r", ("PG", "BN"), slot=r, tip="20:00", rank=3),
+            make_row("x", ("PG", "BN"), slot=x, status="O", tip="20:00", rank=50),
+            make_row("y", ("SG", "BN"), slot=y, status="O", tip="20:00", rank=60),
+        ],
+        {"PG": 1, "SG": 1, "BN": 3},
+    )
+
+
+def test_an_owners_own_move_is_never_logged_as_a_kept_move_of_the_save(
+    store, notes, alerts, synthetic
+):
+    # the save sent p in for x and was rejected; the re-read shows the owner's own lineup,
+    # r in for x, which is enough (#124 C1)
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "r": "BN", "x": "PG", "y": "SG"})
+    fresh = synthetic.add(landed_page(q="SG", r="PG", x="BN", y="BN"))
+    session = SynSession(url(league), synthetic.add(landed_page()), [(fresh, "")])
+    run(session, [league], store, notes, alerts)
+    (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert ("p", "BN", "PG") in {(m["id"], m["from"], m["to"]) for m in plan["moves"]}
+    assert {(m["id"], m["from"], m["to"]) for m in kept["moves"]} == {
+        ("q", "BN", "SG"),
+        ("x", "PG", "BN"),
+        ("y", "SG", "BN"),
+    }
+    assert set(kept["reasons"]) == {"q", "x", "y"}
+    assert {r["id"]: r["after"] for r in kept["rows"]}["r"] == "PG"  # the roster as re-read
+
+
+def test_a_landed_moves_reasons_come_from_the_plan_that_was_sent(
+    store, notes, alerts, synthetic, monkeypatch
+):
+    # the kept moves are the sent plan's, on the page it was made on: that plan explains them
+    real, calls = runner.reasons, []
+
+    def reasons(page, plan, moves, answer, ctx):
+        calls.append((page, plan, moves))
+        return real(page, plan, moves, answer, ctx)
+
+    monkeypatch.setattr(runner, "reasons", reasons)
+    session, _ = landed_enough(store, notes, alerts, synthetic)
+    (first, landed) = calls
+    assert landed[0] is first[0] and landed[1] is first[1]  # the page read, the plan sent
+    assert slots_sent(session.submitted[0]) == dict(landed[1].lineup)
+    assert {(m.yahoo_id, m.to_slot) for m in landed[2]} == {("p", "PG"), ("x", "BN")}
+
+
+def test_a_retried_save_logs_no_landed_detail(store, notes, alerts, synthetic):
+    partial_retry(store, notes, alerts, synthetic)
+    assert events(store, "landed_detail") == [] and events(store, "landed_detail_failed") == []
 
 
 def test_an_invalid_replan_sends_no_retry_and_logs_no_retry_detail(store, notes, alerts, synthetic):

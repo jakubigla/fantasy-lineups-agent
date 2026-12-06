@@ -1026,6 +1026,89 @@ def test_a_retry_yahoo_rejected_too_keeps_the_plans_roster_and_moves(store):
     assert ("Player Y", "BN", "SG") in {(r.name, r.before, r.after) for r in card.rows}
 
 
+# The first save of four moves was rejected; the re-read found A's sit and B's start kept,
+# and the re-plan found nothing more to change (Y is locked in SG), so no second save went out
+# (#122). The re-read's rows say where each player is and his lock.
+LANDED_REASONS = {"101": "out: O", "102": "fills in for Player A (out: O)"}
+
+
+def landed(store, moves=(SIT, START), at=0) -> None:
+    """A plan of four moves, rejected; the re-read's detail of the moves Yahoo kept."""
+    log(store, "plan_detail", detail([SIT, START, SIT_X, START_Y], shadow=False))
+    write(store, 0, verified=False, moves=[SIT, START, SIT_X, START_Y])
+    kept = detail(list(moves), shadow=False)
+    kept["rows"] = [row(m) for m in (SIT, START)] + [
+        row({**m, "to": m["from"]}, locked=m is SIT_X, status="O" if m is SIT_X else None)
+        for m in (SIT_X, START_Y)
+    ]
+    kept["reasons"] = {i: r for i, r in LANDED_REASONS.items() if i in {m["id"] for m in moves}}
+    log(store, "landed_detail", kept, at)
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "wrote": True, "moves": []}, at)
+
+
+def test_a_rejected_save_whose_landed_part_was_enough_is_partly_on_yahoo(store):
+    landed(store)
+    v = build(store).leagues[0]
+    (card,) = v.lineup
+    assert card.outcome == "on_yahoo" and card.partial and not card.rejected
+    assert [(m.name, m.reason) for m in card.shown_moves] == [
+        ("Player A", "out: O"),
+        ("Player B", "fills in for Player A (out: O)"),
+    ]
+    assert [m.name for m in card.moves] == ["Player A", "Player B", "Player X", "Player Y"]
+    assert v.saves == ()  # the card covers its save
+
+
+def test_a_partly_saved_cards_roster_is_the_one_yahoo_kept(store):
+    # the plan's rows would fold X's sit and Y's start, which Yahoo did not keep
+    landed(store)
+    (card,) = build(store).leagues[0].lineup
+    assert sorted((r.name, r.before, r.after) for r in card.rows) == [
+        ("Player A", "PG", "BN"),
+        ("Player B", "BN", "PG"),
+        ("Player X", "SG", "SG"),
+        ("Player Y", "BN", "BN"),
+    ]
+
+
+def test_a_partly_saved_cards_roster_has_the_re_reads_locks_and_statuses(store):
+    # the plan's rows are the page read before the save: X neither locked nor out there
+    landed(store)
+    (card,) = build(store).leagues[0].lineup
+    x = next(r for r in card.rows if r.name == "Player X")
+    assert (x.after, x.locked, x.status) == ("SG", True, "O")
+
+
+def test_a_landed_detail_with_no_kept_move_leaves_the_card_rejected(store):
+    # Yahoo kept nothing and the re-read needed nothing: the plan was rejected, not saved
+    landed(store, moves=())
+    v = build(store).leagues[0]
+    (card,) = v.lineup
+    assert card.outcome == "rejected" and not card.partial and card.retried == ()
+    assert v.saves == ()
+
+
+def test_a_landed_detail_of_another_pass_is_not_this_cards(store):
+    landed(store, at=30)
+    (card,) = build(store).leagues[0].lineup
+    assert card.outcome == "rejected" and not card.partial and card.retried == ()
+
+
+def test_a_rejected_save_logged_before_122_still_reads_rejected(store):
+    log(store, "plan_detail", detail([SIT, START, SIT_X, START_Y], shadow=False))
+    write(store, 0, verified=False, moves=[SIT, START, SIT_X, START_Y])
+    log(store, "league_pass", {"league": "1001", "fdate": FD, "wrote": True, "moves": []})
+    (card,) = build(store).leagues[0].lineup
+    assert card.outcome == "rejected" and not card.partial
+    assert {(r.name, r.after) for r in card.rows} >= {("Player X", "BN"), ("Player Y", "SG")}
+
+
+def test_a_card_saved_after_a_retry_is_not_partly_saved(store):
+    replanned(store)
+    (card,) = build(store).leagues[0].lineup
+    assert card.outcome == "on_yahoo" and card.retried and not card.partial
+
+
 def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     write(store, 0, verified=False)
