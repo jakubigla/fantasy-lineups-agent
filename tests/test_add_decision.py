@@ -1075,4 +1075,7 @@ def test_an_add_over_a_window_he_has_no_game_in_is_refused():
         report=report,
     )
     assert decision.add is None
-    assert decision.problems == ("add w1 has no game in the window of Myles Turner's absence",)
+    assert decision.problems == (
+        NO_SOURCE,
+        "add w1 has no game in the window of Myles Turner's absence",
+    )

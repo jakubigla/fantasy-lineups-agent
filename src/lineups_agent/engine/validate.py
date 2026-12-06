@@ -217,6 +217,7 @@ def validate_add(
     An add whose candidate gains in an absence's window (``Candidate.windows``, #148) is judged
     over it: he must have a game in one of them, and, with a packet, a verified ``absence``
     source must cite one he has a game in (``NO_WINDOW_SOURCE``), on top of every other check.
+    An ``absence`` source backs no other add: for ``NO_SOURCE`` it counts only so.
 
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
@@ -242,19 +243,19 @@ def validate_add(
         problems.append(f"add {add} is out ({listed.status})")
     if any(r.yahoo_id == add for r in page.rows):
         problems.append(f"add {add} is already on the roster")
-    cited = check_sources(answer.sources, packet, answer.web) if packet is not None else ()
-    if packet is not None and not any(s.verified for s in cited):
-        problems.append(NO_SOURCE)
     chosen = next((c for c in candidates if c.agent.yahoo_id == add), None)
     spans = chosen.windows if chosen is not None else ()
     played = {w.window.event for w in spans if w.games}
+    cited = check_sources(answer.sources, packet, answer.web) if packet is not None else ()
+    # An absence's source backs only an add judged over its window, never another candidate.
+    backing = [s for s in cited if s.verified and (s.kind != "absence" or s.ref in played)]
+    if packet is not None and not backing:
+        problems.append(NO_SOURCE)
     if spans and not played:
         outs = ", ".join(f"{w.window.out}'s" for w in spans)
         problems.append(f"add {add} has no game in the window of {outs} absence")
-    elif played and packet is not None:
-        absences = {s.ref for s in cited if s.verified and s.kind == "absence"}
-        if not absences & played:
-            problems.append(NO_WINDOW_SOURCE)
+    elif played and packet is not None and not any(s.kind == "absence" for s in backing):
+        problems.append(NO_WINDOW_SOURCE)
 
     drop = answer.drop_id
     if drop is None:

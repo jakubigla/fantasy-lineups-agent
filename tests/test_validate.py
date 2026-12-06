@@ -480,10 +480,25 @@ FROM_ABSENCE = Source("absence", WINDOW_KEY, "UnderdogNBA: Starman out")
 
 
 def test_a_window_add_citing_its_absences_source_passes():
+    # The absence's source alone backs it: the report or the post, no other needed.
     answer = _answer(sources=(FROM_ABSENCE,))
     assert _check(answer, candidates=IN_WINDOW, packet=WINDOW_PACKET) == []
-    # The absence's source alone backs it: the report or the post, no other needed.
-    assert _check(answer, packet=WINDOW_PACKET) == []
+
+
+def test_an_absences_source_backs_no_add_but_one_over_its_window():
+    """A window's ref in the packet is no source for a candidate who is not judged over it."""
+    answer = _answer(sources=(FROM_ABSENCE,))
+    assert _check(answer, packet=WINDOW_PACKET) == [NO_SOURCE]  # Ware has no window
+    other = Window("may_miss:9002:2026-12-05", "Other Star", "MIL", NEXT, SAID)
+    elsewhere = (replace(CANDIDATES[0], windows=(CandidateWindow(other, NEXT),)),)
+    assert _check(answer, candidates=elsewhere, packet=WINDOW_PACKET) == [
+        NO_SOURCE,
+        NO_WINDOW_SOURCE,
+    ]
+    # With a post too, the add stands on the post; the window's own source is still missing.
+    both = _answer(sources=(FROM_POST, FROM_ABSENCE))
+    assert _check(both, packet=WINDOW_PACKET) == []
+    assert _check(both, candidates=elsewhere, packet=WINDOW_PACKET) == [NO_WINDOW_SOURCE]
 
 
 def test_a_window_add_with_no_source_of_its_absence_is_refused():
@@ -504,8 +519,10 @@ def test_a_window_add_with_no_source_of_its_absence_is_refused():
 def test_a_candidate_with_no_game_in_the_window_is_refused():
     idle = (replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, ()),)),)
     answer = _answer(sources=(FROM_ABSENCE,))
+    # The absence's source backs only a window he has a game in: no source at all here.
     assert _check(answer, candidates=idle, packet=WINDOW_PACKET) == [
-        "add w1 has no game in the window of Sam Starman's absence"
+        NO_SOURCE,
+        "add w1 has no game in the window of Sam Starman's absence",
     ]
     # The owner's own pair is held to it too: no packet, no source to check, but the games.
     assert _check(answer, candidates=idle, packet=None) == [
@@ -524,7 +541,10 @@ def test_a_window_add_must_cite_a_window_he_has_games_in():
     )
     packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": empty.event}]}
     idle = Source("absence", empty.event, "Other Star out")
-    assert _check(_answer(sources=(idle,)), candidates=both, packet=packet) == [NO_WINDOW_SOURCE]
+    assert _check(_answer(sources=(idle,)), candidates=both, packet=packet) == [
+        NO_SOURCE,
+        NO_WINDOW_SOURCE,
+    ]
     assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=both, packet=packet) == []
 
 

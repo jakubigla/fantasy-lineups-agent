@@ -4632,6 +4632,7 @@ def test_a_window_add_without_its_absences_source_or_with_no_game_in_it_is_refus
     (d,) = w2.run(yahoo, now=REPORT_AT).decisions  # no schedule kept: no game in the window
     assert d.decision.add is None
     assert d.decision.problems == (
+        NO_SOURCE,
         f"add {KUZMA} has no game in the window of Myles Turner's absence",
     )
 
