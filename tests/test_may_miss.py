@@ -787,3 +787,16 @@ def test_out_of_opening_a_sentence_says_nothing_of_the_player_after_it(text):
 
 def test_a_lead_word_after_the_sentence_opens_is_a_capital():
     assert said("Ben Madeup starts tonight, Doubtful he sees 30 minutes") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bucks injury report: Alex Fakename (out), Ben Madeup (questionable)",
+        "Alex Fakename (ankle) out, Ben Madeup (GTD)",
+        "Alex Fakename (ankle) - Out, Ben Madeup (knee) - Game Time Decision",
+        "ALEX FAKENAME (ANKLE) - OUT, BEN MADEUP (KNEE) - GAME-TIME DECISION",
+    ],
+)
+def test_a_teammates_status_in_parentheses_or_spelled_out_is_not_raised(text):
+    assert said(text) == ["Alex Fakename"]

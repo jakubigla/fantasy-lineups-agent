@@ -116,9 +116,10 @@ PLAYS_WORDS = (
     "probable",
     "upgraded",
 )
-# The report's statuses that say only he may not play: a part holding one, in any case, is more
-# than a name ("B (knee) - Questionable"), and says nothing of him.
-MAYBE_WORDS = ("questionable", "gtd")
+# The report's statuses that say only he may not play: a part holding one, in any case and in
+# parentheses or not, is more than a name ("B (knee) - Questionable", "B (GTD)", "B - Game Time
+# Decision"), and says nothing of him.
+MAYBE_WORDS = ("questionable", "gtd", "game time", "game-time")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 # Words right after "won't play" or "isn't playing" that make it about how he plays ("isn't
 # playing well", "can't play center"), not about a game, as any other word does ("won't play
@@ -200,9 +201,10 @@ _NOT_NAME_LEAD = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
 _LEADING = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])(?!\s+(?i:of)(?![\w'-]))")
 _NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
-# A word in lower case, other than those of a list or a name, or a status of ``MAYBE_WORDS``
-# in any case: a part without one is a name.
-_PLAIN_WORD = re.compile(rf"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]|(?i:{_words(MAYBE_WORDS)})")
+# A word in lower case, other than those of a list or a name, outside parentheses: a part
+# without one, and without one of ``MAYBE_WORDS``, is a name.
+_PLAIN_WORD = re.compile(r"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]")
+_MAYBE = re.compile(rf"(?i:{_words(MAYBE_WORDS)})")
 # A comma, or a parenthesis a comma inside doesn't cut ("(knee, Achilles)"); a ")" that closes
 # nothing opened before the comma ("B starts :)") is no parenthesis.
 _COMMA_OR_ASIDE = re.compile(r",|\([^()]*\)")
@@ -254,6 +256,11 @@ def _clauses(sentence: str) -> list[str]:
     return [sentence[a + 1 : b] for a, b in pairwise(ends)]
 
 
+def _bare(text: str) -> bool:
+    """Whether ``text`` is only a name, an item of a list ("Out: A, B")."""
+    return not _MAYBE.search(text) and not _PLAIN_WORD.search(_ASIDE.sub(" ", text))
+
+
 def _parts(sentence: str) -> list[str]:
     """``sentence`` cut at each comma outside parentheses, and before each word that starts a
     part of its own."""
@@ -289,7 +296,7 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
                 mine.setdefault(name, []).append(part)
         for name, own in mine.items():
             said = _says(_status(", ".join(own)))
-            if said is None and not _PLAIN_WORD.search(_ASIDE.sub(" ", " ".join(own))):
+            if said is None and _bare(" ".join(own)):
                 rest = [
                     p
                     for p, names in zip(parts, named, strict=True)
