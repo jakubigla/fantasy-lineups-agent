@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS verdicts (
 SETTINGS_KEY = "settings"
 VERDICT_KINDS = ("lineup", "add")
 VERDICTS = ("agree", "disagree")
+# The event kind of one league's decision in one adds watch pass (``adds_runner``): the
+# lineup passes read it too, for the players a live add kept today (``runner.agent_added``).
+ADDS_DECISION = "adds_decision"
 
 
 def watch_pages(account: Account) -> str:

@@ -608,17 +608,127 @@ def test_a_post_naming_a_player_in_full_and_by_surname_lists_him_once():
 @pytest.mark.parametrize(
     ("text", "linked"),
     [
-        ("Green scored 30 in the win", True),
-        ("GREEN SCORED 30", False),  # "SCORED" is capitalised: another person's name
-        ("OUT TONIGHT: GREEN", True),  # an all-caps post (#82)
+        ("Rockets win: Green scored 30", True),
+        ("ROCKETS: GREEN SCORED 30", False),  # "SCORED" is capitalised: another person's name
+        ("ROCKETS OUT TONIGHT: GREEN", True),  # an all-caps post
         ("jalen green scored 30", True),  # a full name in any case
         ("Rockets get the green light to rest everyone", False),
-        ("green scored 30", False),
+        ("Rockets win: green scored 30", False),
     ],
 )
 def test_a_surname_names_him_only_capitalised(text, linked):
     found = link_posts([post(text)], {"Jalen Green": "HOU"})
     assert bool(found) is linked
+
+
+# Every surname on the everyday-word list (``events._COMMON_WORDS``), as written.
+COMMON_WORDS = [
+    "Ball",
+    "Bane",
+    "Battle",
+    "Black",
+    "Bridges",
+    "Brooks",
+    "Brown",
+    "Castle",
+    "Coward",
+    "Curry",
+    "Dick",
+    "Fall",
+    "Fears",
+    "Fox",
+    "Garland",
+    "Gill",
+    "Grant",
+    "Graves",
+    "Green",
+    "Hall",
+    "Harden",
+    "Hardy",
+    "Holiday",
+    "Huff",
+    "Hunter",
+    "Lively",
+    "Love",
+    "Monk",
+    "Moody",
+    "Nickel",
+    "Peat",
+    "Porter",
+    "Post",
+    "Potter",
+    "Prince",
+    "Prosper",
+    "Queen",
+    "Reed",
+    "Sellers",
+    "Sharp",
+    "Small",
+    "Smart",
+    "Towns",
+    "Wade",
+    "Walker",
+    "Wells",
+    "White",
+    "Wolf",
+    "Young",
+]
+
+
+def test_the_everyday_word_list_is_the_one_tested_here():
+    assert {w.lower() for w in COMMON_WORDS} == events._COMMON_WORDS
+
+
+@pytest.mark.parametrize("word", COMMON_WORDS)
+def test_a_surname_that_is_an_everyday_word_names_him_only_with_his_team_named(word):
+    players = {f"Alan {word}": "TOR"}
+    assert link_posts([post(f"{word} slate: 9 games tonight")], players) == ()
+    assert link_posts([post(f"{word.upper()} SLATE TONIGHT: {word.upper()}")], players) == ()
+    [lp] = link_posts([post(f"Raptors: {word} (ankle) out")], players)
+    assert lp.players == (f"Alan {word}",)
+
+
+@pytest.mark.parametrize(
+    ("text", "linked"),
+    [
+        ("Holiday slate: 9 games tonight", ()),
+        ("Blazers: Holiday (ankle) out", ("Jrue Holiday",)),
+        ("Rockets: Holiday (ankle) out", ()),  # not his team
+        ("Jrue Holiday (ankle) out", ("Jrue Holiday",)),  # his full name, no team needed
+        ("JRUE HOLIDAY OUT TONIGHT", ("Jrue Holiday",)),
+        ("GREEN LIGHT FOR THE ROCKETS", ()),
+        ("OUT TONIGHT: GREEN", ()),
+        ("ROCKETS OUT TONIGHT: GREEN", ()),  # not his team
+        ("SUNS OUT TONIGHT: GREEN", ("Jalen Green",)),  # his own team
+        ("Hill (ankle) is out tonight", ("Alan Hill",)),  # not an everyday word
+    ],
+)
+def test_an_everyday_word_alone_never_names_its_lone_holder(text, linked):
+    players = {"Jrue Holiday": "POR", "Jalen Green": "PHX", "Alan Hill": "TOR"}
+    found = link_posts([post(text)], players)
+    assert (found[0].players if found else ()) == linked
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        # With P.J. Washington listed, a lone "Washington" may name the Wizards: an everyday
+        # word as a surname then names a Wizard, and nobody else.
+        (
+            "Washington: Young (ankle) out tonight",
+            {"P.J. Washington": "DAL", "Trae Young": "WAS"},
+            ("Trae Young",),
+        ),
+        (
+            "Washington: Young (ankle) out tonight",
+            {"P.J. Washington": "DAL", "Trae Young": "ATL"},
+            (),
+        ),
+        ("Young (ankle) out tonight", {"P.J. Washington": "DAL", "Trae Young": "WAS"}, ()),
+    ],
+)
+def test_an_everyday_word_names_its_holder_on_the_team_the_post_may_name(text, players, linked):
+    assert linked_players(text, players) == linked
 
 
 @pytest.mark.parametrize(

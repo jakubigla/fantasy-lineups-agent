@@ -133,7 +133,7 @@ from lineups_agent.signals.nba_history import (
 )
 from lineups_agent.signals.nba_live import NbaLive
 from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
-from lineups_agent.state import StateStore, watch_pages
+from lineups_agent.state import ADDS_DECISION, StateStore, watch_pages
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
@@ -179,7 +179,7 @@ TREND_STATE = "adds:trends"  # state DB key: the night's trend reads and what wa
 TREND_CALLS = "adds:trend_calls"  # state DB counter: trend-only add calls, per fantasy date
 TREND_CALLS_SPENT = "no add: today's add calls for trends alone are spent"
 PAGE_RESERVE = "page_reserve"  # a pass's result when the day's last pages are the lineups'
-DECISION = "adds_decision"  # event kind: one league's decision in one pass
+DECISION = ADDS_DECISION  # event kind: one league's decision in one pass
 INPUT_KEYS = ("events", "candidates", "droppable", "open_spot", "posts")  # its ``inputs``
 PASS = "adds_pass"  # event kind: one watch pass
 CRASH = "adds_crash"  # event kind: a watch pass that raised
@@ -564,7 +564,9 @@ def _trend_from(raw: dict) -> TrendPlayer:
 
 
 def _droppable_from(raw: dict) -> Droppable:
-    return Droppable(**{**raw, "until": _day(raw["until"])})
+    return Droppable(
+        **{**raw, "until": _day(raw["until"]), "shows_from": _day(raw.get("shows_from"))}
+    )
 
 
 def _answer_json(answer: AddAnswer | NoAnswer) -> dict:
@@ -1564,7 +1566,7 @@ class AddsWatcher:
         """Droppable upkeep after a whole-roster read: retire who left the team. Never
         raises: a broken droppable file must not stop a pass."""
         try:
-            gone = self._droppable.retire(league.league_id, [r.name for r in page.rows])
+            gone = self._droppable.retire(league.league_id, [r.name for r in page.rows], page.date)
         except Exception as e:  # noqa: BLE001 - upkeep is best effort
             log.warning("droppable upkeep failed for %s: %s", league.league_id, e)
             return

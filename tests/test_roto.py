@@ -717,6 +717,66 @@ def test_floor_sat_not_reported_without_open_slot(tmp_path):
     assert p.warnings == ()
 
 
+# --- a player the agent added today (#133) ------------------------------------------
+
+
+def test_agent_added_player_below_floor_fills_an_open_slot(tmp_path):
+    # A streamer ranked far below the floor (150), on BN with a game, one Util open.
+    rows = [
+        make_row("star", UTIL, slot="Util", tip="02:00", rank=40),
+        make_row("streamer", UTIL, tip="02:00", rank=266),
+    ]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG, added={"streamer"})
+    assert p.lineup == {"star": "Util", "streamer": "Util"}
+    assert not any(w.startswith("floor_sat") for w in p.warnings)
+    # Not added today: the floor sits him.
+    p = plan(tmp_path, rows, FLOOR_SLOTS, ON_PACE, lg=BIG)
+    assert p.lineup["streamer"] == "BN"
+    assert "floor_sat:streamer:150" in p.warnings
+
+
+def test_agent_added_player_takes_a_slot_held_by_a_player_who_cannot_play(tmp_path):
+    rows = [
+        make_row("out", UTIL, slot="Util", status="O", tip="02:00", rank=60),
+        make_row("streamer", UTIL, tip="02:00", rank=266),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=BIG, added={"streamer"})
+    assert p.lineup == {"out": "BN", "streamer": "Util"}
+
+
+def test_agent_added_player_never_takes_a_slot_ahead_of_pace(tmp_path):
+    rows = [make_row("streamer", UTIL, tip="02:00", rank=266)]
+    p = plan(tmp_path, rows, FLOOR_SLOTS, AHEAD, lg=BIG, added={"streamer"})
+    assert p.lineup == {"streamer": "BN"}
+    # Pace forbids Util only: an open PG on pace takes him.
+    rows = [make_row("streamer", ("PG", "Util", "BN"), tip="02:00", rank=266)]
+    slots = {"PG": 1, "Util": 1, "BN": 2}
+    gp = {"PG": (40, 82), "Util": (60, 82)}
+    p = plan(tmp_path, rows, slots, gp, lg=BIG, added={"streamer"})
+    assert p.lineup == {"streamer": "PG"}
+
+
+def test_agent_added_player_never_benches_a_starter_who_plays(tmp_path):
+    # The user's starter, below the floor himself, holds the one Util and plays.
+    rows = [
+        make_row("keegan", UTIL, slot="Util", tip="02:00", rank=221),
+        make_row("streamer", UTIL, tip="02:00", rank=266),
+    ]
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=BIG, added={"streamer"})
+    assert p.lineup == {"keegan": "Util", "streamer": "BN"}
+
+
+def test_agent_added_player_goes_by_form_among_bench_players(tmp_path):
+    # Exempt from the floor only: a better-ranked bench player still fills first.
+    rows = [
+        make_row("good", UTIL, tip="02:00", rank=140),
+        make_row("streamer", UTIL, tip="02:00", rank=266),
+    ]
+    lg = league(teams=200)  # one active slot: floor 150
+    p = plan(tmp_path, rows, {"Util": 1, "BN": 2}, ON_PACE, lg=lg, added={"streamer"})
+    assert p.lineup == {"good": "Util", "streamer": "BN"}
+
+
 def test_floor_relaxed_best_ranked_first_when_bench_is_full(tmp_path):
     rows = [
         make_row("a", UTIL, slot="Util", tip="02:00", rank=266),

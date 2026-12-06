@@ -142,7 +142,9 @@ def _sessions(cfg: Any, store: StateStore, blocks: daemon.GuardBlocks) -> Any:
 
 
 def _row(account: str, o: Any, name: str) -> list[str]:
-    moves = ", ".join(f"{m.name}: {m.from_slot}\u2192{m.to_slot}" for m in o.moves) or "-"
+    on_yahoo = [f"{m.name}: {m.from_slot}\u2192{m.to_slot} (on Yahoo)" for m in o.landed]
+    tried = [f"{m.name}: {m.from_slot}\u2192{m.to_slot}" for m in o.moves]
+    moves = ", ".join([*on_yahoo, *tried]) or "-"
     kept = len(o.kept.benched) + len(o.kept.started)
     ai = "claude" if o.used_claude else f"fallback ({o.fallback_reason or 'rules'})"
     return [

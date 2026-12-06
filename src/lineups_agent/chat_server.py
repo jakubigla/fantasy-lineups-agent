@@ -131,6 +131,7 @@ def remove_note(id: int) -> dict:
 def _droppable(e: Droppable) -> dict[str, Any]:
     d = asdict(e)
     d["until"] = e.until.isoformat() if e.until else None
+    d["shows_from"] = e.shows_from.isoformat() if e.shows_from else None
     return d
 
 
