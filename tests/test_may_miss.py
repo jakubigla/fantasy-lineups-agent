@@ -471,7 +471,18 @@ def said(text: str, regulars=MIL2) -> list[str]:
     return [m.player for m in update(posts=(post(text, PUBLISHED),), regulars=regulars)]
 
 
-@pytest.mark.parametrize("word", may_miss.PLAYS_WORDS)
+@pytest.mark.parametrize(
+    "word",
+    [
+        "will play",
+        "is playing",
+        "expected to play",
+        "cleared to play",
+        "available",
+        "probable",
+        "upgraded",
+    ],
+)
 def test_each_plays_word_says_he_plays_whatever_injury_the_sentence_names(word):
     assert said(f"Alex Fakename (ankle sprain) {word} Saturday") == []
 
@@ -511,7 +522,21 @@ def test_the_injury_reports_name_names_no_injury():
     assert said("Bucks injury report: Alex Fakename (ankle) questionable") == []
 
 
-@pytest.mark.parametrize("idiom", may_miss.IDIOMS)
+@pytest.mark.parametrize(
+    "idiom",
+    [
+        "fouled out",
+        "foul out",
+        "fouls out",
+        "time out",
+        "plays out",
+        "busted out",
+        "broke out",
+        "out of his",
+        "streamed out",
+        "stretching it out",
+    ],
+)
 def test_an_idioms_out_says_nothing(idiom):
     assert said(f"Alex Fakename {idiom} again") == []
 
@@ -569,7 +594,23 @@ def test_a_suffix_in_lower_case_still_leaves_his_part_only_his_name():
     assert said("Out: Fred Other, Ben Madeup jr.", regulars) == ["Ben Madeup Jr."]
 
 
-@pytest.mark.parametrize("word", may_miss.PART_WORDS)
+@pytest.mark.parametrize(
+    "word",
+    [
+        "with",
+        "while",
+        "so",
+        "if",
+        "when",
+        "after",
+        "but",
+        "because",
+        "since",
+        "until",
+        "though",
+        "although",
+    ],
+)
 def test_a_part_starting_with_a_word_of_its_own_is_the_player_it_names(word):
     assert said(f"Ben Madeup is a hold {word} Alex Fakename (ankle) is out") == ["Alex Fakename"]
 
