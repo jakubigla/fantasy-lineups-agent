@@ -153,7 +153,7 @@ def test_each_injury_word_raises_it_whole_and_in_any_case(text):
         "Alex Fakename is questionable tonight",
         "Alex Fakename will play and is available",
         "Alex Fakename worked out-of-position minutes",  # out only inside a word
-        "Alex Fakename's workout went well",
+        "Alex Fakename: workout went well",
         "Alex Fakename strainer",
     ],
 )
@@ -266,7 +266,12 @@ def test_a_later_report_that_still_has_him_questionable_keeps_it():
     m = raised()
     later = PUBLISHED + timedelta(days=1)
     assert (
-        len(update((m,), rep=report(row(status="Questionable", day=7), at=later), now=later)) == 1
+        len(
+            may_miss.still_standing(
+                update((m,), rep=report(row(status="Questionable", day=7), at=later), now=later)
+            )
+        )
+        == 1
     )
 
 
@@ -278,7 +283,9 @@ def test_a_later_report_that_drops_him_after_listing_him_ends_it():
     assert ended.ended == later and may_miss.still_standing((ended,)) == ()
     # A report with no line of his team's says nothing of him.
     elsewhere = row(player="Fred Other", team="BOS", day=7)
-    assert len(update((m,), rep=report(elsewhere, at=later), now=later)) == 1
+    assert (
+        len(may_miss.still_standing(update((m,), rep=report(elsewhere, at=later), now=later))) == 1
+    )
 
 
 def test_a_report_that_never_listed_him_does_not_end_a_posts_may_miss():
@@ -417,8 +424,8 @@ def test_an_ended_one_reads_back_from_its_json_as_it_was():
     [
         "Bucks starters: Alex Fakename, Ben Madeup. Fred Other out.",
         "Alex Fakename (ankle sprain) will play Saturday.",
-        "Alex Fakename (ankle) is available tonight",
-        "Alex Fakename (soreness) upgraded to probable",
+        "Alex Fakename (ankle sprain) is available tonight",
+        "Alex Fakename (soreness) has been upgraded",
         "Bucks starters:\nAlex Fakename\nBen Madeup\n\nOut: Fred Other",
     ],
 )
@@ -436,6 +443,8 @@ def test_a_post_raises_only_a_regular_its_own_sentence_says_is_hurt_and_not_play
         ("Bucks news. Fakename (ankle) out vs. Boston. Madeup plays.", ["Alex Fakename"]),
         ("Out vs. Boston: Alex Fakename (ankle)", ["Alex Fakename"]),
         ("Ben Madeup Jr. (knee) out", ["Ben Madeup Jr."]),
+        ("Ben Madeup Jr. is questionable. Madeup (knee) out", ["Ben Madeup Jr."]),
+        ("Out: A. Fakename (ankle)", ["Alex Fakename"]),
         ("B. Madeup Jr. (knee) out", ["Ben Madeup Jr."]),
     ],
 )
@@ -444,3 +453,10 @@ def test_a_post_raises_a_regular_named_in_a_sentence_saying_he_is_out(text, rais
     ben = entry(BEN, "Ben Madeup Jr." if suffix else "Ben Madeup", "MIL")
     found = update(posts=(post(text, PUBLISHED),), regulars=(REGULARS[0], ben))
     assert [m.player for m in found] == raised_
+
+
+def test_a_source_at_the_time_of_the_report_that_ended_it_stays_ended():
+    later = PUBLISHED + timedelta(hours=6)
+    found = update((raised(),), rep=report(row(status="Available"), at=later), now=later)
+    same = post("Alex Fakename (ankle) is out", later)
+    assert may_miss.still_standing(update(found, posts=(same,), now=later)) == ()

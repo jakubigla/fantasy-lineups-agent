@@ -4289,3 +4289,14 @@ def test_the_logged_may_misses_are_the_events_as_the_summary_and_cockpit_read_th
     (e,) = w.run(now=REPORT_AT).may_miss
     (logged,) = w.store.events(REPORT_AT - timedelta(days=1), [adds_runner.MAY_MISS])
     assert logged["payload"]["standing"] == [adds_runner._event_json(e)]
+
+
+def test_one_a_report_ended_is_kept_in_state_but_not_shown(home, quiet):
+    w = World(home)
+    turner_regular(w)
+    w.run(now=REPORT_AT)
+    (kept,) = json.loads(w.store.value(adds_runner.STANDING))
+    ended = {**kept, "ended": (REPORT_AT + timedelta(hours=1)).isoformat()}
+    w.store.set_value(adds_runner.STANDING, json.dumps([ended]))
+    assert w.run(now=REPORT_AT + timedelta(hours=2)).may_miss == ()
+    assert json.loads(w.store.value(adds_runner.STANDING)) == [ended]
