@@ -2361,6 +2361,31 @@ def test_an_owners_own_move_is_never_logged_as_a_kept_move_of_the_save(
     assert {r["id"]: r["after"] for r in kept["rows"]}["r"] == "PG"  # the roster as re-read
 
 
+def test_an_owners_move_of_a_row_the_save_asked_to_move_is_not_the_agents(
+    store, notes, alerts, synthetic
+):
+    # the save asks p and q into the two open slots; Yahoo keeps the owner's lineup instead,
+    # p and q each in the slot the save did not ask for, which is enough: a row counts as
+    # the agent's only where Yahoo holds it in a slot a save asked for
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    session = SynSession(url(league), synthetic.add(two_way_rows()), [(None, "")])
+    real_submit = session.submit_lineup
+
+    def submit(u, fields):
+        sent = slots_sent(fields)
+        other = {"PG": "SG", "SG": "PG"}
+        owners = two_way_rows(p=other[sent["p"]], q=other[sent["q"]], x="BN", y="BN")
+        session.script[0] = (synthetic.add(owners), "")
+        return real_submit(u, fields)
+
+    session.submit_lineup = submit
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and o.wrote
+    reported = {m[0] for m in _moved(o.moves) | _moved(o.landed)}
+    assert "p" not in reported and "q" not in reported
+
+
 def test_a_landed_moves_reasons_come_from_the_plan_that_was_sent(
     store, notes, alerts, synthetic, monkeypatch
 ):
