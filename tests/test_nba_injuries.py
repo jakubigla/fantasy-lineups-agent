@@ -279,6 +279,10 @@ IRVING = {**GAME, "team": "Dallas Mavericks", "player": "Irving, Kyrie", "status
         pytest.param(header_with((5.0, "Seq")), id="before Game Date"),
         pytest.param(header_with(without="Reason"), id="Reason missing"),
         pytest.param(header_with(without="Current"), id="Current Status renamed Status"),
+        pytest.param(
+            [(x, y, "ID" if w == "Name" else w) for x, y, w in header()],
+            id="Player Name renamed Player ID",  # as many words: still not the header
+        ),
     ],
 )
 def test_a_header_with_a_label_added_or_missing_is_no_table_header(labels):
