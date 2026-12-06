@@ -239,7 +239,8 @@ def _post_urls(packet: Mapping, texts: Iterable[str]) -> set[str]:
         ),
         *texts,
     ]
-    links = [m.rstrip(_TRAILING) for t in said if isinstance(t, str) for m in _URL.findall(t)]
+    found = [m for t in said if isinstance(t, str) for m in _URL.findall(t)]
+    links = [*found, *(m.rstrip(_TRAILING) for m in found)]  # its last ")" may be its own
     urls = (*_refs(packet, "posts", "url"), *links)
     return {b for u in urls if isinstance(u, str) and (b := _bare(u))}
 

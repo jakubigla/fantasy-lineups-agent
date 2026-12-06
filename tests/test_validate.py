@@ -637,6 +637,13 @@ def test_a_link_a_post_or_a_windows_source_holds_is_no_second_source():
     for end in ("\u201d", "*", "_", "\u2026", "\u2019"):
         held = _post_only(f"Sam Starman out \u201chttps://news.example.com/a%20b{end}")
         assert _check(cited, candidates=held, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE], end
+    # A link whose last character is its own.
+    film = "https://news.example.com/Foo_(film)"
+    fetched_film = _answer(
+        sources=(FROM_ABSENCE, Source("web", film, "out")), web=(WebRead("fetch", film),)
+    )
+    in_post = _post_only(f"Sam Starman out {film}")
+    assert _check(fetched_film, candidates=in_post, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
     # Percent-encoded in the post, plain where cited.
     plain_path = "https://news.example.com/a-b"
     fetched_plain = _answer(
