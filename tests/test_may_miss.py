@@ -1269,6 +1269,7 @@ def test_a_perfect_negation_over_a_span_of_games_says_he_is_out(text):
         "Alex Fakename hasn't played all season like he did tonight",
         "Alex Fakename hasn't played a single minute in the 4th this season",
         "Alex Fakename hasn't played in a pinch",
+        "Alex Fakename hasn't played in a Game 7 all season",
     ],
 )
 def test_a_perfect_negation_of_a_kind_of_game_or_part_of_one_says_nothing(text):

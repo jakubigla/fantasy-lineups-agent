@@ -421,8 +421,9 @@ def _reason(words: Sequence[str]) -> bool:
     """Whether ``words``, those right after a game's day, leave it a game he missed: a team
     (``_team``) or not, then nothing, "either", or a reason: one of ``REASON_WORDS`` with no
     "the" in its next two words and one of ``REST_WORDS`` in its next three ("because of rest",
-    "with a sore ankle", never "because of the rest"). Anything else makes it part of the game or how he played ("tonight in the 4th",
-    "tonight because of foul trouble", "tonight in Boston")."""
+    "with a sore ankle", never "because of the rest"). Anything else makes it part of the game
+    or how he played ("tonight in the 4th", "tonight because of foul trouble", "tonight in
+    Boston")."""
     low = [w.lower() for w in words[_team(words) :]]
     if not low or low == ["either"]:
         return True
@@ -430,8 +431,9 @@ def _reason(words: Sequence[str]) -> bool:
     return reason and any(w in REST_WORDS for w in low[1:4])
 
 
-# ponytail: precision first, as a post only gives a head start on the injury report. Not read
-# as an absence: a place ("tonight in Boston", "in a 118-102 loss"), a reason other than
+# ponytail: precision first, as a post only gives a head start on the injury report. A day
+# before an ellipsis reads as the end ("tonight… in the 4th", as on main). Not read as an
+# absence: a place ("tonight in Boston", "in a 118-102 loss"), a reason other than
 # ``REST_WORDS`` ("tonight with back spasms", "on a rest day"), a streak ("tonight for the second
 # straight game"), a clause ("tonight as he rests", "and is day to day"), "after tweaking his
 # ankle", "Saturday or Sunday", "the second night of a back-to-back" and "against his former
@@ -467,8 +469,9 @@ def _game_day(words: Sequence[str]) -> bool:
 # ponytail: a count without a span word ("in 3 straight", "in 3"), a part of the games ("in
 # four of the last five games") and a count in other forms ("in 2+ weeks") are no span.
 def _span(low: Sequence[str]) -> bool:
-    """Whether ``low`` (words in lower case) open with a span of games (``SPAN_SLOTS``) with
-    none of ``FORM_WORDS`` after it ("all season like he did tonight")."""
+    """Whether ``low`` (words in lower case) open with a span of games (``SPAN_SLOTS``), not a
+    numbered game ("in a Game 7"), with none of ``FORM_WORDS`` after it ("all season like he did
+    tonight")."""
     i = 0
     for slot in (*SPAN_SLOTS, None, STREAK_WORDS):
         word = low[i] if i < len(low) else ""
@@ -477,6 +480,8 @@ def _span(low: Sequence[str]) -> bool:
         return False
     if low[i] in ("while", "time") and low[i - 1 : i] not in (["a"], ["long"]):
         return False
+    if low[i + 1 : i + 2] != [] and low[i + 1].isdigit():
+        return False  # a numbered game: "in a Game 7 all season"
     return not any(f in FORM_WORDS for f in low[i + 1 :])
 
 
