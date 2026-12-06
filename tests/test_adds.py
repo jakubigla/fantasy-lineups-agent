@@ -108,6 +108,18 @@ def test_droppable_rows_are_the_lists_players_on_the_roster_weakest_first():
     assert [r.name for r in droppable_rows(page, listed)] == ["Unranked", "Weak", "Strong"]
 
 
+def test_droppable_rows_weigh_the_last_14_days_as_the_roto_planner_does():
+    # weakest is form_rank's mean of the season and last-14-days ranks: the season rank alone
+    # would call Slumping (season 150) the stronger, but his mean, 250, is weaker than 220
+    rows = [
+        replace(make_row("1", ["C"], rank=150, rank_l14=350), name="Slumping"),
+        replace(make_row("2", ["C"], rank=200, rank_l14=240), name="Steady"),
+    ]
+    page = make_page(rows, {"C": 1, "BN": 1})
+    listed = [entry("Steady"), entry("Slumping")]
+    assert [r.name for r in droppable_rows(page, listed)] == ["Slumping", "Steady"]
+
+
 def test_droppable_rows_use_the_preseason_rank_in_the_preseason_weeks():
     rows = [
         replace(make_row("1", ["C"], rank=100, rank_preseason=300), name="A"),

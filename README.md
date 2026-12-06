@@ -299,7 +299,8 @@ an hour Yahoo's Transaction Trends (one page: today's adds and drops across all 
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask
-Claude for at most one add (and one drop from that league's droppable list). A trending player
+Claude for at most one add (and one drop from that league's droppable list: Claude chooses
+which, the weakest by the roto planner's ranks preferred and listed first). A trending player
 is a candidate only where he is a free agent; a league hears of him again only once his adds
 have doubled. Decisions on trends alone take at most 2 of the day's add calls. Claude sees each
 add the league already got tonight next to the event it was made for, so a second backup for
