@@ -107,6 +107,23 @@ def test_discover_saves_each_leagues_standings_page_sanitized(tmp_path):
         assert "SECRET" not in page.read_text()
 
 
+@pytest.mark.parametrize("account", ["h2h", "bbm"])
+def test_discover_skips_the_standings_for_an_account_the_guard_denies_them(tmp_path, account):
+    """#134: the guard grants the standings view to roto alone, so discover for any other
+    account never asks for it (it would be a refused, alarming request) and saves the rest."""
+    session = FakeSession()
+    paths = discover(account, session, tmp_path, [("777", "4")], today=date(2026, 11, 26))
+    assert not any("standings" in u for u in session.urls)
+    assert {p.name for p in paths} == {
+        "home.html",
+        "settings_777.html",
+        "team_777.html",
+        "team_777_tomorrow.html",
+        "team_777_season.html",
+        "links_777.txt",
+    }
+
+
 def test_sanitize_cases_and_idempotent():
     raw = (
         '<input type="hidden" name="crumb" value="abc123">'

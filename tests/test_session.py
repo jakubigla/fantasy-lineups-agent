@@ -5373,3 +5373,78 @@ def test_a_bbm_load_of_a_logged_out_page_needs_login():
     )
     with pytest.raises(NeedsLogin, match="logged out of Basketball Monster"):
         session._load(BBM_DAILY, lambda: response)
+
+
+# -- the classic standings view (#134) ------------------------------------------------
+
+STANDINGS_VIEW = f"{BASE}/nba/51006/standings?opt_out=1"
+
+
+@pytest.mark.parametrize(
+    ("account", "request_", "sent"),
+    [
+        ("roto", _FakeRequest(STANDINGS_VIEW), ["fallback"]),
+        ("h2h", _FakeRequest(STANDINGS_VIEW), ["abort:blockedbyclient"]),
+        ("roto", _FakeRequest(STANDINGS_VIEW, frame=SUBFRAME), ["abort:blockedbyclient"]),
+        ("roto", _FakeRequest(STANDINGS_VIEW, resource_type="xhr"), ["abort:blockedbyclient"]),
+        ("roto", _FakeRequest(STANDINGS_VIEW + "&x=1"), ["abort:blockedbyclient"]),
+    ],
+    ids=["roto", "h2h", "iframe", "xhr", "other-query"],
+)
+def test_route_lets_the_standings_view_out_only_as_the_roto_pages_own_load(account, request_, sent):
+    """#134: the route hook hands the guard the session's account and the frame, so the
+    view leaves only as the roto session's top-frame document load; any other is refused
+    and alarming."""
+    blocked = []
+    session = BrowserSession(account, OWN, FAST, lambda *b: blocked.append(b))
+    assert route_once(session, request_) == sent
+    assert [b[3] for b in blocked] == ([] if sent == ["fallback"] else [True])
+
+
+def test_the_hop_guard_lets_the_standings_view_on_as_the_roto_pages_first_request():
+    session = BrowserSession("roto", OWN, FAST)
+    assert pause(first_request(STANDINGS_VIEW), session=session) == ([CONTINUE], [], [])
+    other = BrowserSession("roto", OWN, FAST)
+    assert pause(first_request(STANDINGS_VIEW, frame="IFRAME"), session=other)[0] == [FAIL]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        paused(STANDINGS_VIEW, network_id="n1"),  # a redirect to it
+        paused(STANDINGS_VIEW, hop=False),  # unrouted
+    ],
+    ids=["redirect", "unrouted"],
+)
+def test_a_hop_to_the_standings_view_is_refused_and_alarming(event):
+    """#134: no grant reaches a hop, so a redirect to the view, or an unrouted request for
+    it, is refused as the action pattern it is, as a redirect to the add page is."""
+    session = BrowserSession("roto", OWN, FAST)
+    methods, _, blocked = pause(event, session=session)
+    assert methods == [FAIL]
+    assert [b[2:] for b in blocked] == [
+        (
+            f"{'redirect' if 'redirectedRequestId' in event else 'unrouted'}: "
+            "action pattern 'opt_out'",
+            True,
+        )
+    ]
+
+
+def test_chromes_restart_of_the_standings_view_is_refused_as_a_hop():
+    """#134: only the armed add page has a restart grant. Chrome sending the view again
+    under its networkId (a Critical-CH answer) is judged as a hop and refused: the load
+    fails closed with a guard alert rather than leave ungranted."""
+    session = BrowserSession("roto", OWN, FAST)
+    assert pause(first_request(STANDINGS_VIEW), session=session)[0] == [CONTINUE]
+    methods, _, blocked = pause(restart(STANDINGS_VIEW), session=session)
+    assert methods == [FAIL]
+    assert [b[2] for b in blocked] == ["redirect: action pattern 'opt_out'"]
+
+
+def test_the_chain_check_refuses_a_redirect_to_the_standings_view():
+    session = BrowserSession("roto", OWN, FAST)
+    with pytest.raises(FetchFailed) as info:
+        session._check_redirects(get_chain(f"{BASE}/nba/51006/standings", STANDINGS_VIEW))
+    assert info.value.status_or_reason == UNSAFE_REDIRECT
+    session._check_redirects(get_chain(STANDINGS_VIEW))  # the view itself, no hop: passes

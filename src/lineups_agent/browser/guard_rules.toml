@@ -54,11 +54,12 @@ accounts = ["roto"]
 # byte for byte (no encoding, no other parameter, no fragment, no port), only as
 # the top-frame document navigation, for the accounts listed. The plain
 # /standings serves Live Standings, rendered by a script from a host the guard
-# denies, so it holds no data. The owner checked that ?opt_out=1 saves no
-# setting: after it, plain /standings still serves Live Standings in that
-# profile. Every other opt_out or opt_in request stays denied by action_patterns.
+# denies, so it holds no data. The owner checked in the roto profile that
+# ?opt_out=1 saves no setting: after it, plain /standings still serves Live
+# Standings there. h2h is not listed: nothing checked it there, and only the roto
+# adds read standings. Every other opt_out or opt_in stays denied by action_patterns.
 host = "basketball.fantasysports.yahoo.com"
-accounts = ["h2h", "roto"]
+accounts = ["roto"]
 
 [add_drop_post]
 # The one roster POST besides the lineup save (ADR 0002): Yahoo's add/drop form,

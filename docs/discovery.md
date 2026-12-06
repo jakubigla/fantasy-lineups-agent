@@ -296,8 +296,9 @@ the guard blocks, so it holds no standings. `?opt_out=1` (the page's "Turn off L
 link) serves the classic server-rendered standings. The owner checked in the roto profile that
 it saves no setting: plain `/standings` still served Live Standings after it (#151, #134).
 `action_patterns` denies every `opt_out` and `opt_in`; `[standings_get]` in `guard_rules.toml`
-lets out only this URL, byte for byte, as the top-frame document load of the `h2h` or `roto`
-account. `urls.standings` builds it and `lineups discover` saves it as `standings_{L}.html`.
+lets out only this URL, byte for byte, as the top-frame document load of the `roto` account
+(the profile where it was checked). `urls.standings` builds it and `lineups discover roto`
+saves it as `standings_{L}.html`; discover skips it for `h2h`.
 
 ## No-op lineup save (Step 4, approved by the user)
 
