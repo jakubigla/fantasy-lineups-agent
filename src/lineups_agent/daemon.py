@@ -879,7 +879,8 @@ class Daemon:
     def _roster_seen(self, league: LeagueInfo, page: TeamPage) -> None:
         """Droppable upkeep on every team page a lineup pass reads."""
         assert self._droppable is not None
-        for entry in self._droppable.retire(league.league_id, [r.name for r in page.rows]):
+        rows = [r.name for r in page.rows]
+        for entry in self._droppable.retire(league.league_id, rows, page.date):
             self._log(
                 "droppable_retired",
                 {"league": league.league_id, "player": entry.player, "id": entry.id},
@@ -989,12 +990,13 @@ class Daemon:
                     "shadow": False,
                 },
             )
-            # Moves count only once saved (in shadow: the would-be moves).
+            # Moves count only once saved (in shadow: the would-be moves); of a save
+            # that failed, those Yahoo holds anyway count and the rest are not saved.
             landed = o.wrote or o.shadow
             moves = [{"name": m.name, "from": m.from_slot, "to": m.to_slot} for m in o.moves]
-            if landed:
-                bucket = item["late_swaps"] if pregame else item["moves"]
-                bucket += [m for m in moves if m not in bucket]
+            on_yahoo = [{"name": m.name, "from": m.from_slot, "to": m.to_slot} for m in o.landed]
+            bucket = item["late_swaps"] if pregame else item["moves"]
+            bucket += [m for m in [*(moves if landed else []), *on_yahoo] if m not in bucket]
             if o.tips is not None:  # the page was read: this is the latest word
                 item["not_saved"] = [] if landed else moves
             labels = kept.setdefault((account, o.league_id), {})

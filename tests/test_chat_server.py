@@ -1,6 +1,7 @@
+import json
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -9,6 +10,7 @@ from helpers import ISAAC, VUCEVIC, WCJ, nba_game, nba_line, orlando_seasons
 from lineups_agent import chat_server as cs
 from lineups_agent import paths
 from lineups_agent.config import Limits
+from lineups_agent.engine.droppable import DroppableStore
 from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore
@@ -241,12 +243,21 @@ def test_droppable_set_list_remove_on_a_scratch_home(home):
         "added_by": "owner",
         "until": None,
         "seen": False,
+        "shows_from": None,
     }
     assert (home / ".local/share/fantasy-lineups-agent/droppable.json").exists()
     assert cs.list_droppable()["droppable"] == [r["droppable"]]
     assert cs.remove_droppable(1) == {"removed": True, "id": 1}
     assert cs.remove_droppable(1) == {"removed": False, "id": 1}
     assert cs.list_droppable()["droppable"] == []
+
+
+def test_an_agent_add_lists_the_day_the_roster_shows_him(home):
+    store = DroppableStore(paths.droppable_file())
+    store.mark_agent_added("1001", "Stream Guy", date(2026, 12, 5))
+    (listed,) = cs.list_droppable()["droppable"]
+    assert (listed["added_by"], listed["shows_from"]) == ("agent", "2026-12-05")
+    json.dumps(listed)  # plain JSON for the chat
 
 
 def test_set_droppable_until_resolves_to_the_fantasy_date(monkeypatch):

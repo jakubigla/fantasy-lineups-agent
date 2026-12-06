@@ -63,7 +63,7 @@ from lineups_agent.models import (
     Plan,
     TeamPage,
 )
-from lineups_agent.state import SETTINGS_KEY, StateStore
+from lineups_agent.state import ADDS_DECISION, SETTINGS_KEY, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
@@ -74,7 +74,7 @@ from lineups_agent.yahoo.parsers import (
     parse_team_page,
 )
 
-__all__ = ["LeagueOutcome", "load_leagues", "run_pass"]
+__all__ = ["LeagueOutcome", "agent_added", "load_leagues", "run_pass"]
 
 # Settings are cached in StateStore's answer cache under this input key (plus
 # the team id): one row per league and local day, no extra table.
@@ -123,6 +123,22 @@ class LeagueOutcome:
     names: Mapping[str, str] = field(default_factory=dict)
     # Kept manual benches the plan started anyway (nobody else could fill the slot).
     overridden: frozenset[str] = frozenset()
+    # Of a save that failed (``wrote`` false), the agent's moves Yahoo holds anyway;
+    # ``moves`` are then the rest of the last save sent, not on Yahoo.
+    landed: list[Move] = field(default_factory=list)
+
+
+def agent_added(store: StateStore, league_id: str, fdate: date, now: datetime) -> frozenset[str]:
+    """Yahoo ids a live adds watch pass added in ``league_id`` on fantasy date ``fdate`` and
+    saw kept (the re-read team page shows him): the roto rank floor lets each fill an open
+    slot that day (``plan_roto``'s ``added``, #133)."""
+    return frozenset(
+        p["add"]["id"]
+        for e in store.events(now - _EVENT_WINDOW, [ADDS_DECISION])
+        if (p := e["payload"]).get("saved")
+        and p.get("league") == league_id
+        and p.get("fdate") == fdate.isoformat()
+    )
 
 
 def _tips(page: TeamPage) -> tuple[datetime, ...]:
@@ -310,7 +326,8 @@ class _Written:
     problems: list[str]
     page: TeamPage  # the page and plan submitted last
     plan: Plan
-    moves: list[Move]  # what the pass reports: the moves sent last, or those Yahoo kept
+    moves: list[Move]  # what the pass reports: the moves on Yahoo, or of a failed save the rest
+    landed: list[Move]  # of a failed save, the agent's moves on Yahoo anyway
 
 
 def _baseline(lineup: Lineup, page: TeamPage, saved: Lineup | None, kept: KeptChoices) -> Lineup:
@@ -684,6 +701,7 @@ class _Pass:
                 claude_bench=bench,
                 pregame=t.pregame,
                 starters=starters,
+                added=agent_added(self.store, league.league_id, t.fdate, self.now),
             )
         except MissingRanks as exc:
             self._alert(
@@ -885,7 +903,7 @@ class _Pass:
         t, plan, page = work.target, work.plan, work.page
         lid, fdate = t.league.league_id, t.fdate
         problems = validate(page, plan.lineup)
-        moves, wrote = diff(page, plan.lineup), False
+        moves, wrote, landed = diff(page, plan.lineup), False, []
         idle, sits, alone = held_swaps(page), page.held_il, False
         if page.roster_illegal:
             # Nothing saves on an illegal page without the swaps that fix it: one
@@ -920,7 +938,7 @@ class _Pass:
             written = self._write(work)
             wrote, problems = written.wrote, written.problems
             page, plan = written.page, written.plan  # submitted last
-            moves = written.moves
+            moves, landed = written.moves, written.landed
         warnings = self._warn(t, page, plan)
         hand = plan.kept.benched | plan.kept.started
         outcome = LeagueOutcome(
@@ -938,6 +956,7 @@ class _Pass:
             overridden=frozenset(
                 w.split(":", 1)[1] for w in plan.warnings if w.startswith(f"{KEPT_OVERRIDE}:")
             ),
+            landed=landed,
         )
         self._record(outcome)
         idle_ids = {s.il_id for s in idle}
@@ -1057,21 +1076,31 @@ class _Pass:
         """Submit and verify on the response page. If that doesn't show the
         lineup, re-read the page: a save that landed is confirmed there;
         otherwise re-plan (moves that did land count as the agent's). When what
-        landed is enough, log its detail (``landed_detail``, read only) and stop, the
-        pass reporting only the moves of the save Yahoo kept;
+        landed is enough, log its detail (``landed_detail``, read only) and stop;
         else log the re-plan's (``retry_detail``, read only) and submit once more.
-        Every submit counts against the write cap."""
+        Every submit counts against the write cap. The pass reports, from the last
+        read, what Yahoo holds of the agent's moves across both saves; of a failed
+        save, also the rest of the last one sent."""
         t = work.target
         league, lid, fdate = t.league, t.league.league_id, t.fdate
         counter = f"writes:{lid}"
         cap = self.cfg.limits.writes_per_league_day
         page, plan, saved = work.page, work.plan, work.saved
         sent = (page, plan)  # the page and plan submitted last
+        asked: dict[str, set[str]] = {}  # every slot a save sent asked each moved row for
+        held: Lineup | None = None  # the lineup on Yahoo, as the last response or re-read shows
 
-        def done(wrote: bool, problems: list[str], kept: list[Move] | None = None) -> _Written:
+        def done(wrote: bool, problems: list[str]) -> _Written:
             last, last_plan = sent
-            moves = diff(last, last_plan.lineup) if kept is None else kept
-            return _Written(wrote, problems, last, last_plan, moves)
+            moves = diff(last, last_plan.lineup)
+            if held is None:  # nothing sent
+                return _Written(wrote, problems, last, last_plan, moves, [])
+            # a row Yahoo holds in a slot either save asked for it is the agent's move
+            on_yahoo = [m for m in diff(work.page, held) if m.to_slot in asked.get(m.yahoo_id, ())]
+            if wrote:
+                return _Written(wrote, problems, last, last_plan, on_yahoo, [])
+            rest = [m for m in moves if held.get(m.yahoo_id) != m.to_slot]
+            return _Written(wrote, problems, last, last_plan, rest, on_yahoo)
 
         for attempt in (1, 2):
             used = self.store.count(counter, fdate)
@@ -1093,6 +1122,8 @@ class _Pass:
                 return done(False, [f"same lineup rejected twice for {fdate}; not sent again"])
             self.store.bump(counter, fdate)
             sent = (page, plan)
+            for m in diff(page, plan.lineup):
+                asked.setdefault(m.yahoo_id, set()).add(m.to_slot)
             failure: FetchFailed | None = None
             try:
                 result = self.session.submit_lineup(t.url, form_fields(page, plan.lineup))
@@ -1114,8 +1145,10 @@ class _Pass:
             if verified:
                 self._save(t, _baseline(plan.lineup, page, saved, plan.kept))
                 self._remember(t, work.starters, plan.lineup)
+                held = lineup_of(response)  # a row locked before it moved is not a move
                 return done(True, [])
             fresh = self._read(t)
+            held = lineup_of(fresh)
             if _holds(page, plan.lineup, fresh):  # it landed after all
                 self._log(
                     "lineup_write_confirmed",
@@ -1152,7 +1185,7 @@ class _Pass:
                 landed = replace(work, page=page, plan=plan, rules=None)
                 kept = _landed(page, plan.lineup, fresh_plan.lineup)
                 self._detail(landed, kept, "landed_detail", read=fresh)
-                return done(True, [], kept)  # the pass reports what Yahoo kept
+                return done(True, [])  # the pass reports what Yahoo kept
             # rules=None: the re-plan has no rules plan of its own page to tell Claude's
             # choices by, so no retry move is credited to Claude
             redo = replace(work, page=fresh, plan=fresh_plan, rules=None)
@@ -1175,6 +1208,7 @@ class _Pass:
                 "league": outcome.league_id,
                 "fdate": outcome.fdate.isoformat(),
                 "moves": _moves_json(outcome.moves),
+                "landed": _moves_json(outcome.landed),
                 "wrote": outcome.wrote,
                 "shadow": outcome.shadow,
                 "problems": outcome.problems,

@@ -60,8 +60,10 @@ def test_leagues_are_isolated(tmp_path):
 
 def test_agent_added_player_joins_the_list_without_expiry(tmp_path):
     store = DroppableStore(tmp_path / "d.json")
-    entry = store.mark_agent_added("1001", "Stream Guy")
-    assert entry == Droppable(1, "1001", "Stream Guy", "agent", None, seen=True)  # on the team
+    entry = store.mark_agent_added("1001", "Stream Guy", NOV_30)
+    assert entry == Droppable(
+        1, "1001", "Stream Guy", "agent", None, seen=True, shows_from=NOV_30
+    )  # on the team
     assert store.droppable("1001", date(2027, 4, 1)) == [entry]
     assert store.droppable("2002", NOV_30) == []
 
@@ -70,7 +72,7 @@ def test_same_player_in_a_league_is_replaced_in_place_not_duplicated(tmp_path):
     store = DroppableStore(tmp_path / "d.json")
     first = store.add("1001", "Luka Dončić", NOV_30, until=DEC_1)
     store.add("2002", "Luka Doncic", NOV_30)
-    again = store.mark_agent_added("1001", "luka doncic")
+    again = store.mark_agent_added("1001", "luka doncic", NOV_30)
     assert again.id == first.id and (again.added_by, again.until) == ("agent", None)
     assert store.droppable("1001", DEC_2) == [again]
     assert len(store.all(NOV_30)) == 2
@@ -82,7 +84,7 @@ def test_league_must_be_an_id_and_player_is_required(tmp_path):
     with pytest.raises(ValueError, match="league"):
         store.add("roto", "A B", NOV_30)
     with pytest.raises(ValueError, match="league"):
-        store.mark_agent_added("", "A B")
+        store.mark_agent_added("", "A B", NOV_30)
     with pytest.raises(ValueError, match="player"):
         store.add("1001", "  ", NOV_30)
     assert not (tmp_path / "d.json").exists()
@@ -100,6 +102,7 @@ def test_names_are_stored_trimmed_and_the_file_is_plain_json(tmp_path):
                 "added_by": "owner",
                 "until": "2026-12-01",
                 "seen": False,
+                "shows_from": None,
             }
         ],
         "next_id": 2,
@@ -138,14 +141,14 @@ def test_a_droppable_player_traded_away_is_retired_and_reacquiring_him_does_not_
     store = DroppableStore(tmp_path / "d.json")
     wolf = store.add("1001", "Danny Wolf", NOV_30)
     other = store.add("2002", "Danny Wolf", NOV_30)  # another league keeps its own entry
-    assert store.retire("1001", ["Some One", "danny wolf"]) == []  # on the team: seen
+    assert store.retire("1001", ["Some One", "danny wolf"], NOV_30) == []  # on the team: seen
     assert store.droppable("1001", NOV_30) == [
         Droppable(wolf.id, "1001", "Danny Wolf", "owner", None, True)
     ]
-    gone = store.retire("1001", ["Some One"])  # traded away
+    gone = store.retire("1001", ["Some One"], NOV_30)  # traded away
     assert [e.id for e in gone] == [wolf.id]
     assert store.droppable("1001", NOV_30) == []
-    assert store.retire("1001", ["Some One", "Danny Wolf"]) == []  # re-acquired
+    assert store.retire("1001", ["Some One", "Danny Wolf"], NOV_30) == []  # re-acquired
     assert store.droppable("1001", NOV_30) == []
     assert store.droppable("2002", NOV_30) == [other]
 
@@ -153,25 +156,25 @@ def test_a_droppable_player_traded_away_is_retired_and_reacquiring_him_does_not_
 def test_a_listed_player_never_seen_on_the_roster_stays_listed(tmp_path):
     store = DroppableStore(tmp_path / "d.json")
     later = store.add("1001", "Joins Tomorrow", NOV_30)
-    assert store.retire("1001", ["Some One"]) == []
+    assert store.retire("1001", ["Some One"], NOV_30) == []
     assert store.droppable("1001", NOV_30) == [later]
 
 
 def test_upkeep_writes_only_when_something_changed(tmp_path, monkeypatch):
     store = DroppableStore(tmp_path / "d.json")
     store.add("1001", "Danny Wolf", NOV_30)
-    store.retire("1001", ["Danny Wolf"])
+    store.retire("1001", ["Danny Wolf"], NOV_30)
     saves = []
     monkeypatch.setattr(store, "_save", lambda *a: saves.append(a))
-    store.retire("1001", ["Danny Wolf"])
+    store.retire("1001", ["Danny Wolf"], NOV_30)
     assert saves == []
 
 
 def test_replacing_an_entry_keeps_that_he_was_seen(tmp_path):
     store = DroppableStore(tmp_path / "d.json")
     store.add("1001", "Danny Wolf", NOV_30)
-    store.retire("1001", ["Danny Wolf"])
-    assert store.mark_agent_added("1001", "Danny Wolf").seen is True
+    store.retire("1001", ["Danny Wolf"], NOV_30)
+    assert store.mark_agent_added("1001", "Danny Wolf", NOV_30).seen is True
 
 
 def test_a_file_written_before_upkeep_reads_as_never_seen(tmp_path):
@@ -191,14 +194,14 @@ def test_a_file_written_before_upkeep_reads_as_never_seen(tmp_path):
 
 def test_a_player_listed_while_on_the_team_and_traded_before_any_read_is_retired(tmp_path):
     store = DroppableStore(tmp_path / "d.json")
-    store.retire("1001", ["Danny Wolf", "Other Guy"])  # the last roster read
+    store.retire("1001", ["Danny Wolf", "Other Guy"], NOV_30)  # the last roster read
     listed = store.add("1001", "danny  WOLF", NOV_30)
     assert listed.seen is True
     assert store.add("1001", "Future Guy", NOV_30).seen is False  # not on the team: kept
     assert store.add("2002", "Danny Wolf", NOV_30).seen is False  # another league's roster
-    gone = store.retire("1001", ["Other Guy"])  # traded away
+    gone = store.retire("1001", ["Other Guy"], NOV_30)  # traded away
     assert [e.player for e in gone] == ["danny  WOLF"]
-    store.retire("1001", ["Other Guy", "Danny Wolf"])  # re-acquired
+    store.retire("1001", ["Other Guy", "Danny Wolf"], NOV_30)  # re-acquired
     assert [e.player for e in store.droppable("1001", NOV_30)] == ["Future Guy"]
     assert json.loads((tmp_path / "d.json").read_text())["rosters"]["1001"] == [
         "danny wolf",
@@ -208,8 +211,8 @@ def test_a_player_listed_while_on_the_team_and_traded_before_any_read_is_retired
 
 def test_a_new_roster_alone_is_written(tmp_path):
     store = DroppableStore(tmp_path / "d.json")
-    store.retire("1001", ["Danny Wolf"])
-    store.retire("1001", ["Danny Wolf", "New Guy"])
+    store.retire("1001", ["Danny Wolf"], NOV_30)
+    store.retire("1001", ["Danny Wolf", "New Guy"], NOV_30)
     assert store.add("1001", "New Guy", NOV_30).seen is True
 
 
@@ -220,3 +223,40 @@ def test_replacing_an_entry_seen_before_rosters_were_kept_keeps_it_seen(tmp_path
         json.dumps({"droppable": [{**entry, "until": None, "seen": True}], "next_id": 2})
     )
     assert DroppableStore(path).add("1001", "Danny Wolf", NOV_30, until=DEC_1).seen is True
+
+
+# --- an agent add in a league whose roster changes take effect tomorrow (#135) ----------------
+
+
+def test_an_agent_add_outlasts_the_read_of_a_day_before_he_shows_and_retires_after(tmp_path):
+    path = tmp_path / "d.json"
+    store = DroppableStore(path)
+    added = store.mark_agent_added("1001", "Stream Guy", DEC_1)  # saved on Nov 30, shows Dec 1
+    assert added.shows_from == DEC_1 and added.seen is True
+    assert DroppableStore(path).all(NOV_30) == [added]  # kept in the file
+    assert store.retire("1001", ["Some One"], NOV_30) == []  # today's page can't show him
+    assert store.droppable("1001", NOV_30) == [added]
+    gone = store.retire("1001", ["Some One"], DEC_1)  # the next day's page without him
+    assert [e.id for e in gone] == [added.id] and store.droppable("1001", DEC_1) == []
+
+
+def test_an_agent_add_shown_the_next_day_retires_on_a_later_page_without_him(tmp_path):
+    store = DroppableStore(tmp_path / "d.json")
+    added = store.mark_agent_added("1001", "Stream Guy", DEC_1)
+    assert store.retire("1001", ["Stream Guy"], DEC_1) == []  # shown as expected
+    assert store.retire("1001", ["Some One"], NOV_30) == []  # an earlier day re-read
+    assert [e.id for e in store.retire("1001", ["Some One"], DEC_2)] == [added.id]
+
+
+def test_an_agent_add_that_shows_today_retires_on_todays_page_without_him(tmp_path):
+    store = DroppableStore(tmp_path / "d.json")
+    added = store.mark_agent_added("1001", "Stream Guy", NOV_30)
+    assert [e.id for e in store.retire("1001", ["Some One"], NOV_30)] == [added.id]
+
+
+def test_the_owner_listing_an_agent_add_keeps_the_day_he_shows(tmp_path):
+    store = DroppableStore(tmp_path / "d.json")
+    store.mark_agent_added("1001", "Stream Guy", DEC_1)
+    listed = store.add("1001", "Stream Guy", NOV_30)
+    assert (listed.added_by, listed.shows_from) == ("owner", DEC_1)
+    assert store.retire("1001", ["Some One"], NOV_30) == []
