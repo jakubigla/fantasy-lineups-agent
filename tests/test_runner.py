@@ -2258,6 +2258,37 @@ def test_a_landed_detail_never_changes_what_is_sent_saved_or_re_read(
         other.close()
 
 
+def test_a_landed_detail_credits_no_move_to_claude_as_a_retrys_does(
+    store, notes, alerts, synthetic
+):
+    # Claude picked r over p; Yahoo kept r<->x only, and y is healthy again on the re-read
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "r": "BN", "x": "PG", "y": "SG"})
+
+    def page(r="BN", x="PG", y_status="O"):
+        return form_page(
+            [
+                make_row("p", ("PG", "BN"), slot="BN", tip="20:00", rank=1),
+                make_row("q", ("SG", "BN"), slot="BN", tip="20:00", rank=2),
+                make_row("r", ("PG", "BN"), slot=r, tip="20:00", rank=3),
+                make_row("x", ("PG", "BN"), slot=x, status="O", tip="20:00", rank=50),
+                make_row("y", ("SG", "BN"), slot="SG", status=y_status, tip="20:00", rank=60),
+            ],
+            {"PG": 1, "SG": 1, "BN": 3},
+        )
+
+    fresh = synthetic.add(page(r="PG", x="BN", y_status=None))
+    session = SynSession(url(league), synthetic.add(page()), [(fresh, "")])
+    run(session, [league], store, notes, alerts, adviser=FakeAdviser(store))
+    (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert plan["reasons"]["r"].startswith("Claude: picked him")
+    assert kept["reasons"] == {
+        "r": "plays vs SAC 20:00 (rank 3); fills in for x (out: O)",
+        "x": "out: O",
+    }
+
+
 def test_a_retried_save_logs_no_landed_detail(store, notes, alerts, synthetic):
     partial_retry(store, notes, alerts, synthetic)
     assert events(store, "landed_detail") == [] and events(store, "landed_detail_failed") == []
