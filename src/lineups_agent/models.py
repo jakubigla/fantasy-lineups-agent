@@ -358,6 +358,9 @@ class MayMiss:
     source: MissSource  # the latest source that raised it
     listed: bool  # a report has listed him Out or Doubtful since it was raised
     missed: tuple[str, ...]  # the game ids of his team's final games he has missed since
+    # When a report ended it (its publication time); None while it stands. Kept ``DAYS``, so a
+    # source no later than that report (a post the night still holds) raises it no more.
+    ended: datetime | None = None
 
 
 @dataclass(frozen=True)

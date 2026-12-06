@@ -517,7 +517,7 @@ def _games(n: int) -> str:
 
 
 def miss_reason(m: MayMiss) -> str:
-    """A ``may_miss``'s line for Claude, the summary and the cockpit: its latest source (the
+    """A ``may_miss``'s line for the summary and the cockpit: its latest source (the
     report's time, Eastern, with his status and reason there; or the post's account, id and
     text) and his games missed."""
     s = m.source

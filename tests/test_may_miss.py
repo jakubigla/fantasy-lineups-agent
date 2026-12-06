@@ -258,7 +258,8 @@ def test_a_report_after_a_post_marks_it_listed_and_keeps_it():
 def test_a_later_report_that_clears_him_ends_it(status):
     m = raised()
     later = PUBLISHED + timedelta(days=1)
-    assert update((m,), rep=report(row(status=status, day=7), at=later), now=later) == ()
+    (ended,) = update((m,), rep=report(row(status=status, day=7), at=later), now=later)
+    assert ended.ended == later and may_miss.still_standing((ended,)) == ()
 
 
 def test_a_later_report_that_still_has_him_questionable_keeps_it():
@@ -273,7 +274,8 @@ def test_a_later_report_that_drops_him_after_listing_him_ends_it():
     m = raised()
     later = PUBLISHED + timedelta(days=1)
     teammate = row(player="Fred Other", day=7)
-    assert update((m,), rep=report(teammate, at=later), now=later) == ()
+    (ended,) = update((m,), rep=report(teammate, at=later), now=later)
+    assert ended.ended == later and may_miss.still_standing((ended,)) == ()
     # A report with no line of his team's says nothing of him.
     elsewhere = row(player="Fred Other", team="BOS", day=7)
     assert len(update((m,), rep=report(elsewhere, at=later), now=later)) == 1
@@ -343,7 +345,7 @@ def test_its_event_has_the_maps_backups_then_the_owners_hints_and_its_source():
 
 def test_a_posts_event_names_the_post_and_a_first_game_missed():
     at = datetime(2026, 12, 5, 5, 37, tzinfo=UTC)
-    (m,) = update(posts=(post("Ben Madeup (back)\nis out", at),), now=at)
+    (m,) = update(posts=(post("Ben Madeup (back)  is\tout", at),), now=at)
     (e,) = may_miss_events((replace(m, missed=("g1",)),), REGULARS, ())
     assert e.reason == (
         "may miss his team's next games, 1 game missed; post 2129087793553117328 by "
@@ -355,3 +357,90 @@ def test_a_posts_event_names_the_post_and_a_first_game_missed():
 
 def test_one_with_no_entry_in_the_map_is_no_event():
     assert may_miss_events((raised(),), (entry(BEN, "Ben Madeup", "DAL"),), ()) == ()
+
+
+# --- fix round 1 (#157) -------------------------------------------------------------------------
+
+
+def test_one_pass_with_the_report_and_a_later_post_keeps_the_first_time_and_listed():
+    """One pass's sources count in time order, whatever order they come in."""
+    p = post("Alex Fakename (ankle) is out", PUBLISHED + timedelta(hours=2))
+    (m,) = update(rep=report(row()), posts=(p,), now=PUBLISHED + timedelta(hours=2))
+    assert m.since == PUBLISHED and m.listed and m.source.kind == "post"
+
+
+def test_its_event_keeps_its_key_while_a_later_source_stands_it_on_the_next_night():
+    m = raised()
+    (first,) = may_miss_events((m,), REGULARS, ())
+    later = PUBLISHED + timedelta(days=1, hours=2)
+    (m2,) = update((m,), posts=(post("Alex Fakename (ankle) is out again", later),), now=later)
+    (second,) = may_miss_events((m2,), REGULARS, ())
+    assert m2.source.at == later and second.key == first.key == f"may_miss:{ALEX}:2026-12-06"
+
+
+def test_a_kept_post_does_not_bring_back_one_a_report_dropped():
+    """R1 lists him Out; a post after it; R2 drops him. The night's passes still hold the post
+    and the cached R2: it stays ended. A post after R2 raises it afresh."""
+    m = raised()
+    p = post("Alex Fakename (ankle) is out tonight", PUBLISHED + timedelta(hours=1))
+    (m,) = update((m,), posts=(p,), now=PUBLISHED + timedelta(hours=1))
+    assert m.listed and m.source.kind == "post"
+    r2 = report(row(player="Fred Other"), at=PUBLISHED + timedelta(hours=6))
+    now = PUBLISHED + timedelta(hours=6)
+    found = update((m,), rep=r2, posts=(p,), now=now)
+    assert may_miss.still_standing(found) == ()
+    later = now + timedelta(minutes=30)
+    again = update(found, rep=r2, posts=(p,), now=later)
+    assert may_miss.still_standing(again) == () and again == found
+    fresh = post("Alex Fakename re-aggravated it, out", now + timedelta(hours=1))
+    (back,) = update(again, rep=r2, posts=(p, fresh), now=later + timedelta(hours=1))
+    assert back.ended is None and back.since == fresh.posted_at and not back.listed
+
+
+def test_an_ended_one_is_forgotten_after_fourteen_days():
+    later = PUBLISHED + timedelta(hours=6)
+    found = update((raised(),), rep=report(row(status="Available"), at=later), now=later)
+    assert len(update(found, now=later + timedelta(days=14) - timedelta(seconds=1))) == 1
+    assert update(found, now=later + timedelta(days=14)) == ()
+
+
+def test_an_ended_one_reads_back_from_its_json_as_it_was():
+    later = PUBLISHED + timedelta(hours=6)
+    (ended,) = update((raised(),), rep=report(row(status="Available"), at=later), now=later)
+    assert may_miss.from_json(may_miss.to_json(ended)) == ended
+    (e,) = may_miss_events(may_miss.still_standing((raised(), ended)), REGULARS, ())
+    assert e.reason.startswith("may miss")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bucks starters: Alex Fakename, Ben Madeup. Fred Other out.",
+        "Alex Fakename (ankle sprain) will play Saturday.",
+        "Alex Fakename (ankle) is available tonight",
+        "Alex Fakename (soreness) upgraded to probable",
+        "Bucks starters:\nAlex Fakename\nBen Madeup\n\nOut: Fred Other",
+    ],
+)
+def test_a_post_raises_only_a_regular_its_own_sentence_says_is_hurt_and_not_playing(text):
+    regs = (*REGULARS[:1], entry(BEN, "Ben Madeup", "MIL"))
+    assert update(posts=(post(text, PUBLISHED),), regulars=regs) == ()
+
+
+@pytest.mark.parametrize(
+    "text, raised_",
+    [
+        ("Bucks starters: Ben Madeup. Alex Fakename out.", ["Alex Fakename"]),
+        ("Bucks: Alex Fakename will play! Ben Madeup is out.", ["Ben Madeup"]),
+        ("Bucks: Alex Fakename starts; Ben Madeup (ankle) out", ["Ben Madeup"]),
+        ("Bucks news. Fakename (ankle) out vs. Boston. Madeup plays.", ["Alex Fakename"]),
+        ("Out vs. Boston: Alex Fakename (ankle)", ["Alex Fakename"]),
+        ("Ben Madeup Jr. (knee) out", ["Ben Madeup Jr."]),
+        ("B. Madeup Jr. (knee) out", ["Ben Madeup Jr."]),
+    ],
+)
+def test_a_post_raises_a_regular_named_in_a_sentence_saying_he_is_out(text, raised_):
+    suffix = "Jr." in text
+    ben = entry(BEN, "Ben Madeup Jr." if suffix else "Ben Madeup", "MIL")
+    found = update(posts=(post(text, PUBLISHED),), regulars=(REGULARS[0], ben))
+    assert [m.player for m in found] == raised_
