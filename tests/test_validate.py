@@ -548,10 +548,12 @@ OWN_POST = "https://x.com/UnderdogNBA/status/2129087793553117328"
 LINK_IN_POST = "https://short.example.net/AbCdEf123"
 
 
-def _second(url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET) -> list[str]:
+def _second(
+    url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET, found: str | None = None
+) -> list[str]:
     """The problems of an add over a post-only window citing its absence and ``url`` as a
-    page, which a search in the call returned."""
-    searched = (WebRead("search", url, "Sam Starman"),)
+    page, which a search in the call returned (as ``found``, when given)."""
+    searched = (WebRead("search", url if found is None else found, "Sam Starman"),)
     answer = _answer(sources=(FROM_ABSENCE, Source("web", url, "Starman out")), web=searched)
     return _check(answer, candidates=_post_only(text), packet=packet)
 
@@ -657,6 +659,63 @@ def test_a_page_whose_url_holds_a_backslash_is_no_second_source(url):
     """#166, guard-reviewer and verifier V3: urlsplit reads a host past the backslash, a
     browser opens x.com."""
     assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def _verified_padded(url: str) -> list[str]:
+    """``_second`` for ``url`` when the search returned it as ``normalize_url`` reads it,
+    which verifies it."""
+    found = normalize_url(url)
+    assert found is not None
+    (source,) = check_sources((Source("web", url, ""),), {}, (WebRead("search", found),))
+    assert source.verified, repr(url)
+    return _second(url, packet=NO_POST_PACKET, found=found)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        " https://x.com/beat/status/1",
+        "\thttps://x.com/beat/status/1",
+        "\nhttps://twitter.com/beat/status/1",
+        "\x00https://x.com/beat/status/1",
+        "\x1fhttps://x.com/beat/status/1",
+        "\u3000https://x.com/beat/status/1",
+        "\xa0https://x.com/beat/status/1",
+        " https://www.threads.net/@beat/post/1",
+        " https://t.co/AbCdEf123",
+        "ht\ttps://x.com/beat/status/1",
+        "https\n://x.com/beat/status/1",
+        "h\rttps://x.com/beat/status/1",
+        "https:/\t/x.com/beat/status/1",
+        "https://x.com/beat/status/1 ",
+    ],
+)
+def test_a_post_hosts_page_padded_or_split_by_whitespace_is_no_second_source(url):
+    """#166, verifier V1: urlsplit strips or drops these, so the search's URL verifies it."""
+    assert _verified_padded(url) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "\u3000https://news.example.com/a",
+        "https://news.example.com/a\tb",
+        "https://news.example.com/a b",
+        "https://news.example.com/a\x00b",
+        "https://news.example.com/a\x9bb",  # a C1 control
+    ],
+)
+def test_a_page_whose_url_holds_whitespace_or_a_control_is_no_second_source(url):
+    """#166, verifier V1: what a browser and urlsplit may read apart is no page of its own."""
+    assert _verified_padded(url) == [NO_SECOND_SOURCE]
+
+
+def test_a_packet_posts_url_padded_with_whitespace_still_excludes_its_page():
+    """#166, verifier V1: the post's URL is read the way normalize_url reads it."""
+    beat = "https://news.example.com/beat/status/9"
+    for padded in (" " + beat, "\t" + beat, "ht\ttps://news.example.com/beat/status/9"):
+        packet = {**NO_POST_PACKET, "posts": [{"url": padded, "untrusted_text": "y"}]}
+        assert _second(beat, packet=packet) == [NO_SECOND_SOURCE], repr(padded)
 
 
 def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():

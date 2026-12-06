@@ -1,6 +1,7 @@
 """Last checks: before a lineup is posted to Yahoo, and on an add Claude chose."""
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -73,8 +74,6 @@ _TRAILING = ".,;:!?)]}\"'*_\u201d\u2019\u2026"
 _URL = re.compile(
     r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?", re.IGNORECASE
 )
-# A URL that names its scheme; any other is a bare host and path, whatever its query holds.
-_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -232,13 +231,21 @@ def check_sources(
 def _bare(url: str) -> str | None:
     """``url`` as one page however it is linked: https, the host alone (no user, port,
     trailing dot or leading www.) in lower case, the path unquoted, no trailing slash, query
-    or fragment."""
-    normal = normalize_url(url if _SCHEME.match(url) else f"https://{url}")
+    or fragment. Read as ``normalize_url`` reads it, or
+    as a link without its scheme when it can't, whatever its query holds."""
+    normal = normalize_url(url) or normalize_url(f"https://{url}")
     if normal is None:
         return None
     parts = urlsplit(normal)
     host = (parts.hostname or "").rstrip(".").removeprefix("www.")
     return urlunsplit(("https", host, unquote(parts.path).rstrip("/"), "", ""))
+
+
+def _unsure(url: str) -> bool:
+    """Whether a browser and ``urlsplit`` may read ``url`` as different pages: it holds a
+    backslash (a browser's path, ``urlsplit``'s host end), whitespace or a control
+    character (``urlsplit`` strips some and drops others), anywhere."""
+    return any(c == "\\" or c.isspace() or unicodedata.category(c) == "Cc" for c in url)
 
 
 def _on_post_host(bare: str) -> bool:
@@ -269,11 +276,11 @@ def second_source(sources: Sequence[Source], packet: Mapping, texts: Iterable[st
     in ``packet``, not on a post host (``POST_HOSTS``), and no link any post or window source
     (or ``texts``, the windows' sources in full) holds, with its scheme or without. Compared
     bare (``_bare``): scheme, host case, user, port, a trailing dot, www., percent-encoding,
-    a trailing slash, the query and the fragment aside. A URL with a backslash is none: a
-    browser reads it as a path, ``urlsplit`` as the host's end, so its host is unsure."""
+    a trailing slash, the query and the fragment aside. A URL ``_unsure`` holds is none
+    (#166): whitespace, a control character or a backslash leaves its host unsure."""
     posted = _post_urls(packet, texts)
     return any(
-        "\\" not in s.ref
+        not _unsure(s.ref)
         and (b := _bare(s.ref)) is not None
         and not _on_post_host(b)
         and b not in posted
