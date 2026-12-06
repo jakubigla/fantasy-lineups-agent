@@ -4,6 +4,7 @@ no headers, pagination tokens removed); no network."""
 import io
 import json
 import logging
+import re
 import urllib.error
 import urllib.parse
 from datetime import UTC, date, datetime, timedelta
@@ -25,7 +26,8 @@ from lineups_agent.signals.x_api import (
     XSettings,
     parse_posts,
     read_token,
-    search_query,
+    search_queries,
+    spend,
 )
 from lineups_agent.state import StateStore
 
@@ -160,19 +162,89 @@ def test_posts_before_since_are_dropped(store, token_file):
 # --- filtered search ---------------------------------------------------------------------
 
 
-def test_search_query_holds_the_accounts_and_the_keywords():
-    assert search_query(["ShamsCharania", "UnderdogNBA"], KEYWORDS) == (
+def test_search_queries_hold_the_accounts_and_the_keywords():
+    assert search_queries(["ShamsCharania", "UnderdogNBA"], KEYWORDS) == [
         '(from:ShamsCharania OR from:UnderdogNBA) (out OR questionable OR "will play" OR '
         '"say return") -is:retweet -is:reply'
-    )
+    ]
 
 
-def test_search_query_refuses_no_keywords_and_a_query_over_the_limit():
+def test_a_keyword_that_is_not_a_plain_word_is_quoted():
+    assert search_queries(["UnderdogNBA"], ("X-rays", "won't", "MRI", "day-to-day")) == [
+        '(from:UnderdogNBA) ("X-rays" OR "won\'t" OR MRI OR "day-to-day") -is:retweet -is:reply'
+    ]
+
+
+def test_search_queries_refuse_no_keywords_and_one_keyword_over_the_limit():
     with pytest.raises(SourceError, match="no filter keywords"):
-        search_query(["UnderdogNBA"], ("", ' " '))
-    many = tuple(f"keyword{n}" for n in range(60))
+        search_queries(["UnderdogNBA"], ("", ' " '))
     with pytest.raises(SourceError, match=f"over {QUERY_LIMIT}"):
-        search_query(["UnderdogNBA"], many)
+        search_queries(["UnderdogNBA"], ("k" * QUERY_LIMIT,))
+
+
+def test_a_query_of_exactly_the_limit_is_one_query():
+    base = len(search_queries(["UnderdogNBA"], ("k",))[0]) - 1
+    exact = ("k" * (QUERY_LIMIT - base),)
+    assert [len(q) for q in search_queries(["UnderdogNBA"], exact)] == [QUERY_LIMIT]
+    two = ("a", "b" * (QUERY_LIMIT - base - len(" OR a")))
+    assert [len(q) for q in search_queries(["UnderdogNBA"], two)] == [QUERY_LIMIT]
+
+
+def test_keywords_past_the_limit_are_split_in_order_over_full_queries():
+    many = tuple(f"keyword{n:02d}" for n in range(60))  # 60 x 13 characters with " OR "
+    queries = search_queries(["UnderdogNBA", "ShamsCharania"], many)
+    head = "(from:UnderdogNBA OR from:ShamsCharania) ("
+    assert len(queries) == 2 and all(q.startswith(head) for q in queries)
+    assert all(len(q) <= QUERY_LIMIT for q in queries)
+    assert [w for q in queries for w in re.findall(r"keyword\d\d", q)] == list(many)
+    # The first is as full as it can be: one keyword more would pass the limit.
+    assert len(queries[0]) + len(" OR keyword00") > QUERY_LIMIT
+
+
+def test_accounts_too_many_for_one_keyword_are_split_too():
+    handles = [f"account{n:02d}_news" for n in range(30)]  # 30 x 26 characters with " OR "
+    queries = search_queries(handles, ("out", "contusion"))
+    assert len(queries) == 2 and all(len(q) <= QUERY_LIMIT for q in queries)
+    assert [h for q in queries for h in re.findall(r"from:(\w+)", q)] == handles
+    assert all(q.endswith("(out OR contusion) -is:retweet -is:reply") for q in queries)
+
+
+# The post #87 is about: UnderdogNBA, 5 Dec 2026, 05:37 UTC.
+IRVING = (
+    "May: Kyrie Irving suffered a back contusion after diving into the stands for a loose "
+    "ball. Irving had 16 PTS on 6-19 FG in 30 MIN tonight."
+)
+OLD_KEYWORDS = (  # the defaults before #87
+    *("out", "questionable", "doubtful", "probable", "injury", "injured"),
+    *("return", "returns", "returning", "start", "starts", "starting"),
+    *("available", "will play"),
+)
+
+
+def x_matches(query: str, author: str, text: str) -> bool:
+    """Whether X's recent search would return the post, as docs.x.com's "Build a query"
+    says: a ``from:`` of its author, and a keyword (a quoted phrase: its words in a row) among
+    the post's words, case aside."""
+    froms, terms = re.fullmatch(r"\((.*?)\) \((.*)\) -is:retweet -is:reply", query).groups()
+    if author.lower() not in {f.removeprefix("from:").lower() for f in froms.split(" OR ")}:
+        return False
+    words = re.findall(r"[a-z0-9_']+", text.lower())
+    for term in terms.split(" OR "):
+        want = re.findall(r"[a-z0-9_']+", term.strip('"').lower())
+        if any(words[i : i + len(want)] == want for i in range(len(words))):
+            return True
+    return False
+
+
+def test_the_irving_post_matches_one_of_the_default_queries_each_within_the_limit():
+    adds = AddsConfig()
+    queries = search_queries(adds.x_filtered_accounts, tuple(adds.x_filter_keywords))
+    assert queries and all(len(q) <= QUERY_LIMIT for q in queries)
+    assert any(x_matches(q, "UnderdogNBA", IRVING) for q in queries)
+    # What #87 saw: the vocabulary before held no word of it, so X never returned it.
+    (before,) = search_queries(adds.x_filtered_accounts, OLD_KEYWORDS)
+    assert not x_matches(before, "UnderdogNBA", IRVING)
+    assert not any(x_matches(q, "SomeoneElse", IRVING) for q in queries)
 
 
 def test_the_news_accounts_are_read_through_one_filtered_search(store, token_file):
@@ -303,12 +375,55 @@ def test_a_search_author_unknown_to_the_cache_keeps_its_id(store, token_file):
 def test_a_query_too_long_is_logged_and_never_sent(store, token_file, caplog):
     known(store, UnderdogNBA=UNDERDOG)
     t = Transport()
-    many = tuple(f"keyword{n}" for n in range(60))
+    too_long = ("k" * QUERY_LIMIT,)
     with caplog.at_level(logging.WARNING):
-        posts = x_api(store, token_file, t, filtered_accounts=("UnderdogNBA",), keywords=many)
+        posts = x_api(store, token_file, t, filtered_accounts=("UnderdogNBA",), keywords=too_long)
         assert posts.latest(SINCE) == ()
     assert t.requests == []
     assert len(caplog.records) == 1 and "over 512" in caplog.text
+
+
+SPLIT = tuple(f"keyword{n:02d}" for n in range(60))  # two queries for one account
+
+
+def test_each_split_query_is_a_read_of_its_own_counted_and_its_posts_kept_once(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    t = Transport(SEARCH, SEARCH)  # X returns the same ten posts to both
+    source = x_api(store, token_file, t, filtered_accounts=("UnderdogNBA",), keywords=SPLIT)
+    posts = source.latest(SINCE)
+    calls = t.calls()
+    assert [path for path, _ in calls] == ["/2/tweets/search/recent"] * 2
+    queries = [params["query"] for _, params in calls]
+    assert queries == search_queries(["UnderdogNBA"], SPLIT) and len(set(queries)) == 2
+    assert len(posts) == 10  # each post once
+    assert store.count(POSTS, DEC) == 20  # billed as returned: both reads count
+    assert [store.value(f"x:since:search:{q}") for q in queries] == [NEWEST, NEWEST]
+    assert source.health == SourceHealth("X", "ok", 10)
+
+
+def test_a_split_query_past_the_budget_is_not_read(store, token_file):
+    known(store, UnderdogNBA=UNDERDOG)
+    # $19.85 spent: room for one read's worst case ($0.125); its 10 posts leave none for the next.
+    store.bump(POSTS, DEC, by=3970)
+    t = Transport(SEARCH, SEARCH)
+    source = x_api(store, token_file, t, filtered_accounts=("UnderdogNBA",), keywords=SPLIT)
+    assert len(source.latest(SINCE)) == 10
+    assert len(t.requests) == 1
+    assert source.health == SourceHealth("X", "off", 10, "monthly budget reached")
+
+
+def test_spend_counts_this_months_reads_at_the_configured_prices(store):
+    store.bump(POSTS, DEC, by=240)
+    store.bump(USERS, DEC, by=5)
+    store.bump(POSTS, date(2026, 11, 1), by=999)  # last month's
+    adds = AddsConfig(x_monthly_budget_usd=20.0)
+    assert spend(store, adds, NOW) == {
+        "month": "2026-12",
+        "posts": 240,
+        "users": 5,
+        "spent_usd": 1.25,  # 240 x $0.005 + 5 x $0.010
+        "budget_usd": 20.0,
+    }
 
 
 # --- user ids ----------------------------------------------------------------------------

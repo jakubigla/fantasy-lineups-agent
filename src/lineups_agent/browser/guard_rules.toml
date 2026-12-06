@@ -30,6 +30,10 @@ action_patterns = [
     "transaction",
     "cancel",
     "propose",
+    # The standings page's "Turn off Live Standings" link (?opt_out=1) changes a Yahoo
+    # setting, a GET though it is (#151); opt_in, its likely opposite, too.
+    "opt_out",
+    "opt_in",
 ]
 
 [add_page_get]

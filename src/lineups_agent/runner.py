@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import json
 import os
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field, replace
@@ -315,8 +316,8 @@ class _Work:
     saved: Lineup | None  # None in shadow mode
     starters: frozenset[str]  # the user's lineup on the page (user_starters)
     plan: Plan
-    # The plan before any IL hold: it offers Claude a returning player the rules
-    # would sit, on BN, so Claude may start him (``_asked``).
+    # The plan before any IL hold, offering Claude each returning player the rules
+    # would sit, so Claude may start him (``_asked``, ``_offered``).
     first: Plan
     answer: AdviceAnswer | None = None
     fallback_reason: str | None = None
@@ -425,6 +426,53 @@ def _held_alone(held: Sequence[ILSwap], moves: Sequence[Move]) -> bool:
     """``moves`` are only the rows of ``held`` swaps (and there is a move)."""
     rows = {s.out_id for s in held} | {s.il_id for s in held}
     return bool(moves) and all(m.yahoo_id in rows for m in moves)
+
+
+def _offered(plans: Sequence[tuple[Plan, TeamPage]]) -> Plan:
+    """The plan before any IL hold, its choice point offering too each returning
+    player a later plan's swap brings to BN as a candidate: with more players back
+    from IL than out, the first plan swaps in only the first in page order."""
+    first = plans[0][0]
+    if first.choice is None:
+        return first
+    offered = list(first.choice.candidates)
+    for plan, page in plans[1:]:
+        if plan.choice is not None:
+            offered += [
+                s.il_id
+                for s in find_swaps(page)
+                if s.il_id in plan.choice.candidates and s.il_id not in offered
+            ]
+    return replace(first, choice=replace(first.choice, candidates=tuple(offered)))
+
+
+def _fills(page: TeamPage, plan: Plan) -> Counter[str]:
+    """``plan``'s active places held by a player who plays, by slot."""
+    return Counter(
+        plan.lineup[r.yahoo_id]
+        for r in page.rows
+        if r.game is not None
+        and r.status not in OUT_STATUSES
+        and _is_active(plan.lineup.get(r.yahoo_id))
+    )
+
+
+def _no_worse(
+    held: TeamPage, then: Plan, page: TeamPage, plan: Plan, bench: Collection[str]
+) -> bool:
+    """``then``, the plan on ``held`` (``page`` with swaps held), starts each player
+    ``find_swaps`` swaps in there, as many as on ``page``, so it makes as many IL
+    swaps as ``plan`` (a player who starts has left IL, and his out player taken
+    his place there); fills every active place ``plan`` fills; and starts no player
+    in ``bench`` (Claude's) whom ``plan`` does not."""
+    swaps = find_swaps(held)
+    fills, was = _fills(held, then), _fills(page, plan)
+    return (
+        len(swaps) >= len(find_swaps(page))
+        and all(_is_active(then.lineup.get(s.il_id)) for s in swaps)
+        and all(fills[slot] >= n for slot, n in was.items())
+        and all(_is_active(plan.lineup.get(p)) for p in bench if _is_active(then.lineup.get(p)))
+    )
 
 
 def _plays(page: TeamPage, yahoo_id: str) -> bool:
@@ -622,7 +670,7 @@ class _Pass:
         starters = user_starters(lineup_of(page), self.store.latest_fills(lid, fdate))
         plans = self._plans(t, page, saved, None, starters)
         plan, page = plans[-1]
-        return _Work(t, page, saved, starters, plan, plans[0][0])
+        return _Work(t, page, saved, starters, plan, _offered(plans))
 
     def _plan(
         self,
@@ -653,16 +701,57 @@ class _Pass:
         starters: frozenset[str],
     ) -> list[tuple[Plan, TeamPage]]:
         """``_plan``'s plans in turn, with their pages: the first holds nothing, each
-        next one holds the swaps the one before would sit, the last is ``_plan``'s."""
+        next one holds the swaps the one before would sit, or, once none sits, the
+        swap of a returning player Claude's answer ranks below another, when that
+        plan is no worse (``_preferred``); the last is ``_plan``'s."""
         page = replace(page, held_il=frozenset())
-        plans: list[tuple[Plan, TeamPage]] = []
-        while True:
-            plan = self._plan_view(t, page, saved, answer, starters)
-            plans.append((plan, page))
+        plan = self._plan_view(t, page, saved, answer, starters)
+        plans = [(plan, page)]
+        while not page.roster_illegal:
             sits = frozenset(s.il_id for s in find_swaps(page) if plan.lineup.get(s.il_id) == BENCH)
-            if page.roster_illegal or not sits:
-                return plans
-            page = replace(page, held_il=page.held_il | sits)
+            if sits:
+                page = replace(page, held_il=page.held_il | sits)
+                plan = self._plan_view(t, page, saved, answer, starters)
+            else:
+                pick = self._preferred(t, page, plan, saved, answer, starters) if answer else None
+                if pick is None:
+                    break
+                plan, page = pick
+            plans.append((plan, page))
+        return plans
+
+    def _preferred(
+        self,
+        t: _Target,
+        page: TeamPage,
+        plan: Plan,
+        saved: Lineup | None,
+        answer: AdviceAnswer,
+        starters: frozenset[str],
+    ) -> tuple[Plan, TeamPage] | None:
+        """``page`` with one swap held, planned, so that ``find_swaps`` pairs instead
+        a returning player Claude's ``start_priority`` ranks above the one held; else
+        None. With more players back from IL than out, ``find_swaps`` pairs them in
+        page order, so this is how Claude's pick among the returning players
+        ``_offered`` gets a swap. The swap Claude ranks lowest is tried first, then
+        each next one, held with every IL row left unswapped that Claude ranks no
+        higher, so ``find_swaps`` may pair only one it ranks above. A hold is taken
+        only when its plan is no worse than ``plan``, the one on ``page``
+        (``_no_worse``), so the plan after every hold is no worse than the one
+        before the first."""
+        rank = {pid: i for i, pid in enumerate(answer.start_priority)}  # no duplicates (_keep)
+        last = len(answer.start_priority)  # unranked
+        swaps = find_swaps(page)
+        swapped = {s.il_id for s in swaps}
+        left = [r.yahoo_id for r in page.rows if r.slot in IL_SLOTS and r.yahoo_id not in swapped]
+        for s in sorted(swaps, key=lambda s: -rank.get(s.il_id, last)):
+            ahead = rank.get(s.il_id, last)
+            below = {pid for pid in left if rank.get(pid, last) >= ahead}
+            held = replace(page, held_il=page.held_il | {s.il_id} | below)
+            then = self._plan_view(t, held, saved, answer, starters)
+            if _no_worse(held, then, page, plan, answer.bench):
+                return then, held
+        return None
 
     def _plan_view(
         self,
@@ -762,10 +851,11 @@ class _Pass:
     @staticmethod
     def _asked(w: _Work) -> Plan:
         """The plan Claude is asked about: the one before any IL hold when it has a
-        choice point, which offers a returning player the rules would sit as a
-        bench candidate; else the plan. Claude's answer is planned again from the
-        page with nothing held (``_plan``), so it decides the holds: a returning
-        player it starts makes his swap, one it sits keeps it held."""
+        choice point, which offers each returning player the rules would sit as a
+        bench candidate (``_offered``); else the plan. Claude's answer is planned
+        again from the page with nothing held (``_plan``), so it decides the holds:
+        a returning player it starts makes his swap, one it sits or ranks below
+        another returning player (``_preferred``) keeps it held."""
         return w.first if w.first.choice is not None else w.plan
 
     def _advise(self, todo: Sequence[_Work], fdate: date) -> None:

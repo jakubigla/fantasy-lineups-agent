@@ -466,6 +466,11 @@ def _status() -> int:
         f"{p['roto_today']} of {p['cap']}, the last {p['reserve']} kept for lineups{shut}"
     )
     _sources_line(a.get("sources"))
+    x = a["x"]  # what X's reads cost this month: the wider vocabulary's price (#87)
+    print(
+        f"adds X: ${x['spent_usd']:.2f} of ${x['budget_usd']:.2f} in {x['month']}: "
+        f"{x['posts']} posts read, {x['users']} accounts looked up"
+    )
     past = a.get("last_season")
     if past is None:
         print("history: last season: no day pass has reached it yet")

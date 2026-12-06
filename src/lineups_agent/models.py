@@ -35,6 +35,9 @@ __all__ = [
     "FormSnapshot",
     "Game",
     "ILSwap",
+    "InjuryReport",
+    "InjuryRow",
+    "InjuryStatus",
     "KeptChoices",
     "LeagueInfo",
     "Lineup",
@@ -65,6 +68,8 @@ EventKind = Literal[
     "starter_out", "rostered_out", "returning", "lineup_change", "breakout", "trending"
 ]
 Availability = Literal["FA", "W"]
+# A player's status on the NBA's official injury report (``signals/nba_injuries``).
+InjuryStatus = Literal["Out", "Doubtful", "Questionable", "Probable", "Available"]
 VerdictKind = Literal["lineup", "add"]
 VerdictValue = Literal["agree", "disagree"]
 # Basketball Monster's two projection pages: one date ("day") and the rest of the season.
@@ -114,9 +119,12 @@ class TeamPage:
     roster_illegal: bool
     # IL rows kept in IL on this date though a swap could free them: the runner's
     # choice (the plan, Claude's answer included, would sit the returning player on
-    # BN), never the parser's. A held row never leaves, so its out player may pair
-    # with another IL row instead, a swap checked like any other: validate, the
-    # form and the baseline read it with the plan.
+    # BN, or Claude ranks him no higher than a returning player the hold swaps in,
+    # with a plan no worse), never the parser's. A held row never leaves, so its out
+    # player may pair with another IL row instead, a swap checked like any other:
+    # validate, the form and the baseline read it with the plan. A row may be held
+    # while out or with no game (``_preferred`` holds with a swap every unswapped IL
+    # row Claude ranks no higher), one ``find_swaps`` never pairs on a legal page.
     held_il: frozenset[str] = frozenset()
 
 
@@ -258,6 +266,32 @@ class SocialPost:
     text: str  # Reddit: title, blank line, body
     url: str
     posted_at: datetime  # UTC
+
+
+@dataclass(frozen=True)
+class InjuryRow:
+    """One player on the NBA's official injury report, for one game."""
+
+    player: str  # "First Last", as the report names him ("Last, First" there)
+    team: str  # NBA.com's tricode
+    game_date: date  # the game's date, Eastern time
+    status: InjuryStatus
+    reason: str  # "Injury/Illness - Left Ankle Sprain", "G League - Two-Way"
+
+
+@dataclass(frozen=True)
+class InjuryReport:
+    """The NBA's official injury report as published at ``published`` (its own time,
+    Eastern), read from ``url``."""
+
+    published: datetime  # aware, America/New_York
+    url: str
+    rows: tuple[InjuryRow, ...]
+
+    @property
+    def players(self) -> int:
+        """The players it lists, each once however many of his games it names."""
+        return len({(r.player, r.team) for r in self.rows})
 
 
 @dataclass(frozen=True)

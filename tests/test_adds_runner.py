@@ -101,6 +101,9 @@ BOARD = {"scoreboard": {"games": [{k: v for k, v in BOX["game"].items() if k != 
 SCOREBOARD = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
 BOXSCORE = "https://cdn.nba.com/static/json/liveData/boxscore/boxscore_0022600300.json"
 BLUESKY = (FIX / "bluesky" / "author_feed_bbmalerts.json").read_bytes()
+# The NBA's injury report, as nba.com published it (a later night's: NBA.com serves it here).
+INJURIES = (FIX / "nba" / "Injury-Report_2026-12-06_07_30AM.pdf").read_bytes()
+REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-11-28_10_30PM.pdf"
 SHADOW = Config(
     adds=AddsConfig(mode="shadow", bluesky_accounts=["bbmalerts.bsky.social"], subreddits=[])
 )
@@ -130,6 +133,7 @@ class Transport:
         self.requests: list[urllib.request.Request] = []
         self.cdn_refuses = cdn_refuses
         self.box = BOX  # the box score NBA.com serves
+        self.injuries = {REPORT_URL: INJURIES}  # the injury report's slots NBA.com published
 
     def __call__(self, req: urllib.request.Request, timeout_s: float) -> bytes:
         self.requests.append(req)
@@ -142,6 +146,10 @@ class Transport:
             return json.dumps(self.box).encode()
         if "bsky" in url:
             return BLUESKY
+        if url.startswith("https://ak-static.cms.nba.com/"):
+            if url in self.injuries:
+                return self.injuries[url]
+            raise urllib.error.HTTPError(url, 403, "not published", Message(), BytesIO())
         raise urllib.error.HTTPError(url, 404, "not recorded", Message(), BytesIO())
 
 
@@ -3321,7 +3329,8 @@ def test_a_key_file_without_the_key_is_recorded_as_reddit_off(home):
     adds = replace(SHADOW.adds, subreddits=["fantasybball"], scrapecreators_key_file=str(key_file))
     w = World(home, posts=(post(30),))
     result = w.run(cfg=replace(SHADOW, adds=adds))
-    lines = ["Bluesky: 20 posts", "Reddit: off: no API key", "BBM: not configured"]
+    lines = ["Bluesky: 20 posts", "Reddit: off: no API key", "NBA report: 65 players"]
+    lines.append("BBM: not configured")
     assert [h.line for h in result.source_health] == lines  # the X stub reports no line
     folder = home / "nights" / FDATE.isoformat() / "043000"
     out = json.loads((folder / "result.json").read_text())
@@ -3330,6 +3339,65 @@ def test_a_key_file_without_the_key_is_recorded_as_reddit_off(home):
     assert event["payload"]["fdate"] == FDATE.isoformat()
     assert event["payload"]["account"] == "roto"
     assert [h["line"] for h in event["payload"]["sources"]] == lines
+
+
+def test_a_pass_reads_the_injury_report_records_its_rows_and_its_line(home):
+    """#87 acceptance 1 (slice A): a saved report gives rows and its source-health line in a
+    watch pass, and the night's recording keeps the rows for a replay. Reference: the
+    report's own rows (tests/test_nba_injuries.py reads them off the rendered pages)."""
+    w = World(home)
+    result = w.run()
+    assert "NBA report: 65 players" in [h.line for h in result.source_health]
+    # One GET on the report's pinned host, after the posts, in the pass's request log.
+    reads = [(m, u) for m, u in w.signal_log() if "ak-static" in u]
+    assert reads == [("GET", REPORT_URL)]
+    assert ("GET", REPORT_URL, "sent") in result.requests
+    (night,) = load_night(home / "nights", FDATE)
+    report = night.inputs.injuries
+    assert report is not None and len(report.rows) == 65 and report.players == 65
+    by = {r.player: r for r in report.rows}
+    assert (by["Myles Turner"].team, by["Myles Turner"].status) == ("MIL", "Out")
+    assert by["Myles Turner"].reason == "Injury/Illness - Right MCL Sprain"
+    assert by["Dejounte Murray"].status == "Questionable"
+    (event,) = w.store.events(NOW - timedelta(hours=1), [health.EVENT])
+    assert "NBA report: 65 players" in [h["line"] for h in event["payload"]["sources"]]
+    # The next pass within the hour gets the kept report back with no request.
+    again = w.run(now=NOW + timedelta(minutes=15))
+    assert [u for _, u in w.signal_log() if "ak-static" in u] == [REPORT_URL]
+    assert "NBA report: 65 players" in [h.line for h in again.source_health]
+    later = load_night(home / "nights", FDATE)[-1].inputs.injuries
+    assert later == report
+
+
+def test_a_report_that_cannot_be_read_is_a_failed_line_and_the_pass_goes_on(home):
+    w = World(home, posts=(post(30),))
+    w.transport.injuries = {REPORT_URL: b"<html>down for maintenance</html>"}
+    result = w.run()
+    assert result.result == "ok" and len(result.decisions) == 1
+    (line,) = [h.line for h in result.source_health if h.source == "NBA report"]
+    assert line.startswith("NBA report: failed: could not read the injury report: ")
+    (night,) = load_night(home / "nights", FDATE)
+    assert night.inputs.injuries is None
+    # The next pass within the hour asks the report's host nothing and says what it got.
+    again = w.run(now=NOW + timedelta(minutes=15))
+    assert len([u for _, u in w.signal_log() if "ak-static" in u]) == 1
+    assert line in [h.line for h in again.source_health]
+
+
+def test_a_check_due_after_the_posts_stops_the_pass_before_the_report(home):
+    calls = []
+
+    def must_yield() -> bool:
+        calls.append(len(calls))
+        return len(calls) > 5  # the scoreboard, the box score, the three post sources
+
+    w = World(home)
+    result = w.run(must_yield=must_yield)
+    assert len(calls) == 6  # asked once more, before the report
+    assert result.result == "yielded"
+    assert not any("ak-static" in u for _, u in w.signal_log())
+    sources = {h.source for h in result.source_health}
+    assert "Bluesky" in sources and "NBA report" not in sources
 
 
 def test_a_source_that_raises_is_recorded_as_failed(home):

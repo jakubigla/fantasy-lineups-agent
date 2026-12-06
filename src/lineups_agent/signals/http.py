@@ -1,7 +1,8 @@
-"""Read-only JSON GETs pinned to one host: no cookies, no redirects, a timeout.
+"""Read-only GETs pinned to one host: no cookies, no redirects, a timeout.
 
-Every signal request goes through ``get_json``. It refuses a URL on any other host before
-anything is sent, and it never follows a redirect, so a response can't move it elsewhere.
+Every signal request goes through ``get_bytes`` (a body as sent: the NBA's injury report PDF)
+or ``get_json`` over it. It refuses a URL on any other host before anything is sent, and it
+never follows a redirect, so a response can't move it elsewhere.
 """
 
 import http.client
@@ -12,7 +13,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-__all__ = ["USER_AGENT", "SourceError", "Transport", "get_json", "recording"]
+__all__ = ["USER_AGENT", "SourceError", "Transport", "get_bytes", "get_json", "recording"]
 
 USER_AGENT = "fantasy-lineups-agent"
 
@@ -72,6 +73,37 @@ def _check_url(url: str, host: str) -> None:
         raise SourceError(f"refused {parts.scheme}://{parts.hostname}: only https://{host}")
 
 
+def get_bytes(
+    url: str,
+    *,
+    host: str,
+    timeout_s: float,
+    retries: int = 0,
+    headers: Mapping[str, str] | None = None,
+    transport: Transport | None = None,
+) -> bytes:
+    """GET ``url`` from ``host`` and return the body as sent, or raise ``SourceError``.
+
+    Retries only a timeout, a network error or a 5xx, at most ``retries`` times.
+    """
+    _check_url(url, host)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    send = transport or _urlopen
+    attempt = 0
+    while True:
+        last = attempt >= retries
+        try:
+            return send(req, timeout_s)
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or last:
+                raise SourceError(f"HTTP {e.code}", status=e.code) from None
+        # URLError, timeouts, a broken connection; a body cut short or a bad status line
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            if last:
+                raise SourceError(_describe(e)) from None
+        attempt += 1
+
+
 def get_json(
     url: str,
     *,
@@ -81,25 +113,11 @@ def get_json(
     headers: Mapping[str, str] | None = None,
     transport: Transport | None = None,
 ) -> Any:
-    """GET ``url`` from ``host`` and parse it as JSON, or raise ``SourceError``.
-
-    Retries only a timeout, a network error or a 5xx, at most ``retries`` times.
-    """
-    _check_url(url, host)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    send = transport or _urlopen
-    for attempt in range(retries + 1):
-        last = attempt == retries
-        try:
-            body = send(req, timeout_s)
-            break
-        except urllib.error.HTTPError as e:
-            if e.code < 500 or last:
-                raise SourceError(f"HTTP {e.code}", status=e.code) from None
-        # URLError, timeouts, a broken connection; a body cut short or a bad status line
-        except (OSError, ValueError, http.client.HTTPException) as e:
-            if last:
-                raise SourceError(_describe(e)) from None
+    """GET ``url`` from ``host`` (``get_bytes``) and parse it as JSON, or raise
+    ``SourceError``."""
+    body = get_bytes(
+        url, host=host, timeout_s=timeout_s, retries=retries, headers=headers, transport=transport
+    )
     try:
         return json.loads(body)
     except ValueError:

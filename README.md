@@ -278,6 +278,7 @@ reread_minutes = 90                   # a league's free-agent list is read again
 x_source = "api"                      # X through the official X API, GET only
 x_accounts = ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]  # whole timelines
 x_filtered_accounts = ["ShamsCharania", "UnderdogNBA"]          # only posts with a keyword
+# x_filter_keywords = ["out", "contusion", ...]  # default: 28 injury words, in as many searches as X's 512-character limit needs
 x_bearer_token_file = "~/.local/share/fantasy-lineups-agent/x-token.txt"
 x_monthly_budget_usd = 20.0           # also set this limit in X's console
 bluesky_accounts = []                 # public, no key
@@ -294,8 +295,10 @@ An unknown key in a table makes loading fail with an error.
 `uv run lineups adds-mode shadow` (or `off` or `live`), or ask Claude for it.
 While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
-reads NBA.com's scoreboard and box scores and the posts of the sources above, and at most once
-an hour Yahoo's Transaction Trends (one page: today's adds and drops across all Yahoo leagues).
+reads NBA.com's scoreboard and box scores, the posts of the sources above, and at most once an
+hour the NBA's official injury report (the latest of its quarter-hourly PDFs; a failed read too
+waits the hour, unless the daemon restarted since) and Yahoo's Transaction Trends (one page:
+today's adds and drops across all Yahoo leagues).
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask
@@ -327,7 +330,9 @@ the summary shows the night's.
 
 In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added
-elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
+elsewhere. `lineups status` shows the last watch pass, what each source gave it (`NBA report: 41
+players`, `X: 3 posts`) and what X's reads cost this month against `x_monthly_budget_usd`. With
+`off`, none of these sources is read.
 
 A player on waivers is never claimed. One who stands to gain from an absence as a free agent
 would is listed instead, in the summary and on the league's Tonight tab in the cockpit: "worth a
@@ -406,17 +411,17 @@ adds use don't depend on it: BBM's projected stats and minutes are the same in e
 BBM's value and rank, computed for that one league's settings, are left out.
 
 A pass about to ask Claude reads BBM's daily page (the fantasy date) and its rest-of-season page,
-each at most once an hour (a failed read too), through its own guarded Chrome profile that reaches
-Basketball Monster only, reads pages and sets only the page's date, row filter and league. Each
-candidate and droppable player BBM lists then carries `bbm_today` and `bbm_ros` (the stat line,
-minutes, games, status, analysts' tags), which Claude may cite as a source; the cockpit's add card
-shows both for the add and the drop, with the read time. Logged out of BBM is a `login:bbm`
-notification and the pass goes on without projections; `lineups status` shows how the last pass's
-read went. `lineups status`, the chat and the cockpit show each source the same way: its last
-read of the past week, on any night, until it is read again, so a login BBM needed on an earlier
-night stays failing through the passes that made no add call, for a week after that read; the
-next add call records it again, with a `login:bbm` notification. A failing source is failing
-since the first pass of that failure, on whichever night it began. A source whose last read
+each at most once an hour (a failed read too, unless the daemon restarted since), through its own
+guarded Chrome profile that reaches Basketball Monster only, reads pages and sets only the page's
+date, row filter and league. Each candidate and droppable player BBM lists then carries `bbm_today`
+and `bbm_ros` (the stat line, minutes, games, status, analysts' tags), which Claude may cite as a
+source; the cockpit's add card shows both for the add and the drop, with the read time. Logged out
+of BBM is a `login:bbm` notification and the pass goes on without projections; `lineups status`
+shows how the last pass's read went. `lineups status`, the chat and the cockpit show each source
+the same way: its last read of the past week, on any night, until it is read again, so a login BBM
+needed on an earlier night stays failing through the passes that made no add call, for a week after
+that read; the next add call records it again, with a `login:bbm` notification. A failing source is
+failing since the first pass of that failure, on whichever night it began. A source whose last read
 failed before the daemon's latest start shows as not read since the restart, not as failing.
 
 </details>
@@ -456,9 +461,11 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 > one IL change it makes is a swap: an out player whom Yahoo lets go to IL takes the slot of a
 > player there who is no longer out, in the same save, so IL never gains or loses a player.
 > It swaps only on a date the player coming back has a game and would start (the rules start
-> him, or Claude does when he is one of a choice point's candidates): Yahoo carries a
-> lineup forward, so a swap that gains nothing that day could strand the out player in IL once
-> he is cleared. The nightly summary lists each swap it holds ("IL swap held: …").
+> him, or Claude does when he is one of a choice point's candidates; with more players back
+> than out, every one the rules would sit is a candidate, and Claude's picks among them take
+> the swaps, unless that would leave an active place empty, lose a swap or start a player
+> Claude benched): Yahoo carries a lineup forward, so a swap that gains nothing that day could
+> strand the out player in IL once he is cleared. The nightly summary lists each swap it holds ("IL swap held: …").
 >
 > One more change is opt-in: in your **roto** account, with adds mode set to `live` (it is `off`
 > by default, and only you change it), it may add a free agent and drop at most one player, and
