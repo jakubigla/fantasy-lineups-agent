@@ -1027,7 +1027,8 @@ def test_a_retry_yahoo_rejected_too_keeps_the_plans_roster_and_moves(store):
 
 
 # The first save of four moves was rejected; the re-read found A's sit and B's start kept,
-# and with them the lineup needed nothing more, so no second save went out (#122).
+# and the re-plan found nothing more to change (Y is locked in SG), so no second save went out
+# (#122). The re-read's rows say where each player is and his lock.
 LANDED_REASONS = {"101": "out: O", "102": "fills in for Player A (out: O)"}
 
 
@@ -1037,7 +1038,8 @@ def landed(store, moves=(SIT, START), at=0) -> None:
     write(store, 0, verified=False, moves=[SIT, START, SIT_X, START_Y])
     kept = detail(list(moves), shadow=False)
     kept["rows"] = [row(m) for m in (SIT, START)] + [
-        row({**m, "to": m["from"]}) for m in (SIT_X, START_Y)
+        row({**m, "to": m["from"]}, locked=m is SIT_X, status="O" if m is SIT_X else None)
+        for m in (SIT_X, START_Y)
     ]
     kept["reasons"] = {i: r for i, r in LANDED_REASONS.items() if i in {m["id"] for m in moves}}
     log(store, "landed_detail", kept, at)
@@ -1067,6 +1069,14 @@ def test_a_partly_saved_cards_roster_is_the_one_yahoo_kept(store):
         ("Player X", "SG", "SG"),
         ("Player Y", "BN", "BN"),
     ]
+
+
+def test_a_partly_saved_cards_roster_has_the_re_reads_locks_and_statuses(store):
+    # the plan's rows are the page read before the save: X neither locked nor out there
+    landed(store)
+    (card,) = build(store).leagues[0].lineup
+    x = next(r for r in card.rows if r.name == "Player X")
+    assert (x.after, x.locked, x.status) == ("SG", True, "O")
 
 
 def test_a_landed_detail_with_no_kept_move_leaves_the_card_rejected(store):

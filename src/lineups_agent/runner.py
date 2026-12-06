@@ -338,6 +338,18 @@ def _baseline(lineup: Lineup, page: TeamPage, saved: Lineup | None, kept: KeptCh
     return out
 
 
+def _landed(before: TeamPage, sent: Lineup, now: Lineup) -> list[Move]:
+    """The moves of the ``sent`` lineup that hold in ``now``, against ``before``: a row
+    the save never asked to move there (the owner's own change) is not one."""
+    return [m for m in diff(before, now) if sent.get(m.yahoo_id) == m.to_slot]
+
+
+def _reread_rows(before: TeamPage, read: TeamPage) -> list[dict]:
+    """The re-read's rows as it shows them, each with his slot on ``before``."""
+    was = lineup_of(before)
+    return [{**r, "before": was.get(r["id"], r["before"])} for r in detail_rows(read, {})]
+
+
 def _agent_made(
     saved: Lineup | None, before: TeamPage, attempted: Lineup, after: TeamPage
 ) -> Lineup | None:
@@ -934,12 +946,20 @@ class _Pass:
             if r.yahoo_id in idle_ids or r.yahoo_id in sits
         ]
 
-    def _detail(self, work: _Work, moves: Sequence[Move], kind: str = "plan_detail") -> None:
+    def _detail(
+        self,
+        work: _Work,
+        moves: Sequence[Move],
+        kind: str = "plan_detail",
+        read: TeamPage | None = None,
+    ) -> None:
         """Log ``kind``: the plan about to be shadowed or written (``plan_detail``, or a
         re-planned retry's ``retry_detail``) or the part of a rejected save that landed
         and was enough (``landed_detail``), the roster before and after, and why each
-        move happens. It only reads; an error in it, logging included, is logged
-        (``<kind>_failed``) if it can be and never stops the save."""
+        move happens. With ``read`` (the re-read), each row is as it shows him (slot
+        after, status, lock), with his slot on ``work.page`` before. It only reads; an
+        error in it, logging included, is logged (``<kind>_failed``) if it can be and
+        never stops the save."""
         t, plan, page = work.target, work.plan, work.page
         try:
             pace = self._pace(t)
@@ -957,7 +977,9 @@ class _Pass:
                 "fdate": t.fdate.isoformat(),
                 "shadow": self.shadow,
                 "moves": _moves_json(moves),
-                "rows": detail_rows(page, plan.lineup),
+                "rows": (
+                    detail_rows(page, plan.lineup) if read is None else _reread_rows(page, read)
+                ),
                 "reasons": reasons(page, plan, moves, work.answer, ctx),
                 "advice": work.answer.reason if work.answer is not None else None,
                 "notes_applied": [texts.get(i, i) for i in plan.notes_applied],
@@ -1120,10 +1142,11 @@ class _Pass:
             if not retry:  # what landed is enough
                 self._save(t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept))
                 self._remember(t, work.starters, fresh_plan.lineup)
-                # read only: the moves Yahoo kept, against the page the save was sent on;
-                # rules=None, as for the retry below
+                # read only: the moves of the save Yahoo kept, against the page it was sent
+                # on, and the roster as the re-read shows it; rules=None, as for the retry
                 landed = replace(work, page=page, plan=fresh_plan, rules=None)
-                self._detail(landed, diff(page, fresh_plan.lineup), "landed_detail")
+                kept = _landed(page, plan.lineup, fresh_plan.lineup)
+                self._detail(landed, kept, "landed_detail", read=fresh)
                 return done(True, [])
             # rules=None: the re-plan has no rules plan of its own page to tell Claude's
             # choices by, so no retry move is credited to Claude

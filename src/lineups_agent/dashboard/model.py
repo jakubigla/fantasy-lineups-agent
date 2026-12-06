@@ -22,8 +22,9 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   read with the retry's moves applied, and its moves show without reasons, since a plan's
   reason often names the other half of a pair the retry changed. A rejected save whose landed
   part was enough (no second save sent) is partly on Yahoo: from the pass's ``landed_detail``,
-  the moves Yahoo kept with their reasons, the roster as saved, and the rest of the plan as not
-  kept; one logged before #122 (or whose detail failed) reads rejected. A verified lineup save
+  the moves of the save Yahoo kept with their reasons, the roster as the re-read showed it, and
+  the rest of the plan as not kept; one logged before #122 (or whose detail failed) reads
+  rejected. A verified lineup save
   no plan card covers (``lineup_write`` before ``plan_detail`` existed, or one whose detail
   failed) and the owner's supervised add/drops (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
@@ -177,11 +178,10 @@ class LineupCard:
     replaced: int  # older different plans for this league and date
     replaced_judged: Judged | None  # the owner's verdict on a plan this one replaced
     verdict: Judged | None
-    # the moves Yahoo kept, when its pass saved a re-planned retry with other moves than
-    # ``moves`` (the plan Yahoo rejected)
+    # the moves Yahoo kept, when other than ``moves`` (the plan Yahoo rejected): a re-planned
+    # retry's save, or (``partial``) the part of the first save that landed and was enough
     retried: tuple[MoveView, ...] = ()
-    # saved with no second save: ``retried`` is the part of ``moves`` Yahoo kept, and enough
-    partial: bool = False
+    partial: bool = False  # saved as the landed part, no second save; ``rows`` as re-read
     kind: Literal["lineup"] = "lineup"
 
     @property
@@ -1005,7 +1005,11 @@ def _lineup_cards(
             saved_slots = {m["id"]: m["to"] for m in redo}
         else:
             saved_slots = None
-        rows = _rows(p.get("rows") or (), tz, saved_slots) if detail else ()
+        partial = kind == "landed_detail"
+        if partial:  # the re-read's own rows: each player as Yahoo holds him, lock included
+            rows = _rows(retries[(account, league, fdate, at)].get("rows") or (), tz)
+        else:
+            rows = _rows(p.get("rows") or (), tz, saved_slots) if detail else ()
         by_id = {r.id: r.name for r in rows}
         kept = p.get("kept") or {}
         cards.append(
@@ -1030,7 +1034,7 @@ def _lineup_cards(
                 replaced_judged=max(older_judged, key=lambda j: j.at) if older_judged else None,
                 verdict=judged.get(key),
                 retried=retried,
-                partial=kind == "landed_detail",
+                partial=partial,
             )
         )
     return cards

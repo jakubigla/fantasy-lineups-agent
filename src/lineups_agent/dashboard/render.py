@@ -377,14 +377,10 @@ def _lineup_moves(c: LineupCard) -> str:
         rest = [m for m in c.moves if (m.id, m.from_slot, m.to_slot) not in kept]
         return (
             f'<p class="flag">Partly on Yahoo: {_e(words)}. Yahoo kept only these moves of the '
-            "first save, and with them the lineup needed nothing more, so no second save was "
-            "sent.</p>"
+            "first save, and the re-read found nothing more the agent could change, so no "
+            "second save was sent.</p>"
             f"{_moves(c.retried)}"
-            + (
-                f'<p class="aside">Not kept on Yahoo, and no longer needed:</p>{_moves(rest)}'
-                if rest
-                else ""
-            )
+            + (f'<p class="aside">Not kept on Yahoo:</p>{_moves(rest)}' if rest else "")
         )
     unexplained = (
         "" if any(m.reason for m in c.retried) else " No reason was recorded for the retry's moves."

@@ -2144,9 +2144,9 @@ def test_a_retrys_detail_never_changes_what_is_sent_saved_or_re_read(
         else:  # the same pass with the retry's log call taken out
             real_detail = runner._Pass._detail
 
-            def detail(self, work, moves, kind="plan_detail"):
+            def detail(self, work, moves, kind="plan_detail", **kw):
                 if kind != "retry_detail":
-                    real_detail(self, work, moves, kind)
+                    real_detail(self, work, moves, kind, **kw)
 
             monkeypatch.setattr(runner._Pass, "_detail", detail)
         other_alerts = FakeAlerts()
@@ -2202,8 +2202,13 @@ def test_what_landed_being_enough_logs_the_moves_yahoo_kept_beside_its_return(
         ("p", "BN", "PG"),
         ("x", "PG", "BN"),
     }
-    rows = {r["id"]: (r["before"], r["after"]) for r in kept["rows"]}
-    assert rows == {"p": ("BN", "PG"), "x": ("PG", "BN"), "q": ("BN", "BN"), "y": ("SG", "SG")}
+    rows = {r["id"]: (r["before"], r["after"], r["status"]) for r in kept["rows"]}
+    assert rows == {  # as the re-read shows them: y is healthy again
+        "p": ("BN", "PG", None),
+        "x": ("PG", "BN", "O"),
+        "q": ("BN", "BN", None),
+        "y": ("SG", "SG", None),
+    }
     assert set(kept["reasons"]) == {"p", "x"}
     assert kept["shadow"] is False and kept["league_name"] == "L1"
     assert events(store, "landed_detail_failed") == []
@@ -2240,9 +2245,9 @@ def test_a_landed_detail_never_changes_what_is_sent_saved_or_re_read(
         else:  # the same pass with the landed part's log call taken out
             real_detail = runner._Pass._detail
 
-            def detail(self, work, moves, kind="plan_detail"):
+            def detail(self, work, moves, kind="plan_detail", **kw):
                 if kind != "landed_detail":
-                    real_detail(self, work, moves, kind)
+                    real_detail(self, work, moves, kind, **kw)
 
             monkeypatch.setattr(runner._Pass, "_detail", detail)
         other_alerts = FakeAlerts()
@@ -2287,6 +2292,63 @@ def test_a_landed_detail_credits_no_move_to_claude_as_a_retrys_does(
         "r": "plays vs SAC 20:00 (rank 3); fills in for x (out: O)",
         "x": "out: O",
     }
+
+
+def test_a_landed_details_rows_carry_the_re_reads_locks(store, notes, alerts, synthetic):
+    # y's game started between the read and the save: Yahoo kept p<->x, and y is locked in
+    # SG, so the re-plan can change nothing more (#124 C2)
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    landed = four_rows(p="PG", x="BN")
+    *rest, y = landed.rows
+    fresh = synthetic.add(replace(landed, rows=(*rest, replace(y, locked=True))))
+    session = SynSession(url(league), synthetic.add(four_rows()), [(fresh, "")])
+    run(session, [league], store, notes, alerts)
+    (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert {r["id"]: r["locked"] for r in plan["rows"]}["y"] is False
+    rows = {r["id"]: (r["before"], r["after"], r["locked"]) for r in kept["rows"]}
+    assert rows == {
+        "p": ("BN", "PG", False),
+        "x": ("PG", "BN", False),
+        "q": ("BN", "BN", False),
+        "y": ("SG", "SG", True),
+    }
+
+
+def landed_page(p="BN", q="BN", r="BN", x="PG", y="SG"):
+    return form_page(
+        [
+            make_row("p", ("PG", "BN"), slot=p, tip="20:00", rank=1),
+            make_row("q", ("SG", "BN"), slot=q, tip="20:00", rank=2),
+            make_row("r", ("PG", "BN"), slot=r, tip="20:00", rank=3),
+            make_row("x", ("PG", "BN"), slot=x, status="O", tip="20:00", rank=50),
+            make_row("y", ("SG", "BN"), slot=y, status="O", tip="20:00", rank=60),
+        ],
+        {"PG": 1, "SG": 1, "BN": 3},
+    )
+
+
+def test_an_owners_own_move_is_never_logged_as_a_kept_move_of_the_save(
+    store, notes, alerts, synthetic
+):
+    # the save sent p in for x and was rejected; the re-read shows the owner's own lineup,
+    # r in for x, which is enough (#124 C1)
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "r": "BN", "x": "PG", "y": "SG"})
+    fresh = synthetic.add(landed_page(q="SG", r="PG", x="BN", y="BN"))
+    session = SynSession(url(league), synthetic.add(landed_page()), [(fresh, "")])
+    run(session, [league], store, notes, alerts)
+    (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert ("p", "BN", "PG") in {(m["id"], m["from"], m["to"]) for m in plan["moves"]}
+    assert {(m["id"], m["from"], m["to"]) for m in kept["moves"]} == {
+        ("q", "BN", "SG"),
+        ("x", "PG", "BN"),
+        ("y", "SG", "BN"),
+    }
+    assert set(kept["reasons"]) == {"q", "x", "y"}
+    assert {r["id"]: r["after"] for r in kept["rows"]}["r"] == "PG"  # the roster as re-read
 
 
 def test_a_retried_save_logs_no_landed_detail(store, notes, alerts, synthetic):

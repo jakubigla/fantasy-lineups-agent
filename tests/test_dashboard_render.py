@@ -447,14 +447,15 @@ def test_a_partly_saved_card_says_what_yahoo_kept_and_the_rest_it_did_not():
     assert "· 2 changes</span>" in card
     kept, rest = card.split(
         '<p class="flag">Partly on Yahoo: Benched Player A, started Player B. Yahoo kept only '
-        "these moves of the first save, and with them the lineup needed nothing more, so no "
-        "second save was sent.</p>"
-    )[1].split('<p class="aside">Not kept on Yahoo, and no longer needed:</p>')
+        "these moves of the first save, and the re-read found nothing more the agent could "
+        "change, so no second save was sent.</p>"
+    )[1].split('<p class="aside">Not kept on Yahoo:</p>')
     rest = rest.split('<details class="roster">')[0]
     assert "Player A" in kept and "out: O" in kept and "Player B" in kept
     assert "Player X" not in kept and "Player Y" not in kept
     assert "Player X" in rest and "Player Y" in rest
     assert "Player A" not in rest and "Player B" not in rest
+    assert "no longer needed" not in card
 
 
 def test_a_partly_saved_card_counts_as_saved_for_its_kept_moves():
@@ -466,14 +467,12 @@ def test_a_partly_saved_card_counts_as_saved_for_its_kept_moves():
     (hrow,) = history(h2h(history=(replace(c, fdate=date(2026, 12, 3)),)))
     assert "Benched Player A, started Player B" in summary(hrow)
     assert "2 changes" in summary(hrow) and "Partly on Yahoo ·" in summary(hrow)
-    assert "Not kept on Yahoo, and no longer needed:" in hrow
+    assert "Not kept on Yahoo:" in hrow
 
 
 def not_kept(c: model.LineupCard) -> str:
     body = league(h2h(lineup=(c,)))
-    return body.split("Not kept on Yahoo, and no longer needed:")[1].split(
-        '<details class="roster">'
-    )[0]
+    return body.split("Not kept on Yahoo:")[1].split('<details class="roster">')[0]
 
 
 @pytest.mark.parametrize("slots", [{"to_slot": "IL"}, {"from_slot": "PG"}])
