@@ -1527,6 +1527,9 @@ def test_a_rest_word_in_another_sense_says_nothing(text):
     "text",
     [
         "Alex Fakename didn't play tonight and looked sore",
+        "Alex Fakename didn't play tonight but was sore",
+        "Alex Fakename didn't play tonight so he could rest",
+        "Alex Fakename didn't play tonight while sore",
         "Alex Fakename didn't play tonight as rest days piled up",
         "Alex Fakename didn't play tonight on a rest day",
         "Alex Fakename didn't play tonight after a rest day",
