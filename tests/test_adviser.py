@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -115,12 +116,16 @@ def store(tmp_path: Path) -> StateStore:
 
 
 def _write_fake(tmp_path: Path, body: str) -> Path:
-    """A fake `claude` that records its argv/cwd, then runs `body`."""
+    """A fake `claude` that records its argv/cwd, then runs `body`.
+
+    ``body`` may call ``ready()`` once its start-up is done (a signal handler set, a pid
+    written): ``started_fake`` holds the call's clock until then."""
     calls = tmp_path / "calls.jsonl"
     script = tmp_path / "fake-claude"
     script.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys, time, subprocess\n"
+        f"def ready(): open({str(tmp_path / READY)!r}, 'w').close()\n"
         f"with open({str(calls)!r}, 'a') as f:\n"
         "    f.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(),"
         " 'pgid': os.getpgid(0), 'pid': os.getpid(), 'env': {k: os.environ.get(k)"
@@ -129,6 +134,38 @@ def _write_fake(tmp_path: Path, body: str) -> Path:
     )
     script.chmod(0o755)
     return script
+
+
+READY = "fake-ready"
+START_UP_LIMIT_S = 30
+
+
+@pytest.fixture
+def started_fake(tmp_path, monkeypatch):
+    """The call's timeout runs from the fake's ``ready()``, not from its launch.
+
+    A short timeout measured from the launch races the fake's interpreter start-up under
+    load: it fires before the fake has set its SIGTERM handler or written its grandchild's
+    pid (#78, #84). Here the adviser's Popen returns only once the fake is ready, so its
+    ``communicate(timeout=...)`` starts after that. Returns when each fake was ready, for a
+    test that times the call from there."""
+    ready = tmp_path / READY
+    ready_at: list[float] = []
+
+    class StartedPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            deadline = time.monotonic() + START_UP_LIMIT_S
+            while not ready.exists():
+                if self.poll() is not None or time.monotonic() > deadline:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(self.pid, signal.SIGKILL)
+                    pytest.fail(f"the fake never called ready() (exit {self.returncode})")
+                time.sleep(0.01)
+            ready_at.append(time.monotonic())
+
+    monkeypatch.setattr(subprocess, "Popen", StartedPopen)
+    return ready_at
 
 
 def _calls(tmp_path: Path) -> list[dict]:
@@ -429,35 +466,53 @@ def test_schema_mismatch_returns_none(fake_claude, store, tmp_path):
     assert [p["reason"] for p in _fallbacks(store)] == ["schema"]
 
 
-def test_timeout_sends_sigterm_before_sigkill(store, tmp_path):
+def _fake_handling_sigterm(tmp_path: Path, start_up_s: float = 0) -> Path:
+    """A fake that takes ``start_up_s`` to start, then marks a SIGTERM it receives."""
     marker = tmp_path / "got-sigterm"
-    exe = _write_fake(
+    return _write_fake(
         tmp_path,
+        f"time.sleep({start_up_s})\n"
         "import signal\n"
         "def on_term(*_):\n"
         f"    open({str(marker)!r}, 'w').write('x')\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, on_term)\n"
+        "ready()\n"
         "time.sleep(60)\n",
     )
+
+
+def test_timeout_sends_sigterm_before_sigkill(started_fake, store, tmp_path):
+    exe = _fake_handling_sigterm(tmp_path)
     assert _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY) is None
-    assert marker.exists()
+    assert (tmp_path / "got-sigterm").exists()
     assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
 
 
-def test_timeout_reap_does_not_hang_on_escaped_grandchild(store, tmp_path):
+def test_a_fake_slower_to_start_than_the_timeout_still_gets_its_sigterm(
+    started_fake, store, tmp_path
+):
+    # A start-up longer than the timeout, as a loaded host gives the fake's interpreter:
+    # the timeout still lands after its handler is set (#78).
+    exe = _fake_handling_sigterm(tmp_path, start_up_s=1.5)
+    assert _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY) is None
+    assert (tmp_path / "got-sigterm").exists()
+    assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
+
+
+def test_timeout_reap_does_not_hang_on_escaped_grandchild(started_fake, store, tmp_path):
     pid_file = tmp_path / "escaped.pid"
     exe = _write_fake(
         tmp_path,
         # A grandchild in its own session keeps stdout/stderr open after killpg.
         "child = subprocess.Popen(['sleep', '120'], start_new_session=True)\n"
-        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        f"with open({str(pid_file)!r}, 'w') as f: f.write(str(child.pid))\n"
+        "ready()\n"
         "time.sleep(120)\n",
     )
-    started = time.monotonic()
     try:
         out = _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY)
-        elapsed = time.monotonic() - started
+        elapsed = time.monotonic() - started_fake[0]
     finally:
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError):
@@ -633,15 +688,7 @@ def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(store, 
     import threading
 
     marker = tmp_path / "got-sigterm"
-    exe = _write_fake(
-        tmp_path,
-        "import signal\n"
-        "def on_term(*_):\n"
-        f"    open({str(marker)!r}, 'w').write('x')\n"
-        "    sys.exit(0)\n"
-        "signal.signal(signal.SIGTERM, on_term)\n"
-        "time.sleep(60)\n",
-    )
+    exe = _fake_handling_sigterm(tmp_path)
     adviser = _adviser(store, tmp_path, exe)
     adviser.terminate_running()  # idle: nothing to stop, no error
     result: list = []
@@ -650,10 +697,8 @@ def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(store, 
     worker.start()
     deadline = time.monotonic() + 10
     while not marker.exists() and time.monotonic() < deadline:
-        if _calls(tmp_path):  # the child is up and has its handler installed
-            time.sleep(0.2)
+        if (tmp_path / READY).exists():  # the child is up and has its handler set
             adviser.terminate_running()
-            break
         time.sleep(0.05)
     worker.join(timeout=15)
     assert not worker.is_alive()
