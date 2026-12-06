@@ -90,6 +90,7 @@ __all__ = [
     "PLAYS_WORDS",
     "REASON_WORDS",
     "REST_WORDS",
+    "SINCE_FORM_LEADS",
     "SINCE_WORDS",
     "SPAN_SLOTS",
     "SPAN_WORDS",
@@ -202,9 +203,10 @@ SINCE_WORDS = ("since", "again", "yet")  # "hasn't played since"
 # one of ``SPAN_WORDS`` ("in the last five games", "all season", "at all this season", "in a
 # couple of weeks", "in 10 straight games"); "while" and "time" only after "a" or "long" ("for a
 # while", "in a long time"), never "while Smith was on the floor". After the span word only
-# nothing, "in a row", one of ``SINCE_WORDS`` or "now", another span ("a game this season") or
-# a rest reason (``_rest_reason``) leave it games he missed (``_span_tail``): "a single game
-# together this season", "off the bench" and "without Smith" are how he played.
+# nothing, "in a row", "again", "yet" or "now", another span ("a game this season"), "since" with
+# none of ``SINCE_FORM_LEADS`` after it, or a rest reason (``_rest_reason``) leave it games he
+# missed (``_span_tail``): "a single game together this season", "off the bench", "without
+# Smith", "yet at the 5" and "since the trade without Smith" are how he played.
 SPAN_SLOTS = (
     ("in", "for", "at", "over"),
     ("all",),
@@ -214,6 +216,26 @@ SPAN_SLOTS = (
     ("a", "an"),
     ("single", "long", "couple", "nba"),
     ("of",),
+)
+# Words that, anywhere after a span's "since", make it how he played since then ("a single game
+# since the trade without Smith", "since November off the bench", "in which he shot well"), not
+# games he missed; a pair is two words in a row.
+SINCE_FORM_LEADS = (
+    "without",
+    "off",
+    "where",
+    "that",
+    "like",
+    "together",
+    "alongside",
+    "behind",
+    "outside",
+    "fewer",
+    ("next", "to"),
+    ("at", "the"),
+    ("in", "which"),
+    ("as", "a"),
+    ("as", "an"),
 )
 COUNT_WORDS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few")
 STREAK_WORDS = ("straight", "consecutive")
@@ -285,12 +307,13 @@ PART_WORDS = (
     "though",
     "although",
 )
-# Phrases where "out" says nothing of him missing a game ("fouled out in 18 minutes", "last
-# time out", "busted out of his slump"): read as no word at all.
+# Phrases where "out" says nothing of him missing a game ("fouled out in 18 minutes", "in danger
+# of fouling out", "last time out", "busted out of his slump"): read as no word at all.
 IDIOMS = (
     "fouled out",
     "foul out",
     "fouls out",
+    "fouling out",
     "time out",
     "plays out",
     "busted out",
@@ -486,37 +509,61 @@ def _game_day(low: Sequence[str]) -> bool:
     return ok and _reason(low[i + 1 + len(after) :])
 
 
+# ponytail: a how-he-played lead anywhere after "since" refuses it, so "since spraining his ankle
+# at the end of November", "since the trade at the deadline" and "since the injury that kept him
+# out" say nothing; the injury report still does.
+def _form_since(low: Sequence[str]) -> bool:
+    """Whether ``low``, the words after a span's "since", hold one of ``SINCE_FORM_LEADS``
+    ("the trade without Smith", "November at the 5"): how he played since then."""
+    pairs = pairwise([*low, ""])
+    return any(w in SINCE_FORM_LEADS or (w, nxt) in SINCE_FORM_LEADS for w, nxt in pairs)
+
+
 def _span_tail(low: Sequence[str]) -> bool:
-    """Whether ``low``, the words after a span of games, leave it games he missed: "in a row" or
-    not, then nothing, one of ``SINCE_WORDS`` or "now" first ("in a game since Nov. 20"), another
-    span ("a game this season", ``_span``) or a rest reason ("in two weeks with a sore knee")."""
-    low = low[3:] if low[:3] == ["in", "a", "row"] else low
-    return not low or low[0] in (*SINCE_WORDS, "now") or _span(low) or _rest_reason(low)
+    """Whether ``low``, the words after a span of games (or after a perfect negated play's
+    "since", "again" or "yet"), leave it games he missed: in turn, any of "in a row", "again",
+    "yet", "now" and another span ("a game this season", ``_span``), then nothing, "since" with
+    none of ``SINCE_FORM_LEADS`` after it ("in a game since Nov. 20", never "since the trade
+    without Smith"), or a rest reason ("in two weeks with a sore knee"); never "yet at the 5" or
+    "now like he did in November". Read in a loop, so a run of any length ends."""
+    i = 0
+    while True:
+        i += 3 if low[i : i + 3] == ["in", "a", "row"] else 0
+        if i == len(low):
+            return True
+        if low[i] == "since":
+            return not _form_since(low[i + 1 :])
+        step = 1 if low[i] in ("again", "yet", "now") else _span(low, i)
+        if not step:
+            return _rest_reason(low[i:])
+        i += step
 
 
 # ponytail: a count without a span word ("in 3 straight", "in 3"), a part of the games ("in
 # four of the last five games"), a count in other forms ("in 2+ weeks") and a span before a
 # team or a place ("in weeks in Boston") are no span.
-def _span(low: Sequence[str]) -> bool:
-    """Whether ``low`` (words in lower case) open with a span of games (``SPAN_SLOTS``) with
-    only what leaves it games he missed after it (``_span_tail``: never "a single game together
-    this season", "all season like he did tonight" or "in a Game 7")."""
-    i = 0
+def _span(low: Sequence[str], at: int = 0) -> int:
+    """How many words of ``low`` (words in lower case) from ``at`` make a span of games
+    (``SPAN_SLOTS``): 0 when they make none ("in a Game 7", "while Smith was on the floor")."""
+    i = at
     for slot in (*SPAN_SLOTS, None, STREAK_WORDS):
         word = low[i] if i < len(low) else ""
         i += word.isdigit() or word in COUNT_WORDS if slot is None else word in slot
     if i >= len(low) or low[i] not in SPAN_WORDS:
-        return False
-    # "while" and "time" need "a" or "long" before them; at i == 0 the slice is empty
+        return 0
+    # "while" and "time" need "a" or "long" before them; at ``at`` the word before is none or
+    # ends a span, "in a row", "again", "yet" or "now"
     if low[i] in ("while", "time") and low[i - 1 : i] not in (["a"], ["long"]):
-        return False
-    return _span_tail(low[i + 1 :])
+        return 0
+    return i + 1 - at
 
 
 def _since(low: Sequence[str]) -> bool:
     """Whether ``low`` (the words after a perfect negated play, in lower case) say he has missed
-    games: nothing, one of ``SINCE_WORDS`` first, or a span of games (``_span``)."""
-    return not low or low[0] in SINCE_WORDS or _span(low)
+    games: nothing, or one of ``SINCE_WORDS`` or a span of games (``_span``) first, with only
+    what leaves it games he missed (``_span_tail``: never "a single game together this season",
+    "all season like he did tonight", "yet at the 5" or "since the trade without Smith")."""
+    return not low or ((low[0] in SINCE_WORDS or _span(low) > 0) and _span_tail(low))
 
 
 def _kind(neg: str, aux: str, gap: str) -> str | None:
