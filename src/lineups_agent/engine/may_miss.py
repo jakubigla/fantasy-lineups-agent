@@ -156,7 +156,6 @@ GAP_WORDS = (
     "to",
     "expected",
     "going",
-    "likely",
     "set",
     "slated",
     "yet",
@@ -220,8 +219,8 @@ _REPORT = _whole(r"injury\s+report")  # the report itself names no injury
 # tonight's game", "won't play against the Celtics" (``_NEGATED``), unless what follows makes
 # it about how he plays (``_FORM``).
 _NEGATION = r"(?:not|never|cannot|\w+n't)"
-_GAP = rf"(?:{_words(GAP_WORDS)}|(?!only)\w+ly)(?![\w'-])"  # and an adverb, never "not only"
-_PLAY = rf"(?:play|plays|playing|played|suit(?:s|ing)?\s+up|{_words(PLAYS_WORDS)})(?![\w'-])"
+_GAP = rf"(?:{_words(GAP_WORDS)}|(?!only)\w+ly)"  # and an adverb, never "not only"
+_PLAY = rf"(?:play|playing|played|suit(?:s|ing)?\s+up|{_words(PLAYS_WORDS)})"
 # What makes a negated play about form: one of ``FORM_WORDS``, first or second ("well", "very
 # well", "this way", "today's style"); a position by number ("the 5", "the four"); or
 # "against", "vs" or "versus" before a word in lower case ("vs size", "against bigger
@@ -320,7 +319,7 @@ def _clauses(sentence: str, names: Callable[[str], bool]) -> list[str]:
         if m.group() == ",":
             cuts.append(m.start())
             continue
-        for c in _INNER_COMMA.finditer(m.group()[:-1]):
+        for c in _INNER_COMMA.finditer(m.group()):
             if names(c.group(1)) or _FULL_NAME.match(c.group(1)):
                 cuts.append(m.start() + c.start())
     ends = [-1, *cuts, len(sentence)]
