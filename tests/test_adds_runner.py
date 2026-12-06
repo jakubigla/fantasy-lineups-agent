@@ -8,6 +8,7 @@ acceptance rows read: the Yahoo session's page reads and every signal GET."""
 
 import contextlib
 import gzip
+import inspect
 import itertools
 import json
 import sqlite3
@@ -42,6 +43,7 @@ from lineups_agent.adds_runner import (
 from lineups_agent.adds_writer import LiveWriter, Written
 from lineups_agent.adviser import adds as adviser_adds
 from lineups_agent.adviser.claude import NoAnswer
+from lineups_agent.adviser.packet import STANDINGS_NOTE, standings_view
 from lineups_agent.bbm import reader as bbm_reader
 from lineups_agent.bbm.parsers import ParseError as BbmParseError
 from lineups_agent.browser.guard import AddDrop
@@ -85,7 +87,7 @@ from lineups_agent.signals.nba_injuries import report_url
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore, watch_pages
 from lineups_agent.yahoo import urls
-from lineups_agent.yahoo.parsers import parse_settings
+from lineups_agent.yahoo.parsers import parse_settings, parse_standings
 
 FIX = Path(__file__).parent / "fixtures"
 ROTO = FIX / "yahoo" / "roto"
@@ -169,6 +171,7 @@ class Yahoo:
             urls.team(LID, "5", FDATE): (ROTO / "live" / "team_2902.html").read_text(),
             urls.free_agents(LID): (ROTO / "adds" / "players_2902.html").read_text(),
             urls.trends(): (ROTO / "adds" / "trends.html").read_text(),
+            urls.standings(LID): (ROTO / "adds" / "standings_2902.html").read_text(),
         }
 
     def fetch(self, url: str) -> PageResult:
@@ -268,6 +271,7 @@ class World:
             "x_sources", {"api": lambda adds, store, transport=None: XStub(*self.x_posts)}
         )
         kw.setdefault("trends", None)  # the trends read has its own tests (# --- trends)
+        kw.setdefault("standings", False)  # and the standings read (# --- standings)
         return AddsWatcher(
             self.store,
             droppable=self.droppable,
@@ -4300,3 +4304,170 @@ def test_one_a_report_ended_is_kept_in_state_but_not_shown(home, quiet):
     w.store.set_value(adds_runner.STANDING, json.dumps([ended]))
     assert w.run(now=REPORT_AT + timedelta(hours=2)).may_miss == ()
     assert json.loads(w.store.value(adds_runner.STANDING)) == [ended]
+
+
+# --- the league's standings in the add call (#134) --------------------------------------------
+
+STANDINGS_URL = urls.standings(LID)
+STANDINGS_PAGE = (ROTO / "adds" / "standings_2902.html").read_text()
+OURS = parse_standings(STANDINGS_PAGE, LID, "5")  # its values: tests/test_parsers.py
+
+
+def test_an_add_call_reads_its_leagues_standings_and_its_packet_and_record_carry_them(home):
+    w = World(home, posts=(post(30),), standings=True)
+    result = w.run()
+
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA  # the call went on as before
+    # One more GET, the classic standings view, at the add call, after the league's pages.
+    assert w.yahoo.log == [
+        ("GET", urls.team(LID, "5", FDATE)),
+        ("GET", urls.free_agents(LID)),
+        ("GET", STANDINGS_URL),
+    ]
+    assert STANDINGS_URL.endswith("/standings?opt_out=1")
+    (packet,) = w.adviser.packets
+    assert packet["standings"] == standings_view(OURS)
+    assert packet["standings_note"] == STANDINGS_NOTE
+    assert result.source_health[-1].line == "Yahoo standings: 1 league"
+    (logged,) = w.store.events(NOW - timedelta(days=1), [adds_runner.DECISION])
+    assert logged["payload"]["inputs"]["standings"] == standings_view(OURS)
+
+    # Recorded, so a replay hands the same standings to the call.
+    (recorded,) = load_night(home / "nights", FDATE)
+    assert recorded.inputs.standings == (OURS,)
+    again = Adviser()
+    (_, (redone,)) = replay(home / "nights", FDATE, (), again)[0]
+    assert redone.decision.add.yahoo_id == KUZMA
+    assert again.packets[0]["standings"] == standings_view(OURS)
+
+
+def test_a_later_pass_takes_the_nights_standings_with_no_page(home):
+    w = World(home, adviser=Adviser(NOBODY), standings=True)
+    w.run()
+    later = w.run(now=NOW + timedelta(minutes=10))
+    assert ("GET", STANDINGS_URL) not in w.yahoo.log  # the second pass's session
+    assert len(w.adviser.packets) == 1  # the same packet: Claude is not asked again
+    assert later.source_health[-1].line == "Yahoo standings: 1 league"
+    assert load_night(home / "nights", FDATE)[-1].inputs.standings == (OURS,)
+
+
+@pytest.mark.parametrize(
+    ("page", "why"),
+    [
+        (None, "league 2902: roto fetch failed: 404"),
+        ("<html><body>Live Standings</body></html>", "missing section#standings-table"),
+        (STANDINGS_PAGE.replace("Overall Points</h4>", "Points</h4>"), "no 'Overall Points'"),
+    ],
+    ids=["not-loaded", "another-page", "changed-layout"],
+)
+def test_a_standings_page_it_cannot_read_is_a_health_line_and_the_add_still_runs(home, page, why):
+    yahoo = Yahoo()
+    if page is None:
+        del yahoo.pages[STANDINGS_URL]
+    else:
+        yahoo.pages[STANDINGS_URL] = page
+    w = World(home, posts=(post(30),), standings=True)
+    result = w.run(yahoo)
+
+    assert result.result == "ok"
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA and d.outcome == "shadow"
+    (packet,) = w.adviser.packets
+    assert "standings" not in packet and "standings_note" not in packet
+    line = result.source_health[-1]
+    assert (line.source, line.status) == ("Yahoo standings", "failed")
+    assert why in line.reason and line.reason.startswith("league 2902: ")
+    (event,) = w.store.events(NOW - timedelta(hours=1), [health.EVENT])
+    assert event["payload"]["sources"][-1]["line"] == line.line
+    assert load_night(home / "nights", FDATE)[0].inputs.standings == ()
+    assert not any(m != "GET" for m, _ in w.yahoo.log)
+
+
+def test_no_add_call_reads_no_standings(home):
+    w = World(home, standings=True)
+    w.droppable.remove(w.droppable.all(FDATE)[0].id)  # no drop and no open spot: no call
+    result = w.run()
+    assert w.adviser.packets == [] and ("GET", STANDINGS_URL) not in w.yahoo.log
+    assert result.source_health[-1] == health.SourceHealth(
+        "Yahoo standings", "not read", reason="no add call", unit="league"
+    )
+    busy = World(home / "busy", standings=True)
+    out = busy.run(opener=Opener(Yahoo(), enter=BrowserBusy()))
+    assert out.source_health[-1].line == "Yahoo standings: not read: no add call"
+
+
+def test_a_watcher_reads_standings_unless_built_not_to(home):
+    assert inspect.signature(AddsWatcher).parameters["standings"].default is True
+    off = World(home).run()  # the test World's default: off, and no line
+    assert all(h.source != "Yahoo standings" for h in off.source_health)
+
+
+class Pages:
+    """A pass's Yahoo reader: the standings page, or what its fetch raises."""
+
+    def __init__(self, fail: Exception | None = None, page: str = STANDINGS_PAGE) -> None:
+        self.fail, self.page, self.urls = fail, page, []
+
+    def fetch(self, url: str) -> PageResult:
+        self.urls.append(url)
+        if self.fail is not None:
+            raise self.fail
+        return PageResult(url, url, self.page, NOW)
+
+
+def test_the_standings_reader_reads_a_league_once_and_keeps_it_for_the_night():
+    kept: dict = {}
+    pages = Pages()
+    first = adds_runner._StandingsReader(pages, kept, NOW)
+    assert first(LEAGUE) == OURS and first(LEAGUE) == OURS
+    assert pages.urls == [STANDINGS_URL]  # once a pass
+    later = adds_runner._StandingsReader(pages, kept, NOW + timedelta(hours=5))
+    assert later(LEAGUE) == OURS and pages.urls == [STANDINGS_URL]  # and kept after it
+    assert later.health() == health.SourceHealth("Yahoo standings", "ok", 1, unit="league")
+
+
+@pytest.mark.parametrize(
+    ("fail", "status"),
+    [
+        (FetchFailed("roto", 503), "failed"),
+        (NeedsLogin("roto", "login page"), "failed"),
+        (PageBudgetExceeded("roto"), "off"),
+        (adds_runner.PageReserve("page reserve: 300 of 600"), "off"),
+    ],
+)
+def test_a_failed_standings_read_is_kept_an_hour_then_tried_again(fail, status):
+    kept: dict = {}
+    pages = Pages(fail)
+    reader = adds_runner._StandingsReader(pages, kept, NOW)
+    assert reader(LEAGUE) is None and reader(LEAGUE) is None
+    line = reader.health()
+    assert (line.status, line.count, line.unit) == (status, 0, "league")
+    assert line.reason.startswith("league 2902: ")
+    soon = adds_runner._StandingsReader(pages, kept, NOW + timedelta(minutes=59))
+    assert soon(LEAGUE) is None and len(pages.urls) == 1  # not tried again within the hour
+    assert soon.health().status == status
+    pages.fail = None
+    hour = adds_runner._StandingsReader(pages, kept, NOW + adds_runner.STANDINGS_RETRY)
+    assert hour(LEAGUE) == OURS and len(pages.urls) == 2
+
+
+def test_the_standings_reader_counts_each_league_and_names_the_first_failure():
+    other = replace(LEAGUE, league_id="777")
+    reader = adds_runner._StandingsReader(Pages(), {}, NOW)
+    assert reader(LEAGUE) == OURS
+    assert reader(other) is None  # the page holds no team of league 777
+    line = reader.health()
+    assert (line.status, line.count) == ("failed", 1)
+    assert line.reason.startswith("league 777: standings: ")
+    assert line.line.startswith("Yahoo standings: 1 league, failed: league 777: ")
+
+
+def test_a_new_fantasy_date_reads_the_standings_again(home):
+    w = World(home, standings=True)
+    w.watcher._night_reads(FDATE)
+    w.watcher._standings = {LID: adds_runner._KeptStandings(NOW, OURS)}
+    w.watcher._night_reads(FDATE)  # the same night: kept
+    assert LID in w.watcher._standings
+    w.watcher._night_reads(FDATE + timedelta(days=1))
+    assert w.watcher._standings == {}

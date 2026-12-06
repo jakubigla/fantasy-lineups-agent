@@ -300,6 +300,17 @@ lets out only this URL, byte for byte, as the top-frame document load of the `ro
 (the profile where it was checked). `urls.standings` builds it and `lineups discover roto`
 saves it as `standings_{L}.html`; discover skips it for `h2h`.
 
+Read on 6 Dec 2026 in all nine roto leagues: `section#standings-table` holds an `h4`
+"Overall Points" and its `table.Tst-table` (`Rank`, `Team`, the points of each of the nine
+categories FG%, FT%, 3PTM, PTS, REB, AST, ST, BLK, TO, then `Total`, its header carrying a sort
+icon, U+E004), then an `h4` "Overall Stats" and its table (`Rank`, `Team`, `GP`, each category's
+total). Each team cell links `/nba/{L}/{T}`. Tied ranks repeat (`3.`, `3.`), tied points are
+shared (`5.5`), and a percentage tied as shown carries `*` (`.460*`), its tiebreaker in small
+"Field Goal Percentage Tiebreaker" tables further down. A league before its first games lists
+the teams with `-` in every cell and no rank. Further `Table-plain` tables (the tiebreakers) and
+`#statTable2` (a legend) are not read. Fixture: `roto/adds/standings_2902.html`
+(`parse_standings`).
+
 ## No-op lineup save (Step 4, approved by the user)
 
 Run 2026-11-26 22:48 Europe/Warsaw on roto league 83009, team 5, for 2026-11-27, with

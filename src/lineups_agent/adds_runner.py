@@ -69,6 +69,14 @@ The report and the night's posts raise and end the ``may_miss``es (``engine.may_
 the state DB across nights (``STANDING``): the pass's result and recording carry them, and a
 ``MAY_MISS`` state event, logged when they change, gives them to the summary and the cockpit.
 They are shown only: no add decision is handed one, and none makes the pass read Yahoo.
+
+An add call gets its league's category standings (#134, ``_StandingsReader``): the classic
+standings view (``urls.standings``, the one ``opt_out`` read the guard lets out) read through
+the pass's Yahoo reader, only when the call is about to be made, at most once a pass, and kept
+for the fantasy date, so a later pass's call reads no page and its packet stays the same; a
+failed read is tried again after ``STANDINGS_RETRY``. The pass records them (``standings``) for
+``replay``, and their ``Yahoo standings`` line joins the source health. A page that can't be
+read gives the call no standings, never a stop.
 """
 
 import contextlib
@@ -92,6 +100,7 @@ from lineups_agent.adds_once import adds_counter
 from lineups_agent.adds_writer import UNCONFIRMED, Written
 from lineups_agent.adviser.adds import AddDecision, Yielded, decide_add
 from lineups_agent.adviser.claude import AddAdviser, NoAnswer
+from lineups_agent.adviser.packet import standings_view
 from lineups_agent.bbm import reader as bbm_reader
 from lineups_agent.bbm.reader import BbmOpener, BbmReader, projections_from
 from lineups_agent.browser.session import (
@@ -131,6 +140,7 @@ from lineups_agent.gains_map import GainsMap, entry_from, rebuild
 from lineups_agent.models import (
     AddAnswer,
     BbmProjections,
+    CategoryStanding,
     Event,
     FreeAgent,
     InjuryReport,
@@ -139,6 +149,7 @@ from lineups_agent.models import (
     NbaBoxScore,
     NbaGame,
     NbaPlayerLine,
+    RotoStandings,
     SocialPost,
     Source,
     TeamPage,
@@ -150,7 +161,7 @@ from lineups_agent.names import normalize_name
 from lineups_agent.sanitize import sanitize
 from lineups_agent.scheduler import WATCH_LEAD, Slate, fantasy_date
 from lineups_agent.signals import health
-from lineups_agent.signals.health import SourceHealth
+from lineups_agent.signals.health import HealthStatus, SourceHealth
 from lineups_agent.signals.http import Transport, recording
 from lineups_agent.signals.nba_history import (
     BackfillResult,
@@ -166,6 +177,7 @@ from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
     parse_free_agents,
+    parse_standings,
     parse_team_page,
     parse_trends,
     roster_missing,
@@ -208,7 +220,7 @@ TREND_CALLS = "adds:trend_calls"  # state DB counter: trend-only add calls, per 
 TREND_CALLS_SPENT = "no add: today's add calls for trends alone are spent"
 PAGE_RESERVE = "page_reserve"  # a pass's result when the day's last pages are the lineups'
 DECISION = ADDS_DECISION  # event kind: one league's decision in one pass
-INPUT_KEYS = ("events", "candidates", "droppable", "open_spot", "posts")  # its ``inputs``
+INPUT_KEYS = ("events", "candidates", "droppable", "open_spot", "posts", "standings")
 PASS = "adds_pass"  # event kind: one watch pass
 CRASH = "adds_crash"  # event kind: a watch pass that raised
 CRASH_ALERT = "adds:crash"  # its alert key: quiet (status), never the lineups' ``crash``
@@ -220,6 +232,8 @@ MAY_MISS = "adds_may_miss"  # event kind: the may_misses standing, when they cha
 STANDING = "adds:may_miss"
 MAY_MISS_LOGGED = "adds:may_miss_logged"  # state DB key: the last ``MAY_MISS`` event logged
 TEAM_EVERY = 2  # a kept team page is read again after this many ``[adds] reread_minutes``
+STANDINGS = "Yahoo standings"  # the standings reads' source-health line (#134)
+STANDINGS_RETRY = timedelta(hours=1)  # a failed standings read is not tried again sooner
 _IN = "inputs.json.gz"
 # A replay line whose answer was recorded before Claude cited sources (no source check).
 UNCHECKED_NOTE = " (the night's answer predates cited sources: not checked)"
@@ -315,6 +329,9 @@ class PassInputs:
     # The NBA's official injury report as the pass read it (or kept it from a read within the
     # hour); None: not read, or it could not be.
     injuries: InjuryReport | None = None
+    # Each league's category standings its add call read (#134): none for a league with no
+    # call, or whose page could not be read.
+    standings: tuple[RotoStandings, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -428,6 +445,7 @@ def decide_pass(
     projections: Callable[[], BbmProjections | None] | None = None,
     previous: Sequence[NbaBoxScore] = (),
     unsourced: Collection[str] = (),
+    standings: Callable[[LeagueInfo], RotoStandings | None] | None = None,
 ) -> tuple[tuple[Event, ...], tuple[LeagueDecision, ...]]:
     """Each league's decision on ``inputs``, with ``history`` (the season's earlier box
     scores, every team's) and ``previous`` (last season's) for the events and the league-size
@@ -437,10 +455,14 @@ def decide_pass(
     when ``inputs.decide_first`` says the night stopped there. It is asked again after an
     add call's BBM read, before Claude: true stops the pass there too. ``projections`` gives BBM's
     projections to an add call (the night's reader); a replay gives the recorded ones.
+    ``standings`` gives a league's category standings to its add call the same way (the
+    night's ``_StandingsReader``); without it, those ``inputs`` recorded.
     ``unsourced``: leagues whose answer is a recorded one kept before Claude cited sources, given
     no source check (a replay's only)."""
     tz = inputs.at.tzinfo
     assert tz is not None
+    recorded = {s.league_id: s for s in inputs.standings}
+    table = standings or (lambda lg: recorded.get(lg.league_id))
     pages: list[tuple[LeagueRead, TeamPage, list[FreeAgent]] | tuple[LeagueRead, str]] = []
     positions: dict[str, tuple[str, ...]] = {}
     for read in inputs.leagues:
@@ -535,6 +557,7 @@ def decide_pass(
                 games=inputs.games,
                 added_tonight=added_tonight,
                 projections=projections or (lambda: inputs.projections),
+                standings=_view(table, read.league),
                 must_yield=must_yield,
                 lines=lines,
                 check_source=lid not in unsourced,
@@ -561,6 +584,80 @@ def decide_pass(
             )
         )
     return events + tuple(rostered.values()) + tuple(offered.values()), tuple(decided)
+
+
+def _view(
+    table: Callable[[LeagueInfo], RotoStandings | None], league: LeagueInfo
+) -> Callable[[], Mapping[str, object] | None]:
+    """``league``'s standings as its add call's packet carries them, read when it asks."""
+
+    def view() -> Mapping[str, object] | None:
+        got = table(league)
+        return standings_view(got) if got is not None else None
+
+    return view
+
+
+class _StandingsReader:
+    """Each roto league's category standings for the pass's add calls (#134): its classic
+    standings view (``urls.standings``), read through the pass's Yahoo reader (so the page
+    reserve, the session's page cap and its pacing hold), only when an add call in that
+    league asks for them, at most once a pass. A read is kept in ``kept`` (the watcher's,
+    for the fantasy date): a later pass's call takes it with no page, so its packet stays
+    the same and an unchanged call is not asked again; a failed read is kept
+    ``STANDINGS_RETRY``. A read that fails gives no standings and the call goes on;
+    ``health`` says how the pass's reads went. Never raises."""
+
+    def __init__(self, reader: Reader, kept: "dict[str, _KeptStandings]", now: datetime) -> None:
+        self._reader = reader
+        self._kept = kept
+        self._now = now
+        self.read: dict[str, RotoStandings] = {}  # league id: what its call got this pass
+        self.failed: dict[str, tuple[HealthStatus, str]] = {}  # league id: (status, why)
+
+    def __call__(self, league: LeagueInfo) -> RotoStandings | None:
+        lid = league.league_id
+        if lid not in self.read and lid not in self.failed:
+            kept = self._kept.get(lid)
+            if kept is None or (kept.standings is None and self._now - kept.at >= STANDINGS_RETRY):
+                kept = self._kept[lid] = self._read(league)
+            if kept.standings is not None:
+                self.read[lid] = kept.standings
+            else:
+                self.failed[lid] = kept.problem
+        return self.read.get(lid)
+
+    def _read(self, league: LeagueInfo) -> "_KeptStandings":
+        lid = league.league_id
+        try:
+            html = self._reader.fetch(urls.standings(lid)).html
+            return _KeptStandings(self._now, parse_standings(html, lid, league.team_id))
+        except (PageReserve, PageBudgetExceeded) as e:  # read nothing on purpose
+            return _KeptStandings(self._now, None, (health.OFF, health.first_line(e)))
+        except Exception as e:  # noqa: BLE001 - standings never cost the add call
+            log.warning("adds: could not read the standings of league %s: %s", lid, e)
+            return _KeptStandings(self._now, None, (health.FAILED, health.first_line(e)))
+
+    def health(self) -> SourceHealth:
+        """``ok`` with the leagues whose call got standings, else the first failure
+        (``health.report``), with its league's id; ``not read`` when no add call asked."""
+        if not self.read and not self.failed:
+            return _standings_not_read()
+        problems = [(status, f"league {lid}: {why}") for lid, (status, why) in self.failed.items()]
+        return replace(health.report(STANDINGS, len(self.read), problems), unit="league")
+
+
+@dataclass(frozen=True)
+class _KeptStandings:
+    """A league's standings read: when, what it gave, or why it gave nothing."""
+
+    at: datetime
+    standings: RotoStandings | None
+    problem: tuple[HealthStatus, str] = (health.FAILED, "")
+
+
+def _standings_not_read() -> SourceHealth:
+    return SourceHealth(STANDINGS, health.NOT_READ, reason="no add call", unit="league")
 
 
 def _adds(c: Candidate, trends: Sequence[Trend]) -> int:
@@ -701,6 +798,13 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         who_gains=tuple(entry_from(w) for w in raw.get("who_gains", ())),
         hints=tuple(_hint_from(h) for h in raw.get("hints", ())),
         injuries=report_from(raw.get("injuries")),
+        standings=tuple(_standings_from(s) for s in raw.get("standings", ())),
+    )
+
+
+def _standings_from(raw: dict) -> RotoStandings:
+    return RotoStandings(
+        **{**raw, "categories": tuple(CategoryStanding(**c) for c in raw["categories"])}
     )
 
 
@@ -1127,6 +1231,7 @@ class AddsWatcher:
         alert: Callable[[str, str, str, datetime], Any] | None = None,
         trends: TrendRule | None = TrendRule(),  # noqa: B008 - frozen: one shared is safe
         trend_calls: int = 2,  # add calls a fantasy day for decisions on trends alone
+        standings: bool = True,  # each add call reads its league's standings (#134)
     ) -> None:
         self._store = store
         self._droppable = droppable
@@ -1145,6 +1250,7 @@ class AddsWatcher:
         self._alert = alert
         self._trends = trends
         self._trend_calls = trend_calls
+        self._read_standings = standings
         self._adviser: _Adviser | None = None
         self._night = _Night()
         self._backfill_tried = 0  # box scores the unfinished backfill has tried so far
@@ -1152,6 +1258,7 @@ class AddsWatcher:
         self._reads_fdate: date | None = None
         self._reads: dict[str, _Kept] = {}  # league id: its last read, this fantasy date
         self._failures: dict[str, tuple[str, int]] = {}  # league id: (why, passes in a row)
+        self._standings: dict[str, _KeptStandings] = {}  # league id: its read, this fdate
 
     def terminate_running(self) -> None:
         """Stop a running add call; no-op when idle."""
@@ -1267,7 +1374,12 @@ class AddsWatcher:
             requests=tuple(requests),
             backfill_left=backfill_left,
             added=tuple(d.league.league_id for d in outcome.decisions if d.saved),
-            source_health=_with_bbm(signals.health, outcome, cfg.adds.bbm_league_id),
+            source_health=_with_bbm(
+                signals.health,
+                outcome,
+                cfg.adds.bbm_league_id,
+                outcome.standings or (_standings_not_read() if self._read_standings else None),
+            ),
             may_miss=missing,
         )
         self._finish(cfg, outcome, result)
@@ -1345,6 +1457,11 @@ class AddsWatcher:
                     requests,
                     self._alert,
                 )
+                table = (
+                    _StandingsReader(reader, self._standings, base.at)
+                    if self._read_standings
+                    else None
+                )
                 try:
                     decided = self._decide(
                         reader,
@@ -1357,11 +1474,15 @@ class AddsWatcher:
                         reused,
                         must_yield,
                         projections,
+                        table,
                     )
                 finally:
                     out.bbm = projections.status
                     if projections.asked:
                         out.inputs = replace(out.inputs, projections=projections.value)
+                    if table is not None:
+                        out.standings = table.health()
+                        out.inputs = replace(out.inputs, standings=tuple(table.read.values()))
                 reads = list(out.inputs.leagues)
                 out.read = len(reads) - len(reused)
                 self._known(decided)
@@ -1467,6 +1588,7 @@ class AddsWatcher:
         """A new fantasy date starts with no kept read and no failure."""
         if self._reads_fdate != fdate:
             self._reads_fdate, self._reads, self._failures = fdate, {}, {}
+            self._standings = {}
 
     def _skipped(self, now: datetime, fdate: date) -> set[str]:
         """The leagues not read again on fantasy date ``fdate`` (``SKIP`` events), so a
@@ -1512,6 +1634,7 @@ class AddsWatcher:
         reused: dict[str, tuple[bool, bool]],
         must_yield: Callable[[], bool],
         projections: Callable[[], BbmProjections | None] | None = None,
+        standings: Callable[[LeagueInfo], RotoStandings | None] | None = None,
     ) -> tuple[LeagueDecision, ...]:
         """``decide_pass`` on ``out.inputs``; an add decided on a page not read in this pass
         is decided again once that page is read now, so every add stands on pages just read
@@ -1527,6 +1650,7 @@ class AddsWatcher:
                 must_yield=stop,
                 projections=projections,
                 previous=seasons[1],
+                standings=standings,
             )
             stale = [
                 i
@@ -2001,12 +2125,17 @@ class AddsWatcher:
 
 
 def _with_bbm(
-    lines: tuple[SourceHealth, ...], outcome: "_Outcome", league: str | None
+    lines: tuple[SourceHealth, ...],
+    outcome: "_Outcome",
+    league: str | None,
+    standings: SourceHealth | None = None,
 ) -> tuple[SourceHealth, ...]:
-    """The post sources' lines and Basketball Monster's; none when no source was read."""
+    """The post sources' lines, Basketball Monster's and the Yahoo standings' (None: a
+    watcher that reads none); none when no source was read."""
     if not lines:
         return ()
-    return (*lines, bbm_reader.health(outcome.bbm, league, outcome.inputs.projections))
+    bbm = bbm_reader.health(outcome.bbm, league, outcome.inputs.projections)
+    return (*lines, bbm, *((standings,) if standings is not None else ()))
 
 
 def _offers_trends(inputs: PassInputs, leagues: Sequence[LeagueInfo]) -> bool:
@@ -2145,6 +2274,7 @@ class _Outcome:
     pages: int = 0  # Yahoo pages the pass's session read
     read: int = 0  # leagues decided on pages all read in this pass
     bbm: str | None = None  # how the pass's read of Basketball Monster went; None: not asked
+    standings: SourceHealth | None = None  # how its standings reads went; None: no Yahoo
 
 
 def replay_lines(passes: Sequence[tuple[RecordedPass, Sequence[LeagueDecision]]]) -> list[str]:

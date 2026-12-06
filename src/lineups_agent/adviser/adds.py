@@ -92,7 +92,7 @@ def decide_add(
     timeout_s: int,
     now: datetime,
     games: Sequence[NbaBoxScore] = (),
-    standings: Mapping[str, object] | None = None,
+    standings: Callable[[], Mapping[str, object] | None] | None = None,
     added_tonight: Mapping[str, Sequence[str]] | None = None,
     projections: Callable[[], BbmProjections | None] | None = None,
     must_yield: Callable[[], bool] | None = None,
@@ -108,8 +108,10 @@ def decide_add(
     scores. ``added_tonight``: event key -> the players already added in this league tonight
     for that event, so Claude weighs a second add for one absence knowingly. Claude is asked
     only when an add could pass. ``projections`` gives Basketball Monster's projections, and
-    is called only then, just before the packet is built (a pass reads BBM only for a call).
-    ``must_yield()`` true after that read (a lineup check is due) raises ``Yielded``: the
+    is called only then, just before the packet is built (a pass reads BBM only for a call);
+    ``standings`` gives the league's category standings (``packet.standings_view``) the
+    same way, read only for a call. A reader that raises gives none: the call goes on.
+    ``must_yield()`` true after those reads (a lineup check is due) raises ``Yielded``: the
     call is not made. ``lines`` (``engine.adds.season_lines``) apply the league-size cut
     (``engine.adds.screen``) in a league of ``league_pool(league)`` players.
     ``check_source`` False is only for a replay of an answer kept before Claude cited
@@ -163,10 +165,14 @@ def decide_add(
     if projections is not None:
         with contextlib.suppress(Exception):  # a reader that breaks its promise not to raise
             bbm = projections()
+    table = None
+    if standings is not None:
+        with contextlib.suppress(Exception):  # the same: no standings, the call goes on
+            table = standings()
     if must_yield is not None and must_yield():  # the read took long enough for a check
         raise Yielded
     packet = build_add_packet(
-        found, drops, open_spot, posts, now, standings, added_tonight=added_tonight, projections=bbm
+        found, drops, open_spot, posts, now, table, added_tonight=added_tonight, projections=bbm
     )
     answer = adviser.decide(lid, packet, timeout_s, now.date())
     if isinstance(answer, NoAnswer):
