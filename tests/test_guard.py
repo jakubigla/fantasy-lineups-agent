@@ -1170,3 +1170,45 @@ def test_contradicting_bbm_rules_fail_to_load(tmp_path, old, new, why):
 def test_bbm_rules_missing_a_section_fail_to_load(tmp_path):
     with pytest.raises(KeyError):
         load_bbm(tmp_path, bbm_rules_text().replace("[resources]", "[other]"))
+
+
+STANDINGS_READ = "https://basketball.fantasysports.yahoo.com/nba/51006/standings"
+
+
+@pytest.mark.parametrize("account", ["roto", "h2h", None])
+@pytest.mark.parametrize(
+    "query",
+    ["opt_out=1", "opt_in=1", "OPT_OUT=1", "opt%5Fout=1", "opt%255Fin=1", "x=1&opt_out=1"],
+)
+@pytest.mark.parametrize(
+    "resource, nav, top",
+    [("document", True, True), ("document", True, False), ("xhr", False, False)],
+)
+def test_the_standings_opt_out_and_opt_in_links_are_denied(account, query, resource, nav, top):
+    """#151: the standings page's "Turn off Live Standings" link,
+    ``GET /nba/<L>/standings?opt_out=1``, changes a Yahoo setting, as would its opposite:
+    denied (and alarming) as the top frame's navigation, a subframe's or a page script's
+    request, in any case or encoding, for any account, and with an add page armed on it."""
+    url = f"{STANDINGS_READ}?{query}"
+    req = RequestInfo("GET", url, resource, nav)
+    verdict = decide(req, R, OWN, account=account, top_frame=top)
+    assert not verdict.allowed and verdict.reason.startswith("action pattern 'opt_"), verdict
+    assert not decide(req, R, OWN, account=account, top_frame=top, armed_add_page=url).allowed
+    assert not decide(RequestInfo("HEAD", url, resource, nav), R, OWN, account=account).allowed
+    assert is_alarming(req, R, top_frame=top)
+
+
+@pytest.mark.parametrize("account", ["roto", "h2h", None])
+def test_the_plain_standings_read_stays_allowed_beside_the_opt_out_rule(account):
+    """#151: denying ``opt_out``/``opt_in`` leaves the plain standings read, and every page
+    the URL builders make, a GET the guard lets out."""
+    for url in (
+        STANDINGS_READ,
+        urls.home(),
+        urls.settings("51006"),
+        urls.team("51006", "9"),
+        urls.free_agents("51006"),
+        urls.trends(),
+    ):
+        verdict = decide(get(url), R, OWN, account=account, top_frame=True)
+        assert verdict.allowed and verdict.reason == "GET read", url
