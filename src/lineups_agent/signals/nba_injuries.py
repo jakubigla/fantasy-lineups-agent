@@ -6,8 +6,9 @@ The NBA publishes it only as a PDF, every 15 minutes, at
 (the date and time Eastern; nba.com/players/injury-report lists the day's links). A report not
 published (yet) answers 403. ``NbaInjuries.read`` asks for the latest: the 15-minute slot at or
 before now, then the ones before it, ``LOOKBACK`` at most, with GETs only on that one pinned host
-(``signals/http``). It reads at most once an hour (``EVERY``): the report it read is kept in the
-state DB, and a pass within the hour after that read gets it back without a request.
+(``signals/http``). It reads at most once an hour (``EVERY``), a failed read too: what the last
+read gave, the report or why it failed, is kept in the state DB, and a pass within the hour after
+that read gets it back without a request.
 
 ``parse_report`` is pure: bytes in, an ``InjuryReport`` out. pypdf gives each piece of text with
 where it is drawn; the page's table header (``Game Date`` … ``Reason``, on the first page) says
@@ -356,7 +357,7 @@ def _status(value: Any) -> InjuryStatus:
 
 
 class NbaInjuries:
-    """The latest report, read at most once an hour."""
+    """The latest report, read at most once an hour, a failed read too."""
 
     def __init__(
         self,
@@ -370,21 +371,27 @@ class NbaInjuries:
         self._transport = transport
 
     def read(self, now: datetime) -> tuple[InjuryReport | None, SourceHealth]:
-        """The latest report at ``now`` and its health line: the one kept from a read within
-        ``EVERY``, else the newest of the last ``LOOKBACK`` slots; None, with a ``failed``
-        line, when none could be read. Never raises."""
+        """The latest report at ``now`` and its health line: what a read within ``EVERY``
+        gave (the report, or None with its ``failed`` line), else the newest of the last
+        ``LOOKBACK`` slots; None, with a ``failed`` line, when none could be read. Never
+        raises."""
         if (kept := self._kept(now)) is not None:
-            return kept, _line(kept)
+            return (None, _failed(kept)) if isinstance(kept, str) else (kept, _line(kept))
         try:
             report = self._fetch(now)
         except Exception as e:  # noqa: BLE001 - a layout not foreseen must not cost the pass
             log.warning("nba report: %s", first_line(e))
-            return None, SourceHealth(NAME, FAILED, reason=first_line(e), unit="player")
-        record = {"at": now.astimezone(UTC), "report": asdict(report)}
-        self._store.set_value(CACHE, json.dumps(record, default=_iso))
+            self._keep(now, failed=first_line(e))
+            return None, _failed(first_line(e))
+        self._keep(now, report=asdict(report))
         return report, _line(report)
 
-    def _kept(self, now: datetime) -> InjuryReport | None:
+    def _keep(self, now: datetime, **got: Any) -> None:
+        record = {"at": now.astimezone(UTC), **got}
+        self._store.set_value(CACHE, json.dumps(record, default=_iso))
+
+    def _kept(self, now: datetime) -> InjuryReport | str | None:
+        """What the read within ``EVERY`` gave: its report, or why it failed; None: read."""
         try:
             raw = json.loads(self._store.value(CACHE) or "null")
             at = datetime.fromisoformat(raw["at"])
@@ -392,7 +399,9 @@ class NbaInjuries:
             return None
         if not timedelta(0) <= now - at < EVERY:
             return None
-        return report_from(raw["report"])
+        if isinstance(raw.get("failed"), str):
+            return raw["failed"]
+        return report_from(raw.get("report"))
 
     def _fetch(self, now: datetime) -> InjuryReport:
         tried = slots(now)
@@ -417,3 +426,7 @@ def _iso(value: date) -> str:
 
 def _line(report: InjuryReport) -> SourceHealth:
     return SourceHealth(NAME, OK, report.players, unit="player")
+
+
+def _failed(reason: str) -> SourceHealth:
+    return SourceHealth(NAME, FAILED, reason=reason, unit="player")

@@ -402,6 +402,8 @@ def test_a_report_read_is_kept_for_the_hour(store):
             default=lambda v: v.isoformat(),
         ),
         json.dumps({"at": NOW.isoformat(), "report": {"published": "x"}}),
+        json.dumps({"at": NOW.isoformat(), "failed": 3}),  # a failure kept with no reason
+        json.dumps({"at": (NOW - timedelta(hours=1)).isoformat(), "failed": "timed out"}),
     ],
 )
 def test_a_kept_report_that_does_not_read_or_is_ahead_of_the_clock_is_read_again(store, kept):
@@ -416,8 +418,23 @@ def test_no_report_in_the_last_hour_is_a_failed_line(store, caplog):
     report, line_ = NbaInjuries(store, transport=t).read(NOW)
     assert report is None and len(t.requests) == LOOKBACK
     assert line_.line == "NBA report: failed: no injury report published since 06:45 ET"
-    assert store.value(CACHE) is None
     assert "no injury report published" in caplog.text
+
+
+def test_a_failed_read_is_kept_for_the_hour_too(store, caplog):
+    # Before, each 15-minute pass asked all LOOKBACK slots again: 16 GETs an hour.
+    t = Transport({})
+    NbaInjuries(store, transport=t).read(NOW)
+    caplog.clear()
+    report, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(minutes=59))
+    assert len(t.requests) == LOOKBACK  # the second pass asked nothing
+    assert report is None
+    assert line_.line == "NBA report: failed: no injury report published since 06:45 ET"
+    assert caplog.text == ""  # logged once, when it failed
+    t.answers = {URL.replace("07_30AM", "08_30AM"): REPORT}
+    report, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(hours=1))
+    assert t.urls()[LOOKBACK:] == [URL.replace("07_30AM", "08_30AM")]  # an hour on, read again
+    assert report is not None and line_.line == "NBA report: 65 players"
 
 
 @pytest.mark.parametrize(

@@ -3378,6 +3378,10 @@ def test_a_report_that_cannot_be_read_is_a_failed_line_and_the_pass_goes_on(home
     assert line.startswith("NBA report: failed: could not read the injury report: ")
     (night,) = load_night(home / "nights", FDATE)
     assert night.inputs.injuries is None
+    # The next pass within the hour asks the report's host nothing and says what it got.
+    again = w.run(now=NOW + timedelta(minutes=15))
+    assert len([u for _, u in w.signal_log() if "ak-static" in u]) == 1
+    assert line in [h.line for h in again.source_health]
 
 
 def test_a_check_due_after_the_posts_stops_the_pass_before_the_report(home):
