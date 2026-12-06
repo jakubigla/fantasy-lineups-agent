@@ -653,42 +653,23 @@ def test_a_negated_play_about_how_he_plays_says_nothing(text):
 
 
 @pytest.mark.parametrize(
-    "word",
-    [
-        "tonight",
-        "today",
-        "tomorrow",
-        "again",
-        "vs",
-        "against",
-        "this",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-    ],
-)
-def test_a_negated_play_before_a_game_word_says_he_is_out(word):
-    assert said(f"Alex Fakename won't play {word} per the team") == ["Alex Fakename"]
-
-
-@pytest.mark.parametrize(
     "text",
     [
+        "Alex Fakename will not play in tonight's game vs. Boston, sources say",
+        "Alex Fakename won't play in Sunday's game",
+        "Alex Fakename won't play for at least two weeks",
+        "Alex Fakename won't play the rest of the season",
+        "Alex Fakename will not play in Game 3",
+        "Alex Fakename won't be playing on the second night of the back-to-back",
+        "Alex Fakename won't play at Boston",
+        "Alex Fakename won't play tonight vs. Boston",
+        "Alex Fakename won't play until after the break",
         "Alex Fakename won't play\nBen Madeup starts",
-        "Alex Fakename won't play, per the Bucks",
-        "Alex Fakename won't play (rest)",
+        "Alex Fakename won't play wellness-protocol games",
     ],
 )
-def test_a_negated_play_ending_his_part_says_he_is_out(text):
+def test_a_negated_play_says_he_is_out_whatever_game_words_follow(text):
     assert said(text) == ["Alex Fakename"]
-
-
-def test_a_negated_play_before_a_days_game_says_he_is_out():
-    assert said("Alex Fakename won't play Sunday's game") == ["Alex Fakename"]
 
 
 @pytest.mark.parametrize(

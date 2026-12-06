@@ -60,7 +60,7 @@ from lineups_agent.names import normalize_name
 
 __all__ = [
     "DAYS",
-    "GAME_WORDS",
+    "FORM_WORDS",
     "IDIOMS",
     "INJURY_WORDS",
     "LEAD_WORDS",
@@ -68,7 +68,6 @@ __all__ = [
     "NOT_NAMES",
     "PART_WORDS",
     "PLAYS_WORDS",
-    "WEEKDAYS",
     "from_json",
     "still_standing",
     "to_json",
@@ -119,13 +118,13 @@ PLAYS_WORDS = (
 # The report's statuses that say only he may not play: a part holding one, in any case, is more
 # than a name ("B (knee) - Questionable"), and says nothing of him.
 MAYBE_WORDS = ("questionable", "gtd")
-WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-# Words after "won't play" or "isn't playing" that make it about a game ("won't play Saturday"),
-# not about how he plays ("isn't playing well", "can't play center"). Each matches a word's
-# start: "again" is "against" too, "Sunday" "Sunday's".
-GAME_WORDS = ("tonight", "today", "tomorrow", "again", "vs", "this", *WEEKDAYS)
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# Words right after "won't play" or "isn't playing" that make it about how he plays ("isn't
+# playing well", "can't play center"), not about a game, as any other word does ("won't play
+# in tonight's game", "won't play for two weeks").
+FORM_WORDS = ("well", "like", "center")
 # Capitalised words that are no one's name ("with Achilles soreness", "ruled out Saturday").
-NOT_NAMES = ("Achilles", "ACL", "MCL", *WEEKDAYS)
+NOT_NAMES = ("Achilles", "ACL", "MCL", *_WEEKDAYS)
 # Injury words that say he is out when they open a sentence, whose capital names no one ("Ruled
 # out Saturday, A …"); not "MRI" or "X-rays", which open news that he plays ("X-rays negative").
 LEAD_WORDS = ("out", "doubtful", "ruled out", "sidelined")
@@ -177,12 +176,11 @@ _SUBORDINATE = _words(PART_WORDS)
 _CLEARED = _whole(r"(?:not\s+(?:listed\s+)?on|off|removed\s+from)\s+(?:the\s+)?injury\s+report")
 _REPORT = _whole(r"injury\s+report")  # the report itself names no injury
 # A word that he plays, negated, says he is out: "not available", "will not be available",
-# "is not expected to play", and "won't play" when a game word or the end of his part follows
-# ("won't play Saturday", "won't play, coach says"), never "isn't playing well".
+# "is not expected to play", "won't play in tonight's game", unless one of ``FORM_WORDS``
+# follows ("isn't playing well").
 _NEGATED = _whole(
     r"(?:not|never|won't|can't|cannot|isn't)\s+(?:be\s+)?"
-    rf"(?:(?:play|playing)(?=\s*(?:[^\w\s]|$)|\s+(?:{_words(GAME_WORDS)}))"
-    rf"|{_words(PLAYS_WORDS)})"
+    rf"(?:(?:play|playing)(?!\s+(?:{_words(FORM_WORDS)})(?![\w'-]))|{_words(PLAYS_WORDS)})"
 )
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
 _LEADS = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
