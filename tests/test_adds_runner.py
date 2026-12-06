@@ -3877,3 +3877,20 @@ def test_a_claim_is_recorded_with_no_date_when_the_page_gave_none():
         "clears": None,
         "out": "Myles Turner",
     }
+
+
+def test_a_pass_lists_claims_with_the_same_league_size_cut_as_the_candidates(home, monkeypatch):
+    World(home).run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    this = [earlier(f"002260010{n}", 7 - n) for n in range(3)]  # three played: a line
+    seen: dict = {}
+    real = adds_runner.claims
+
+    def listing(events, agents, **kw):
+        seen.update(kw)
+        return real(events, agents, **kw)
+
+    monkeypatch.setattr(adds_runner, "claims", listing)
+    decide_pass(recorded.inputs, this, Adviser(), timeout_s=5)
+    assert seen["pool"] == 13 * LEAGUE.num_teams
+    assert set(seen["lines"]) == {p.person_id for p in parse_boxscore(BOX).players if p.played}
