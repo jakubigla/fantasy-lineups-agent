@@ -62,7 +62,9 @@ Each pass saves its inputs under ``<data>/nights/<fantasy date>/<HHMMSS>/`` (Yah
 sanitized, as fixtures are; kept ``NIGHTS_KEPT_DAYS``) with what it decided and its request
 log, so ``replay`` re-runs the decision on a recorded night. What each post source gave the
 pass (``signals/health.py``) goes in the recording (``source_health``) and in an
-``adds_sources`` state event, for ``lineups status`` and the cockpit.
+``adds_sources`` state event, for ``lineups status`` and the cockpit. After the posts a pass
+reads the NBA's official injury report (``signals/nba_injuries``, at most once an hour, kept in
+the state DB): its rows go in the recording (``injuries``) and its line in the source health.
 """
 
 import contextlib
@@ -119,6 +121,7 @@ from lineups_agent.models import (
     BbmProjections,
     Event,
     FreeAgent,
+    InjuryReport,
     LeagueInfo,
     NbaBoxScore,
     NbaGame,
@@ -142,6 +145,7 @@ from lineups_agent.signals.nba_history import (
     backfill,
     this_and_last,
 )
+from lineups_agent.signals.nba_injuries import NbaInjuries, report_from
 from lineups_agent.signals.nba_live import NbaLive
 from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
 from lineups_agent.state import ADDS_DECISION, StateStore, watch_pages
@@ -290,6 +294,9 @@ class PassInputs:
     # ``rostered_out``; and the owner's hints in force on ``fdate``.
     who_gains: tuple[WhoGains, ...] = ()
     hints: tuple[Hint, ...] = ()
+    # The NBA's official injury report as the pass read it (or kept it from a read within the
+    # hour); None: not read, or it could not be.
+    injuries: InjuryReport | None = None
 
 
 @dataclass(frozen=True)
@@ -672,6 +679,7 @@ def _inputs_from(raw: dict, folder: Path) -> PassInputs:
         projections=projections_from(raw.get("projections")),
         who_gains=tuple(entry_from(w) for w in raw.get("who_gains", ())),
         hints=tuple(_hint_from(h) for h in raw.get("hints", ())),
+        injuries=report_from(raw.get("injuries")),
     )
 
 
@@ -1165,6 +1173,7 @@ class AddsWatcher:
             previous_ids=tuple(b.game.game_id for b in previous),
             scoreboard=signals.board,
             hints=hints,
+            injuries=signals.injuries,
         )
         trend = self._trend_state(fdate) if self._trends is not None else None
         if trend is not None:
@@ -1773,6 +1782,12 @@ class AddsWatcher:
             out.posts, out.yielded, out.health = self._posts(
                 adds, now, fdate, transport, must_yield
             )
+        if not out.yielded:
+            if must_yield():
+                out.yielded = True
+            else:
+                out.injuries, line = NbaInjuries(self._store, transport=transport).read(now)
+                out.health = (*out.health, line)
         return out
 
     def _posts(
@@ -1990,7 +2005,8 @@ class _Signals:
     games: tuple[NbaBoxScore, ...] = ()
     posts: tuple[SocialPost, ...] = ()
     yielded: bool = False
-    health: tuple[SourceHealth, ...] = ()  # what each post source read gave
+    health: tuple[SourceHealth, ...] = ()  # what each post source read gave, then the report
+    injuries: InjuryReport | None = None  # the NBA's injury report; None: not read, or failed
 
 
 @dataclass

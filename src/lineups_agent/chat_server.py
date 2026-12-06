@@ -24,7 +24,7 @@ from lineups_agent.engine.hints import Hint, HintStore
 from lineups_agent.engine.notes import Note, NotesStore
 from lineups_agent.gains_map import GainsMap, MapRow
 from lineups_agent.scheduler import fantasy_date
-from lineups_agent.signals import health
+from lineups_agent.signals import health, x_api
 from lineups_agent.signals.nba_history import GAMES_PER_SEASON
 from lineups_agent.state import StateStore, watch_pages
 
@@ -322,7 +322,8 @@ def status() -> dict:
     """Mode, adds mode, daemon heartbeat, last login per account, Claude calls today, the
     adds watch passes' Yahoo pages today against the roto budget and the lineups' reserve
     (``watch_shut_out``: the reserve leaves the watch passes no page today),
-    what each post source gave the last watch pass that read them, how far the box-score
+    what each source gave the last watch pass that read it (the NBA's injury report too), this
+    month's X reads and their cost against the X budget (``x``), how far the box-score
     history holds last season (``last_season``: games held of 1230, the last error),
     the Chrome the sessions run against the one the browser tests passed on, alerts (24h)."""
     try:
@@ -358,6 +359,7 @@ def status() -> dict:
                 "watch_shut_out": reserve >= cap,  # the reserve leaves the watch passes no page
             }
             sources = _sources(store, now, local, ZoneInfo(cfg.fantasy_day_tz))
+            x_spend = x_api.spend(store, cfg.adds, now)
             chrome = store.value(tested_chrome.VERSION_KEY)
             alerts = [
                 {
@@ -387,6 +389,7 @@ def status() -> dict:
             "last_watch_pass": json.loads(last_watch) if last_watch else None,
             "pages": pages,
             "sources": sources,
+            "x": x_spend,
             "last_season": _last_season(last_backfill),
         },
         "chrome": {

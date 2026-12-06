@@ -5,9 +5,11 @@ recorded responses (``tests/fixtures/x/``):
 
 - **Whole timeline** (``x_accounts``, the analysts): ``GET /2/users/{id}/tweets
   ?exclude=replies,retweets&tweet.fields=created_at,note_tweet``, one call per account.
-- **Filtered** (``x_filtered_accounts``, the news accounts): one ``GET /2/tweets/search/recent``
+- **Filtered** (``x_filtered_accounts``, the news accounts): ``GET /2/tweets/search/recent``
   with ``query=(from:A OR from:B) (<keywords>) -is:retweet -is:reply``, so only posts about a
-  player out, hurt, returning or starting are returned, and X bills per post returned.
+  player out, hurt, returning or starting are returned, and X bills per post returned. The
+  keywords (and, past that, the accounts) are split over as many queries as X's
+  ``QUERY_LIMIT`` needs (``search_queries``), each read with its own cursor and billed as any.
 
 Both poll with ``since_id`` (the last ``newest_id``, kept in the state DB) once they have one,
 else with ``start_time``. Recent search covers only the last 7 days, so a search ``since_id``
@@ -34,6 +36,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -63,7 +66,8 @@ __all__ = [
     "XSettings",
     "parse_posts",
     "read_token",
-    "search_query",
+    "search_queries",
+    "spend",
 ]
 
 log = logging.getLogger(__name__)
@@ -84,6 +88,7 @@ POSTS = "x_posts"
 USERS = "x_users"
 
 _HANDLE = re.compile(r"[A-Za-z0-9_]{1,15}")
+_WORD = re.compile(r"[A-Za-z0-9_]+")  # a keyword X reads as is; any other is quoted
 _ID = re.compile(r"[0-9]{1,19}")
 # Answers that will repeat for every call this poll: the token, the console limit, the rate.
 _STOP = frozenset({401, 402, 403, 429})
@@ -177,7 +182,7 @@ class XApi:
             ids = poll.user_ids(timeline + filtered)
             if filtered:
                 authors = {ids[h.lower()]: h for h in filtered if h.lower() in ids}
-                posts += poll.search(filtered, since, authors)
+                poll.search(filtered, since, authors, posts)
             for handle in timeline:
                 if handle.lower() in ids:
                     posts += poll.timeline(handle, ids[handle.lower()], since)
@@ -236,19 +241,35 @@ class _Poll:
         return ids
 
     def search(
-        self, handles: list[str], since: datetime, authors: Mapping[str, str]
-    ) -> list[SocialPost]:
-        key = None
+        self,
+        handles: list[str],
+        since: datetime,
+        authors: Mapping[str, str],
+        posts: list[SocialPost],
+    ) -> None:
+        """Every query's posts into ``posts``, each post once, as each query is read: a stop
+        after the first (the budget) keeps what was read and billed."""
         try:
-            query = search_query(handles, self.s.keywords)
-            params = {
-                "query": query,
-                "max_results": str(MAX_RESULTS),
-                "tweet.fields": "created_at,author_id,note_tweet",
-            }
-            window = self.now - SEARCH_WINDOW
-            key = f"x:since:search:{query}"
-            start = max(since, window + timedelta(minutes=1))
+            queries = search_queries(handles, self.s.keywords)
+        except SourceError as e:
+            self.failed("search the news accounts", e)
+            return
+        for query in queries:
+            seen = {p.post_id for p in posts}
+            posts += [p for p in self.search_one(query, since, authors) if p.post_id not in seen]
+
+    def search_one(
+        self, query: str, since: datetime, authors: Mapping[str, str]
+    ) -> list[SocialPost]:
+        params = {
+            "query": query,
+            "max_results": str(MAX_RESULTS),
+            "tweet.fields": "created_at,author_id,note_tweet",
+        }
+        window = self.now - SEARCH_WINDOW
+        key = f"x:since:search:{query}"
+        start = max(since, window + timedelta(minutes=1))
+        try:
             data = self.read(
                 "/2/tweets/search/recent",
                 params,
@@ -258,7 +279,7 @@ class _Poll:
             )
             return parse_posts(data, authors=authors)
         except SourceError as e:
-            if e.status == 400 and key is not None:
+            if e.status == 400:
                 # Most likely a cursor X no longer takes: the next poll starts from start_time.
                 self.store.clear_value(key)
                 self.failed("search the news accounts", e, "; its cursor is cleared")
@@ -365,23 +386,53 @@ def _valid(handles: tuple[str, ...]) -> list[str]:
     return good
 
 
-def search_query(handles: list[str], keywords: tuple[str, ...]) -> str:
-    """``(from:A OR from:B) (k1 OR "k 2") -is:retweet -is:reply``, at most ``QUERY_LIMIT``."""
+def search_queries(handles: list[str], keywords: tuple[str, ...]) -> list[str]:
+    """``(from:A OR from:B) (k1 OR "k 2") -is:retweet -is:reply``, as few as keep each within
+    ``QUERY_LIMIT``: every keyword in one query, else the keywords split in order over several,
+    and the accounts too when one keyword can't fit with all of them. A keyword that is not a
+    plain word is quoted, so X reads "X-rays" or "won't return" as written."""
     words = []
     for raw in keywords:
         word = " ".join(raw.replace('"', " ").split())
         if word:
-            words.append(f'"{word}"' if " " in word else word)
+            words.append(word if _WORD.fullmatch(word) else f'"{word}"')
     if not words:
         raise SourceError("no filter keywords configured")
-    query = (
-        f"({' OR '.join(f'from:{h}' for h in handles)}) ({' OR '.join(words)})"
-        " -is:retweet -is:reply"
-    )
-    # ponytail: one query for every news account; split it by account if the list outgrows 512.
-    if len(query) > QUERY_LIMIT:
-        raise SourceError(f"search query is {len(query)} characters, over {QUERY_LIMIT}")
-    return query
+    longest = max(words, key=len)
+    froms = _pack([f"from:{h}" for h in handles], lambda run: _query(run, [longest]))
+    return [_query(run, ws) for run in froms for ws in _pack(words, partial(_query, run))]
+
+
+def _query(froms: list[str], words: list[str]) -> str:
+    return f"({' OR '.join(froms)}) ({' OR '.join(words)}) -is:retweet -is:reply"
+
+
+def _pack(items: list[str], query: Callable[[list[str]], str]) -> list[list[str]]:
+    """``items`` in order, in as few runs as keep ``query(run)`` within ``QUERY_LIMIT``."""
+    runs: list[list[str]] = []
+    for item in items:
+        if runs and len(query([*runs[-1], item])) <= QUERY_LIMIT:
+            runs[-1].append(item)
+        else:
+            runs.append([item])
+    for run in runs:
+        if len(text := query(run)) > QUERY_LIMIT:
+            raise SourceError(f"search query is {len(text)} characters, over {QUERY_LIMIT}")
+    return runs
+
+
+def spend(store: StateStore, adds: AddsConfig, now: datetime) -> dict[str, Any]:
+    """This month's (UTC) X reads as the budget counts them: the posts returned, the accounts
+    looked up, what they cost at ``[adds]``'s prices and the budget, for ``lineups status``."""
+    month = now.astimezone(UTC).date().replace(day=1)
+    posts, users = store.count(POSTS, month), store.count(USERS, month)
+    return {
+        "month": f"{month:%Y-%m}",
+        "posts": posts,
+        "users": users,
+        "spent_usd": round(posts * adds.x_post_price_usd + users * adds.x_user_price_usd, 2),
+        "budget_usd": adds.x_monthly_budget_usd,
+    }
 
 
 def read_token(path: Path | None) -> str | None:

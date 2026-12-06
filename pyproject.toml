@@ -3,7 +3,7 @@ name = "lineups-agent"
 version = "0.5.0"
 description = "Daemon that sets Yahoo Fantasy NBA lineups"
 requires-python = ">=3.12"
-dependencies = ["playwright", "selectolax", "mcp"]
+dependencies = ["playwright", "selectolax", "mcp", "pypdf>=7.2"]
 
 [project.scripts]
 lineups = "lineups_agent.cli:main"

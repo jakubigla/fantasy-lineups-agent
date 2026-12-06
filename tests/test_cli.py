@@ -665,3 +665,28 @@ def test_status_prints_how_far_last_season_has_come(capsys):
         "history: last season: 812/1230 (last error: could not read the box score of 0022500002)"
         in capsys.readouterr().out
     )
+
+
+def test_status_prints_each_sources_count_and_what_x_cost_this_month(capsys):
+    """#87 acceptance 5 (slice A): the report's players, X's posts, and the X reads spent."""
+    from lineups_agent.signals.x_api import POSTS, USERS
+    from lineups_agent.state import StateStore
+
+    at = datetime.now(UTC).replace(microsecond=0)
+    month = at.date().replace(day=1)
+    lines = [
+        {"source": "X", "status": "ok", "count": 3, "reason": ""},
+        {"source": "NBA report", "status": "ok", "count": 65, "reason": "", "unit": "player"},
+    ]
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-05", "sources": lines}, at)
+    st.bump(POSTS, month, by=240)
+    st.bump(USERS, month, by=5)
+    st.close()
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    local = at.astimezone(ZoneInfo(load_config().local_tz)).isoformat()
+    assert f"adds sources: last read {local}: X: 3 posts; NBA report: 65 players\n" in out
+    assert (
+        f"adds X: $1.25 of $20.00 in {month:%Y-%m}: 240 posts read, 5 accounts looked up\n"
+    ) in out

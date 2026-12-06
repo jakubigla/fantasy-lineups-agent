@@ -89,7 +89,8 @@ class AddsConfig:
     adds_per_night: int | None = None
     # X through the official X API (signals/x_api.py), capped by x_monthly_budget_usd; the
     # same limit is set in X's console. Analysts' timelines are read whole (x_accounts); news
-    # accounts only through recent search for posts holding one of x_filter_keywords.
+    # accounts only through recent search for posts holding one of x_filter_keywords, in as
+    # many searches as X's 512-character query limit needs, each one a read billed as any.
     x_source: str = "api"
     x_accounts: list[str] = field(
         default_factory=lambda: ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]
@@ -100,6 +101,10 @@ class AddsConfig:
             *("out", "questionable", "doubtful", "probable", "injury", "injured"),
             *("return", "returns", "returning", "start", "starts", "starting"),
             *("available", "will play"),
+            # What a news post says of a player hurt before the report lists him (#87).
+            *("contusion", "sprain", "strain", "soreness", "tightness", "X-rays", "MRI"),
+            *("exited", "left the game", "won't return", "ruled out", "day-to-day"),
+            *("sidelined", "minutes restriction"),
         ]
     )
     # A local file holding the X app's Bearer token, never committed or logged.
