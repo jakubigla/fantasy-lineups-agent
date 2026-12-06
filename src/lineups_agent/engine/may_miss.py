@@ -186,16 +186,16 @@ _NEGATED = _whole(
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
 _LEADS = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
 _NOT_NAME = rf"(?:{_words(NOT_NAMES)})(?![\w'-])"
-# A part that starts with a capitalised word other than ``NOT_NAMES``, after one of those or
-# not, is about a person or team it names: one the map lacks when it names no regular ("A
-# (ankle) out, Fred Other (knee) probable", "A gains if Fred is out").
-_ANOTHER = re.compile(
-    rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))"
-    rf"(?:{_NOT_NAME}\W*)?(?!{_NOT_NAME})[A-Z]"
-)
-# A sentence's first part that opens with one of ``LEAD_WORDS`` is so only when a later
-# capitalised word names him: "Ruled out Saturday, A (ankle) …" is A's, "Out tonight: Fred
-# Other, A starts" Fred's. A later part starts with a space, so one of them there is a capital.
+# A part that starts with a capitalised word, after one of those or not, is about a person or
+# team it names: one the map lacks when it names no regular ("A (ankle) out, Fred Other (knee)
+# probable", "A gains if Fred is out").
+_ANOTHER = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))[A-Z]")
+# One that opens with one of ``NOT_NAMES``, after one of those or not, or a sentence's first
+# part that opens with one of ``LEAD_WORDS``, is so only when a later capitalised word names
+# him: "with Achilles soreness" and "Ruled out Saturday, A (ankle) …" are A's, "Saturday vs
+# Boston: Fred Other out" and "Out tonight: Fred Other, A starts" Fred's. A later part starts
+# with a space, so a ``LEAD_WORDS`` word there is a capital.
+_NOT_NAME_LEAD = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
 _LEADING = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])")
 _NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
@@ -241,7 +241,7 @@ def _named(post: SocialPost, clause: str, players: Mapping[str, str]) -> tuple[s
 
 def _another(part: str) -> bool:
     """Whether ``part`` is about a person or team it names rather than the player before it."""
-    if lead := _LEADING.match(part):
+    if lead := _LEADING.match(part) or _NOT_NAME_LEAD.match(part):
         return _NAME_WORD.search(part, lead.end()) is not None
     return _ANOTHER.match(part) is not None
 

@@ -759,3 +759,16 @@ def test_a_regular_the_post_never_linked_is_never_raised():
 )
 def test_a_parenthesis_that_closes_nothing_opened_before_the_comma_still_cuts(text):
     assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ben Madeup starts, Saturday vs Boston: Fred Other (knee) out",
+        "Ben Madeup scored 30, Sunday night Fred Other (ankle) was ruled out",
+        "Ben Madeup will start Saturday, Achilles soreness rules Fred Other out",
+        "Ben Madeup starts, ACL tear for Fred Other, out for the season",
+    ],
+)
+def test_a_word_that_names_nobody_opening_a_part_about_another_is_not_the_regulars(text):
+    assert said(text) == []
