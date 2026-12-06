@@ -11,6 +11,7 @@ from selectolax.lexbor import LexborHTMLParser
 
 from lineups_agent.browser.session import PageResult
 from lineups_agent.sanitize import sanitize
+from lineups_agent.yahoo import urls
 
 BASE = "https://basketball.fantasysports.yahoo.com"
 _MID1 = re.compile(r"/nba/(\d+)/matchup\?[^#]*?\bmid1=(\d+)")
@@ -76,7 +77,8 @@ def discover(
     *,
     today: date,
 ) -> list[Path]:
-    """Fetch home, settings and team pages; save them sanitized under ``out_dir``."""
+    """Fetch home, settings, standings and team pages; save them sanitized under
+    ``out_dir``."""
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
@@ -97,6 +99,7 @@ def discover(
             f"settings_{league}.html",
             session.fetch(f"{BASE}/nba/{league}/settings").html,
         )
+        save(f"standings_{league}.html", session.fetch(urls.standings(league)).html)
         team_page = session.fetch(f"{BASE}/nba/{league}/{team}")
         team_clean = save(f"team_{league}.html", team_page.html)
         save(

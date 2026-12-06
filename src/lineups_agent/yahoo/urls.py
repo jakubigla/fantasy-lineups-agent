@@ -17,6 +17,12 @@ def settings(league: str) -> str:
     return f"{BASE}/nba/{league}/settings"
 
 
+def standings(league: str) -> str:
+    """The league's standings: in a roto league, each team's category totals and ranks.
+    The team page's own nav links it as ``/nba/<league>/standings``; a plain read."""
+    return f"{BASE}/nba/{league}/standings"
+
+
 def team(league: str, team_id: str, date: date | None = None) -> str:
     params: list[tuple[str, str]] = []
     if date is not None:

@@ -73,6 +73,7 @@ def test_discover_writes_sanitized_files(tmp_path):
     assert {p.name for p in paths} == {
         "home.html",
         "settings_777.html",
+        "standings_777.html",
         "team_777.html",
         "team_777_tomorrow.html",
         "team_777_season.html",
@@ -83,6 +84,26 @@ def test_discover_writes_sanitized_files(tmp_path):
     assert "SECRET" not in (tmp_path / "team_777.html").read_text()
     assert 'value="X"' in (tmp_path / "team_777.html").read_text()
     assert (tmp_path / "links_777.txt").read_text() == "/nba/777/4/addplayer\n"
+
+
+def test_discover_saves_each_leagues_standings_page_sanitized(tmp_path):
+    """#134: the standings page each league links from its team page, saved as
+    ``standings_<league>.html`` from that league's own URL, crumbs masked."""
+
+    class Pages(FakeSession):
+        def fetch(self, url):
+            r = super().fetch(url)
+            return PageResult(url, url, r.html + f"<p>page {url}</p>", r.fetched_at)
+
+    session = Pages()
+    paths = discover("roto", session, tmp_path, [("777", "4"), ("888", "2")], today=date.today())
+    for league in ("777", "888"):
+        url = f"https://basketball.fantasysports.yahoo.com/nba/{league}/standings"
+        assert session.urls.count(url) == 1
+        page = tmp_path / f"standings_{league}.html"
+        assert page in paths
+        assert f"page {url}" in page.read_text()
+        assert "SECRET" not in page.read_text()
 
 
 def test_sanitize_cases_and_idempotent():

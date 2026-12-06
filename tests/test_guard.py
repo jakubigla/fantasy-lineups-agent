@@ -511,6 +511,28 @@ def test_the_url_builders_make_pages_the_guard_lets_out():
         assert decide(get(urls.free_agents("51006")), R, OWN, account=account).allowed
 
 
+STANDINGS = "https://basketball.fantasysports.yahoo.com/nba/51006/standings"
+
+
+@pytest.mark.parametrize("account", ["roto", "h2h", None])
+def test_the_standings_page_is_a_plain_read_and_nothing_else_on_it_is(account):
+    """#134: a league's standings (the team page's nav links ``/nba/<L>/standings``) is a
+    top-frame GET with no rule of its own, not caught by any action pattern, and any
+    other method on it, a POST in adds mode ``live`` with a registered pair included,
+    is denied."""
+    assert urls.standings("51006") == STANDINGS
+    verdict = decide(get(STANDINGS), R, OWN, account=account, top_frame=True)
+    assert verdict.allowed and verdict.reason == "GET read"
+    assert not any(p in "/nba/51006/standings" for p in R.action_patterns)
+    for body in ("", "stage=2&crumb=X&apid=6632&dpid=5765", GOOD):
+        req = RequestInfo("POST", STANDINGS, "document", True, body, FORM)
+        assert not decide(req, R, OWN, account=account, top_frame=True).allowed, body
+        assert not add_drop(req, account=account or "roto").allowed, body
+    for m in ("PUT", "DELETE", "PATCH"):
+        req = RequestInfo(m, STANDINGS, "document", True)
+        assert not decide(req, R, OWN, account=account, top_frame=True).allowed, m
+
+
 TRENDS = (
     "https://basketball.fantasysports.yahoo.com/nba/buzzindex"
     "?sort=BI_A&sdir=1&pos=ALL&src=combined&bimtab=A&trendtab=O"
