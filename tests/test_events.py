@@ -1466,6 +1466,32 @@ def test_a_lone_team_word_surname_blocks_no_surname_without_a_namesake_on_its_te
     assert linked_players(text, players) == linked
 
 
+# P.J. Washington out lists his backup Morez Johnson Jr. (DAL), and no Wizards Johnson.
+DAL_ONLY = {"P.J. Washington": "DAL", "Morez Johnson Jr.": "DAL"}
+
+
+@pytest.mark.parametrize(
+    ("text", "players"),
+    [
+        ("Washington: Johnson (ankle) is out tonight", DAL_ONLY),
+        ("Johnson is out for Washington", DAL_ONLY),
+        ("Johnson (ankle) won't play for Washington tonight", DAL_ONLY),
+        ("Boston: Brown (ankle) is out", {"Brandon Boston Jr.": "LAL", "Mikel Brown Jr.": "BKN"}),
+        # The accepted cost: a Dallas post that names P.J. Washington only by "Washington"
+        # reads as a Wizards one, so its Johnson links nobody.
+        ("Washington (ankle) is out tonight, Johnson starts", DAL_ONLY),
+    ],
+)
+def test_a_lone_team_word_surname_as_the_only_team_links_no_lone_holder_off_that_team(
+    text, players
+):
+    assert linked_players(text, players) == ()
+
+
+def test_a_lone_holder_still_links_when_the_post_may_name_no_team():
+    assert linked_players("Johnson (ankle) is out tonight", DAL_ONLY) == ("Morez Johnson Jr.",)
+
+
 def test_a_surname_with_a_team_word_inside_still_masks_it_against_namesakes():
     players = {"Alan Hart-Phoenix": "MIA", "Jalen Williams": "OKC", "Mark Williams": "PHX"}
     text = "Thunder: Hart-Phoenix and Williams start"

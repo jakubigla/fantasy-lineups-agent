@@ -795,9 +795,10 @@ def link_posts(
     A surname that is a team's name names him only right after his first name's initial
     ("P. Washington", or his full name). Alone it is ambiguous: it names neither him nor the
     team, and a surname held by players of both a team the post names and the team it may
-    name links nobody. With P.J. Washington listed, "Washington: Johnson is out" and
-    "Mavericks at Washington: Johnson is out" link no Washington, and no Johnson when one
-    plays for each team.
+    name links nobody. When the post names no team, the team it may name is its only team,
+    so a surname only one player has links him only if he plays for it. With P.J.
+    Washington listed, "Washington: Johnson is out" and "Mavericks at Washington: Johnson is
+    out" link no Washington, and no Johnson unless the only one listed plays for the Wizards.
 
     Known limits (#82): a capitalised common word that starts a phrase ("Holiday slate",
     "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
@@ -838,6 +839,8 @@ def link_posts(
                     pick = []  # a namesake on the team the post may name
             else:
                 pick = said if len(same) == 1 else []
+                if maybe and any(h.team not in maybe for h in pick):
+                    pick = []  # the post may be about the team, not about his
             if len(pick) == 1:
                 found.add(pick[0].name)
         if found:
