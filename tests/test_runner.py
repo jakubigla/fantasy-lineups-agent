@@ -956,7 +956,13 @@ def test_partial_save_counts_landed_rows_as_the_agents(store, notes, alerts, syn
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert len(session.submitted) == 2
     assert o.wrote and o.kept == runner._NOTHING_KEPT
-    assert {(m.yahoo_id, m.to_slot) for m in o.moves} == {("q", "SG"), ("y", "BN")}
+    # #126: the pass reports the first save's landed p<->x beside the retry's q<->y
+    assert {(m.yahoo_id, m.to_slot) for m in o.moves} == {
+        ("p", "PG"),
+        ("x", "BN"),
+        ("q", "SG"),
+        ("y", "BN"),
+    }
     assert store.saved_lineup("L1", FDATE) == {
         "p": "PG",
         "q": "SG",
@@ -1113,7 +1119,9 @@ def test_outcome_reports_the_lineup_submitted_last(store, notes, alerts, synthet
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert len(session.submitted) == 1 and not o.wrote
     assert "write_cap:L1" in alerts.keys
-    assert {m.yahoo_id for m in o.moves} == {"p", "q", "x", "y"}
+    # #126: of the first submission, p<->x is on Yahoo and q<->y is not
+    assert {m.yahoo_id for m in o.landed} == {"p", "x"}
+    assert {m.yahoo_id for m in o.moves} == {"q", "y"}
 
 
 # --- fix-13-2 ---------------------------------------------------------------
@@ -2437,6 +2445,212 @@ def test_an_invalid_replan_sends_no_retry_and_logs_no_retry_detail(store, notes,
     assert len(session.submitted) == 1 and not o.wrote
     assert events(store, "lineup_invalid")
     assert events(store, "retry_detail") == [] and events(store, "retry_detail_failed") == []
+
+
+# --- what a pass reports after a partly landed save (#126) ------------------------
+
+PX = {("p", "BN", "PG"), ("x", "PG", "BN")}  # what Yahoo keeps of the first save
+QY = {("q", "BN", "SG"), ("y", "SG", "BN")}  # the rest, which the retry sends
+
+SAVED = ["retry verified", "retry confirmed on the re-read"]
+FAILED = ["retry rejected", "retry failed", "save failed", "write cap", "invalid re-plan"]
+
+
+def _moved(moves) -> set:
+    return {(m.yahoo_id, m.from_slot, m.to_slot) for m in moves}
+
+
+def _logged(moves) -> set:
+    return {(m["id"], m["from"], m["to"]) for m in moves}
+
+
+def partly_landed(store, notes, alerts, synthetic, case) -> tuple[SynSession, LeagueOutcome]:
+    """The first save asks p<->x and q<->y and Yahoo keeps p<->x; ``case`` says how the
+    rest goes."""
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    before = synthetic.add(four_rows())
+    partial = synthetic.add(four_rows(p="PG", x="BN"))
+    full = synthetic.add(four_rows(p="PG", q="SG", x="BN", y="BN"))
+    formless = synthetic.add(replace(four_rows(p="PG", x="BN"), form=None))
+    first = (partial, before)
+    script = {
+        "retry verified": [first, (full, full)],
+        "retry confirmed on the re-read": [first, (full, "")],
+        "retry rejected": [first, (partial, partial)],
+        "retry failed": [first, (partial, FetchFailed("h2h", "timeout"))],
+        "save failed": [(partial, FetchFailed("h2h", "timeout"))],
+        "write cap": [first],
+        "invalid re-plan": [(formless, "")],
+    }[case]
+    if case == "write cap":
+        for _ in range(LIVE.limits.writes_per_league_day - 1):
+            store.bump("writes:L1", FDATE)
+    session = SynSession(url(league), before, script)
+    return session, only(run(session, [league], store, notes, alerts), "L1")
+
+
+@pytest.mark.parametrize("case", SAVED)
+def test_a_pass_whose_retry_yahoo_keeps_reports_the_first_saves_landed_part_too(
+    store, notes, alerts, synthetic, case
+):
+    # the summary used to name only the retry's q<->y, though p<->x is on Yahoo too
+    session, o = partly_landed(store, notes, alerts, synthetic, case)
+    assert len(session.submitted) == 2 and o.wrote
+    assert _moved(o.moves) == PX | QY and o.landed == []
+    (lp,) = events(store, "league_pass")
+    assert lp["wrote"] is True and _logged(lp["moves"]) == PX | QY and lp["landed"] == []
+
+
+@pytest.mark.parametrize("case", FAILED)
+def test_a_failed_save_after_a_partial_land_reports_the_landed_part_apart_from_the_rest(
+    store, notes, alerts, synthetic, case
+):
+    # "Not saved" used to list all four moves, though p<->x is on Yahoo
+    _, o = partly_landed(store, notes, alerts, synthetic, case)
+    assert not o.wrote and o.problems
+    assert _moved(o.landed) == PX and _moved(o.moves) == QY
+    (lp,) = events(store, "league_pass")
+    assert lp["wrote"] is False
+    assert _logged(lp["landed"]) == PX and _logged(lp["moves"]) == QY
+
+
+def test_a_failed_save_that_kept_nothing_reports_every_move_as_not_saved(
+    store, notes, alerts, synthetic
+):
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    before = synthetic.add(four_rows())
+    session = SynSession(url(league), before, [(before, before), (before, before)])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 2 and not o.wrote
+    assert o.landed == [] and _moved(o.moves) == PX | QY
+
+
+def _records(store, alerts, session, o) -> dict:
+    db = store._db
+    return {
+        "submitted": session.submitted,
+        "fetched": len(session.fetched),
+        "lineups": db.execute("SELECT * FROM lineups").fetchall(),
+        "fills": db.execute("SELECT * FROM fills").fetchall(),
+        "counters": sorted(db.execute("SELECT * FROM counters").fetchall()),
+        "writes": [
+            (w["attempt"], w["verified"], len(w["moves"])) for w in events(store, "lineup_write")
+        ],
+        "alerts": alerts.keys,
+        "outcome": (o.wrote, o.problems),
+    }
+
+
+# Each case's records as main kept them at 38dff57: one form, sent once or twice
+FORM = [("date", "2026-11-27"), ("p", "PG"), ("q", "SG"), ("x", "BN"), ("y", "BN")]
+KEPT_PX = [("L1", "2026-11-27", '{"p": "PG", "q": "BN", "x": "BN", "y": "SG"}')]
+FILLS_PX = [("L1", "2026-11-27", '{"started": ["p"], "benched": ["x"]}')]
+MAIN_RECORDS = {
+    "retry verified": {
+        "submitted": 2,
+        "fetched": 2,
+        "lineups": [("L1", "2026-11-27", '{"p": "PG", "q": "SG", "x": "BN", "y": "BN"}')],
+        "fills": [("L1", "2026-11-27", '{"started": ["p", "q"], "benched": ["x", "y"]}')],
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 1),
+            ("writes:L1", "2026-11-27", 2),
+        ],
+        "writes": [(1, False, 4), (2, True, 2)],
+        "alerts": [],
+        "outcome": (True, []),
+    },
+    "retry confirmed on the re-read": {
+        "submitted": 2,
+        "fetched": 3,
+        "lineups": [("L1", "2026-11-27", '{"p": "PG", "q": "SG", "x": "BN", "y": "BN"}')],
+        "fills": [("L1", "2026-11-27", '{"started": ["p", "q"], "benched": ["x", "y"]}')],
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 1),
+            ("writes:L1", "2026-11-27", 2),
+        ],
+        "writes": [(1, False, 4), (2, False, 2)],
+        "alerts": [],
+        "outcome": (True, []),
+    },
+    "retry rejected": {
+        "submitted": 2,
+        "fetched": 3,
+        "lineups": KEPT_PX,
+        "fills": FILLS_PX,
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 2),
+            ("writes:L1", "2026-11-27", 2),
+        ],
+        "writes": [(1, False, 4), (2, False, 2)],
+        "alerts": ["save_failed:L1"],
+        "outcome": (False, ["save not confirmed for 2026-11-27 after 2 tries"]),
+    },
+    "retry failed": {
+        "submitted": 2,
+        "fetched": 3,
+        "lineups": KEPT_PX,
+        "fills": FILLS_PX,
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 2),
+            ("writes:L1", "2026-11-27", 2),
+        ],
+        "writes": [(1, False, 4), (2, False, 2)],
+        "alerts": ["fetch:L1"],
+        "outcome": (False, ["fetch failed: h2h fetch failed: timeout"]),
+    },
+    "save failed": {
+        "submitted": 1,
+        "fetched": 2,
+        "lineups": KEPT_PX,
+        "fills": FILLS_PX,
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 1),
+            ("writes:L1", "2026-11-27", 1),
+        ],
+        "writes": [(1, False, 4)],
+        "alerts": ["fetch:L1"],
+        "outcome": (False, ["fetch failed: h2h fetch failed: timeout"]),
+    },
+    "write cap": {
+        "submitted": 1,
+        "fetched": 2,
+        "lineups": KEPT_PX,
+        "fills": FILLS_PX,
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 1),
+            ("writes:L1", "2026-11-27", 12),
+        ],
+        "writes": [(1, False, 4)],
+        "alerts": ["write_cap:L1"],
+        "outcome": (False, ["write cap reached (12/12) for 2026-11-27"]),
+    },
+    "invalid re-plan": {
+        "submitted": 1,
+        "fetched": 2,
+        "lineups": KEPT_PX,
+        "fills": FILLS_PX,
+        "counters": [
+            ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 1),
+            ("writes:L1", "2026-11-27", 1),
+        ],
+        "writes": [(1, False, 4)],
+        "alerts": ["invalid:L1"],
+        "outcome": (False, ["page has no lineup form"]),
+    },
+}
+
+
+@pytest.mark.parametrize("case", SAVED + FAILED)
+def test_reporting_a_partial_land_changes_nothing_sent_saved_counted_or_read(
+    store, notes, alerts, synthetic, case
+):
+    # #126 changes only what the pass reports
+    session, o = partly_landed(store, notes, alerts, synthetic, case)
+    assert all(fields == FORM for fields in session.submitted)
+    records = _records(store, alerts, session, o)
+    assert {**records, "submitted": len(session.submitted)} == MAIN_RECORDS[case]
 
 
 def rejected_swap(store, notes, alerts, synthetic, adviser=None) -> dict:

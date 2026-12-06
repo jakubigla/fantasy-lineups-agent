@@ -243,6 +243,14 @@ def test_run_once_forces_shadow(wired, capsys, mode, live_ok, expected):
     assert "Danny Wolf: BN\u2192PG" in capsys.readouterr().out
 
 
+def test_run_once_marks_the_moves_a_failed_save_left_on_yahoo():
+    # #126: of a failed save, the moves Yahoo holds anyway, then the rest
+    o = replace(_outcome(False), landed=[Move("2", "Kel'el Ware", "BN", "C")])
+    assert (
+        cli._row("h2h", o, "Main")[3] == "Kel'el Ware: BN\u2192C (on Yahoo), Danny Wolf: BN\u2192PG"
+    )
+
+
 def test_session_factory_has_page_counter_and_on_block(monkeypatch):
     from lineups_agent import daemon
     from lineups_agent.state import StateStore

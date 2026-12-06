@@ -750,6 +750,29 @@ def test_summary_items_only_count_saved_moves(make):
     assert items["57007"]["moves"] == [] and items["57007"]["not_saved"] == []
 
 
+def test_summary_items_count_the_moves_a_failed_save_left_on_yahoo(make):
+    # #126: Yahoo kept Gobert's move but not Smith's, and the retry failed; at the
+    # pre-game check it kept Jones's move but not Brown's
+    h = make(dt(2026, 11, 25, 19, 50))
+    d = h.daemon
+    d._leagues = {"h2h": (FD, LEAGUES["h2h"])}
+    d._night_fdate = FD
+    gobert = Move("5197", "Gobert", "BN", "Util")
+    smith = Move("6402", "Smith", "F", "BN")
+    jones = Move("5747", "Jones", "BN", "F")
+    brown = Move("10588", "Brown", "G", "BN")
+    d._night_outcomes = [
+        ("h2h", _outcome("51006", moves=[smith], landed=[gobert]), False),
+        ("h2h", _outcome("57007", moves=[brown], landed=[jones]), True),
+    ]
+    items = {i["league_id"]: i for i in d._summary_items()}
+    assert items["51006"]["moves"] == [{"name": "Gobert", "from": "BN", "to": "Util"}]
+    assert items["51006"]["not_saved"] == [{"name": "Smith", "from": "F", "to": "BN"}]
+    assert items["57007"]["late_swaps"] == [{"name": "Jones", "from": "BN", "to": "F"}]
+    assert items["57007"]["moves"] == []
+    assert items["57007"]["not_saved"] == [{"name": "Brown", "from": "G", "to": "BN"}]
+
+
 def test_summary_items_name_kept_choices(make):
     h = make(dt(2026, 11, 25, 19, 50))
     d = h.daemon
