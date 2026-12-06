@@ -186,7 +186,6 @@ _NEGATED = _whole(
 )
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
 _LEADS = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
-
 _NOT_NAME = rf"(?:{_words(NOT_NAMES)})(?![\w'-])"
 # A part that starts with a capitalised word other than ``NOT_NAMES``, after one of those or
 # not, is about a person or team it names: one the map lacks when it names no regular ("A
@@ -221,7 +220,7 @@ def _status(text: str) -> str:
 
 def _says(text: str) -> bool | None:
     """True when ``text`` (read by ``_status``) says he is out: an injury word and no plays
-    word; False when it says he plays, a plays word; None when it holds neither, which says
+    word; False when a plays word says he plays; None when it holds neither, which says
     nothing of him."""
     if _PLAYS.search(text):
         return False
@@ -266,8 +265,9 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     When they hold neither and are only his name, an item of a list ("Out: A, B"), the rest of
     the sentence decides, less the parts "with", "while" and the like start that name a
     player; a status of ``MAYBE_WORDS`` is more than his name ("A (ankle) - Out, B (knee) -
-    Questionable" says A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee) probable" says A; "A
-    starts with B out" and "A, with B out" say B; "A (ankle sprain) will play" says nobody."""
+    Questionable" says A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee)
+    probable" says A; "A starts with B out" and "A, with B out" say B; "A (ankle sprain) will
+    play" says nobody."""
     out: set[str] = set()
     for sentence in _SENTENCE.split(post.text.replace("’", "'")):
         parts = _parts(sentence)

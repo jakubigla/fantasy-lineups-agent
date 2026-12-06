@@ -305,12 +305,11 @@ one of the X accounts above says is out: his part of a sentence (cut at commas o
 parentheses and before with, while, if, …) holds an injury word (out, sprain, contusion, left the
 game, won't play Saturday, not available, …) and no word that he plays (will play, available,
 probable, not listed on the injury report, …); "fouled out", "isn't playing well" and the like say
-nothing, and a teammate listed Questionable or GTD in the same line is not raised. Each stands across
-nights until he plays, a later report lists him Available or Probable (or drops him after listing
-him), or 14 days pass with no source naming him again; one a report ended stays ended for the
-night's earlier posts. The cockpit's Who
-gains page and the night's summary show each with its source, his games missed and who gains;
-none starts an add decision.
+nothing, and a teammate listed Questionable or GTD in the same line is not raised. Each stands
+across nights until he plays, a later report lists him Available or Probable (or drops him after
+listing him), or 14 days pass with no source naming him again; one a report ended stays ended for
+the night's earlier posts. The cockpit's Who gains page and the night's summary show each with its
+source, his games missed and who gains; none starts an add decision.
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask
