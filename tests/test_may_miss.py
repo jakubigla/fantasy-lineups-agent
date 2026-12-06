@@ -686,6 +686,7 @@ def test_a_negated_play_says_he_is_out_whatever_game_words_follow(text):
         "Ruled out Saturday (MCL sprain), Alex Fakename re-evaluated next week",
         "Out Saturday, Alex Fakename will be re-evaluated, Ben Madeup starts",
         "Doubtful Saturday, Alex Fakename will be re-evaluated, Ben Madeup starts",
+        "Out officially, Alex Fakename (ankle) misses Saturday, Ben Madeup starts",
         "Alex Fakename (knee, Grade 2 sprain) out Saturday, Ben Madeup starts",
     ],
 )
