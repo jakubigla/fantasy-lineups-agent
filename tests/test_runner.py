@@ -2346,9 +2346,11 @@ def test_an_owners_own_move_is_never_logged_as_a_kept_move_of_the_save(
     store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "r": "BN", "x": "PG", "y": "SG"})
     fresh = synthetic.add(landed_page(q="SG", r="PG", x="BN", y="BN"))
     session = SynSession(url(league), synthetic.add(landed_page()), [(fresh, "")])
-    run(session, [league], store, notes, alerts)
+    o = only(run(session, [league], store, notes, alerts), "L1")
     (plan,), (kept,) = events(store, "plan_detail"), events(store, "landed_detail")
     assert len(session.submitted) == 1
+    # the pass reports the save's kept moves, not the owner's r BN->PG
+    assert o.wrote and _moved(o.moves) == {("q", "BN", "SG"), ("x", "PG", "BN"), ("y", "SG", "BN")}
     assert ("p", "BN", "PG") in {(m["id"], m["from"], m["to"]) for m in plan["moves"]}
     assert {(m["id"], m["from"], m["to"]) for m in kept["moves"]} == {
         ("q", "BN", "SG"),
