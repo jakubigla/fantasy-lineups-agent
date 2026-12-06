@@ -1048,6 +1048,10 @@ def test_a_cut_inside_parentheses_leaves_what_follows_them_to_the_part_before(te
         "Alex Fakename won't play much this week",
         "Alex Fakename won't play much next week",
         "Alex Fakename won't play much tonight",
+        "Alex Fakename will not play much this week",
+        "Alex Fakename is not going to play much this week",
+        "Alex Fakename won't play any more this season",
+        "Alex Fakename can't play any more minutes",
         "Alex Fakename won't play either way",
         "Alex Fakename won't play any way Saturday",
         "Alex Fakename won't play against the",
@@ -1065,8 +1069,127 @@ def test_a_negated_play_before_a_team_or_a_time_says_he_is_out(text):
         "Alex Fakename isn't playing much lately",
         "Alex Fakename can't play any better",
         "Alex Fakename can't play any worse",
+        "Alex Fakename can't play any defense",
+        "Alex Fakename isn't playing much this season",
+        "Alex Fakename isn't playing much tonight",
+        "Alex Fakename can't play much longer",
         "Alex Fakename can't play well.",
     ],
 )
 def test_a_negated_play_about_form_after_the_or_much_says_nothing(text):
     assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename (ankle) doesn't play.",
+        "Alex Fakename (ankle) does not play.",
+        "Alex Fakename (ankle) doesn't play #Bucks",
+        "Alex Fakename (ankle) doesn't play @UnderdogNBA",
+        "Alex Fakename (ankle) doesn't play https://t.co/abc",
+        "Alex Fakename (ankle) doesn't play 🙁",
+        "Alex Fakename doesn't play - ankle",
+        "Alex Fakename doesn't play — ankle",
+        "Alex Fakename doesn't play tonight…",
+        "Alex Fakename doesn't play…",
+        'Alex Fakename doesn\'t play "tonight"',
+        "Alex Fakename doesn't play (ankle)",
+        "Alex Fakename doesn't play vs Boston tonight",
+        "Alex Fakename doesn't play against the Celtics tomorrow",
+        "Alex Fakename doesn't play this weekend",
+        "Alex Fakename doesn't play again until Friday",
+        "Alex Fakename didn't play Saturday's game",
+        "Alex Fakename didn't play in Game 7",
+    ],
+)
+def test_a_habit_or_past_negation_with_its_stop_or_a_day_later_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename didn't play in tonight's fourth quarter",
+        "Alex Fakename didn't play in Saturday's second half",
+        "Alex Fakename didn't play tonight after halftime",
+        "Alex Fakename didn't play in overtime Saturday",
+        "Alex Fakename didn't play in OT tonight",
+        "Alex Fakename didn't play the final minutes tonight",
+        "Alex Fakename didn't play down the stretch tonight",
+        "Alex Fakename didn't play much tonight",
+        "Alex Fakename doesn't play back-to-backs - ankle",
+        "Alex Fakename didn't play in Game",
+    ],
+)
+def test_a_past_negation_before_part_of_a_game_says_nothing(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played much this season",
+        "Alex Fakename hasn't played much this season but should see minutes",
+        "Alex Fakename hasn't played much this week",
+        "Alex Fakename hasn't played up to his contract",
+        "Alex Fakename hasn't played at this level before",
+        "Alex Fakename hasn't played at an All-Star level",
+        "Alex Fakename hasn't been playing at his best",
+        "Alex Fakename and Ben Madeup haven't played together this season",
+        "Alex Fakename has not played in the clutch",
+        "Alex Fakename have not played for the fans",
+        "Alex Fakename hasn't played this well",
+        "Alex Fakename hasn't played a minute of defense",
+    ],
+)
+def test_a_perfect_negation_about_how_he_plays_says_nothing(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played since",
+        "Alex Fakename hasn't played.",
+        "Alex Fakename has not played since Dec 1",
+        "Alex Fakename hasn't played in 3 games",
+        "Alex Fakename hasn't played in a month",
+        "Alex Fakename hasn't played in an NBA game",
+        "Alex Fakename hasn't played in over a week",
+        "Alex Fakename hasn't played for two weeks",
+        "Alex Fakename hasn't played in three games",
+        "Alex Fakename hasn't played in four games",
+        "Alex Fakename hasn't played in five games",
+        "Alex Fakename hasn't played a game since November",
+        "Alex Fakename hasn't played again",
+        "Alex Fakename hasn't played yet",
+        "Alex Fakename hasn't played this season",
+        "Alex Fakename hasn't played this year",
+        "Alex Fakename hasn't played this week",
+        "Alex Fakename hasn't played this month",
+        "Alex Fakename haven't played this series",
+        "Alex Fakename have not played since",
+    ],
+)
+def test_a_perfect_negation_of_his_games_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename will never play again",
+        "Alex Fakename may never play again",
+        "Alex Fakename might never play again",
+        "Alex Fakename could never play again",
+        "Alex Fakename won't play the.",
+        "Alex Fakename won't play vs 76ers",
+    ],
+)
+def test_a_forward_never_or_a_bare_the_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+def test_never_played_again_is_his_past():
+    assert said("Alex Fakename never played again") == []
