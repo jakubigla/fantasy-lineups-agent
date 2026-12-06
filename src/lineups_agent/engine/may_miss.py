@@ -72,9 +72,11 @@ __all__ = [
     "FORM_WORDS",
     "FORWARD_AUX",
     "GAME_PART_WORDS",
+    "GAME_WORDS",
     "GAP_WORDS",
     "IDIOMS",
     "INJURY_WORDS",
+    "IN_GAME_WORDS",
     "LEAD_WORDS",
     "MAYBE_WORDS",
     "NOT_NAMES",
@@ -87,8 +89,9 @@ __all__ = [
     "PERFECT_AUX",
     "PERFECT_NEGATIONS",
     "PLAYS_WORDS",
-    "SEASON_WORDS",
     "SINCE_WORDS",
+    "SPAN_LEAD_WORDS",
+    "SPAN_WORDS",
     "from_json",
     "still_standing",
     "to_json",
@@ -173,13 +176,14 @@ FORM_WORDS = (
 #   ``FORWARD_AUX`` or before one of ``AHEAD_WORDS``, says he will not play ("won't", "is not",
 #   "will never play again"): he is out unless form follows (``_about_form``);
 # - one of ``PERFECT_NEGATIONS``, or "not" after one of ``PERFECT_AUX``, says he has not played:
-#   he is out before "since", "again", "yet", "in"/"for" a count ("in 3 games", "for a week"),
-#   "a game", "this" and one of ``SEASON_WORDS``, or nothing; anything else is form ("hasn't
-#   played up to his contract", "hasn't played much this season");
+#   he is out before one of ``SINCE_WORDS``, a span of games (``_span``: "in weeks", "all
+#   season", "in the last five games"), or nothing; anything else is form ("hasn't played up to
+#   his contract", "hasn't played in a back-to-back this season");
 # - one of ``PAST_NEGATIONS``, "not" after one of ``PAST_AUX``, or any other "never" reports a
 #   game played or a habit ("didn't play down the stretch", "never played better"): he is out
-#   only when a game's day follows it directly (``_game_day``: "didn't play Saturday", "doesn't
-#   play this weekend", never "didn't play in the 4th tonight"), or, for "doesn't" or "does
+#   only when a game's day follows it (``_game_day``: "didn't play Saturday", "doesn't play
+#   this weekend", "didn't play again tonight", "against Boston tonight", "in Saturday's loss",
+#   never "didn't play in the 4th tonight" or "tonight in the 4th"), or, for "doesn't" or "does
 #   not", with nothing after it ("A (ankle) doesn't play.");
 # - "not" after one of ``OPINION_AUX`` ("should not play") says nothing.
 NOW_NEGATIONS = ("not", "never", "cannot", "won't", "can't", "isn't", "aren't")
@@ -191,12 +195,56 @@ OPINION_AUX = ("should",)
 FORWARD_AUX = ("will", "may", "might", "could")  # "will never play again"
 AHEAD_WORDS = ("expected", "going", "set", "slated")  # "is never expected to play again"
 SINCE_WORDS = ("since", "again", "yet")  # "hasn't played since"
-COUNT_WORDS = ("a", "an", "over", "two", "three", "four", "five")  # "hasn't played in a week"
-SEASON_WORDS = ("season", "year", "week", "month", "series")  # "hasn't played this season"
-# A game's day, as a past negation needs ("didn't play tonight", "Saturday's game"), with "Game
+# A span of games, after a perfect negation: words of ``SPAN_LEAD_WORDS`` and counts (a number,
+# in digits or one of ``COUNT_WORDS``), then one of ``SPAN_WORDS`` ("in the last five games",
+# "all season", "for a while"), or a count last ("in 3").
+SPAN_LEAD_WORDS = (
+    "in",
+    "for",
+    "over",
+    "at",
+    "all",
+    "the",
+    "this",
+    "last",
+    "past",
+    "nearly",
+    "almost",
+    "a",
+    "an",
+    "single",
+    "straight",
+    "consecutive",
+    "long",
+    "nba",
+)
+COUNT_WORDS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few")
+SPAN_WORDS = (
+    "game",
+    "games",
+    "day",
+    "days",
+    "week",
+    "weeks",
+    "month",
+    "months",
+    "season",
+    "year",
+    "series",
+    "while",
+    "time",
+)
+# A game's day, as a past negation needs ("didn't play tonight", "Saturday's loss"), with "Game
 # 3"; one of ``GAME_PART_WORDS`` after it makes it part of a game ("tonight after halftime").
 DAY_WORDS = ("tonight", "today", "tomorrow", "weekend", *(d.lower() for d in _WEEKDAYS))
+GAME_WORDS = ("game", "loss", "win", "matchup", "contest")  # after a day's "'s"
 GAME_PART_WORDS = ("quarter", "half", "halftime", "overtime", "ot", "stretch")
+# Words that, right after a game's day, make what follows part of the game or how he played
+# ("tonight in the 4th", "tonight with any energy", "Saturday down 20"), as one of
+# ``FORM_WORDS`` does ("tonight like himself"); never "in" before a place or a game ("tonight in
+# Boston", "Saturday in the loss", ``_in_game``) or "with" before "a" or "an" ("tonight with a
+# sore ankle").
+IN_GAME_WORDS = ("in", "with", "until", "during", "down")
 # Words that may stand between a negation and the play it negates ("won't really play", "will
 # not be able to play", "is not expected to play"): any other word ("won't miss and will play")
 # makes the negation another word's.
@@ -357,37 +405,81 @@ def _about_form(words: Sequence[str], *, future: bool) -> bool:
     return False
 
 
-def _game_day(low: Sequence[str]) -> bool:
-    """Whether ``low`` (the words after a past negated play, in lower case) open with a game's
-    day, after "in" or "on" alone or not, and "the" or "this" or not: one of ``DAY_WORDS``
-    ("tonight", "this weekend"), one with "'s" before "game" ("Saturday's game"), or
-    "Game 3"; and hold none of ``GAME_PART_WORDS`` ("tonight after halftime"). Any other word
-    first is no day ("didn't play in the 4th tonight", "with energy tonight")."""
+def _team(words: Sequence[str]) -> int:
+    """How many of ``words`` open with against, vs or versus and a team: "the" or not, then
+    capitalised words ("vs Boston", "against the Boston Celtics", "vs 76ers") up to a day; 0
+    when they don't ("vs size", "against his former team")."""
+    if not words or words[0].lower() not in _VERSUS:
+        return 0
+    i = 2 if [w.lower() for w in words[1:2]] == ["the"] else 1
+    n = i
+    while n < len(words) and not words[n][0].islower() and words[n].lower() not in DAY_WORDS:
+        n += 1
+    return n if n > i else 0
+
+
+def _in_game(words: Sequence[str]) -> bool:
+    """Whether ``words``, those right after a game's day, make it part of the game or how he
+    played: one of ``FORM_WORDS`` or ``IN_GAME_WORDS`` first, but for "in" before a capital
+    ("in Boston", "in the Garden") or one of ``GAME_WORDS`` in its next three words ("in the
+    loss", "in a 118-102 loss") and "with" before "a" or "an"."""
+    low = [w.lower() for w in words]
+    if not low or low[0] not in (*IN_GAME_WORDS, *FORM_WORDS):
+        return False
+    if low[0] == "in":
+        nxt = words[2:3] if low[1:2] in (["the"], ["a"]) else words[1:2]
+        place = nxt != [] and nxt[0][0].isupper()
+        return not place and not any(w in GAME_WORDS for w in low[1:4])
+    return not (low[0] == "with" and low[1:2] in (["a"], ["an"]))
+
+
+# ponytail: a team in lower case before a day reads as no team ("didn't play vs boston
+# tonight"), a part of a game in capitals after one as a place ("tonight in Q4"), and a manner
+# after "with a" as a reason ("tonight with a lot of energy"); the map's team names if a
+# recorded post needs one.
+def _game_day(words: Sequence[str]) -> bool:
+    """Whether ``words`` (those after a past negated play) open with a game's day: after
+    "again" or "at all" or not, a team (``_team``) or not, "in" or "on" or not, and "the" or
+    "this" or not, one of ``DAY_WORDS`` ("tonight", "this weekend"), one with "'s" before one
+    of ``GAME_WORDS`` ("Saturday's loss"), or "Game 3"; with neither part of the game nor how
+    he played right after it (``_in_game``: "tonight in the 4th") and none of
+    ``GAME_PART_WORDS`` among them ("tonight after halftime"). Any other word first is no day
+    ("didn't play in the 4th tonight", "with energy tonight")."""
+    low = [w.lower() for w in words]
     if any(w in GAME_PART_WORDS for w in low):
         return False
-    rest = low[1:] if low[:1] in (["in"], ["on"]) else low
-    rest = rest[1:] if rest[:1] in (["the"], ["this"]) else rest
-    if not rest:
-        return False
-    day, after = rest[0], rest[1:2]
-    if day == "game":
-        return after != [] and after[0].isdigit()
-    if day.endswith("'s"):
-        return day.removesuffix("'s") in DAY_WORDS and after == ["game"]
-    return day in DAY_WORDS
+    i = 1 if low[:1] == ["again"] else 2 if low[:2] == ["at", "all"] else 0
+    i += _team(words[i:])
+    i += low[i : i + 1] in (["in"], ["on"])
+    i += low[i : i + 1] in (["the"], ["this"])
+    day, after = low[i : i + 1], low[i + 1 : i + 2]
+    if day == ["game"]:
+        ok = after != [] and after[0].isdigit()
+    elif day and day[0].endswith("'s"):
+        ok = day[0].removesuffix("'s") in DAY_WORDS and after != [] and after[0] in GAME_WORDS
+    else:
+        ok, after = day != [] and day[0] in DAY_WORDS, []
+    return ok and not _in_game(words[i + 1 + len(after) :])
+
+
+def _span(low: Sequence[str]) -> bool:
+    """Whether ``low`` (words in lower case) are a span of games: words of ``SPAN_LEAD_WORDS``
+    and counts, then one of ``SPAN_WORDS`` with none of ``FORM_WORDS`` after it ("this season
+    like a star"), or a count last."""
+    counted = False
+    for i, w in enumerate(low):
+        if w in SPAN_WORDS:
+            return not any(f in FORM_WORDS for f in low[i + 1 :])
+        counted = w[0].isdigit() or w in COUNT_WORDS
+        if not counted and w not in SPAN_LEAD_WORDS:
+            return False
+    return counted
 
 
 def _since(low: Sequence[str]) -> bool:
     """Whether ``low`` (the words after a perfect negated play, in lower case) say he has missed
-    games: nothing, one of ``SINCE_WORDS``, "in" or "for" a count ("in 3 games", "for a week"),
-    "a game", or "this" and one of ``SEASON_WORDS``."""
-    if not low or low[0] in SINCE_WORDS or low[:2] == ["a", "game"]:
-        return True
-    if len(low) < 2:
-        return False
-    if low[0] in ("in", "for"):
-        return low[1][0].isdigit() or low[1] in COUNT_WORDS
-    return low[0] == "this" and low[1] in SEASON_WORDS
+    games: nothing, one of ``SINCE_WORDS`` first, or a span of games (``_span``)."""
+    return not low or low[0] in SINCE_WORDS or _span(low)
 
 
 def _kind(neg: str, aux: str, gap: str) -> str | None:
@@ -429,7 +521,7 @@ def _negation(m: re.Match[str]) -> str:
         out = _since(low)
     elif kind == "past":
         habit = neg == "doesn't" or (neg == "not" and aux == "does")
-        out = _game_day(low) or (habit and not low)
+        out = _game_day(words) or (habit and not low)
     else:
         return m.group()
     return f"{m.group()[: m.start('neg') - m.start()]} out " if out else m.group()

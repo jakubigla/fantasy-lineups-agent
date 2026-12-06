@@ -307,11 +307,14 @@ holds an injury word (out, sprain, contusion, left the game, won't play Saturday
 play, doesn't play, hasn't played since, not available, …) and no word that he plays (will play,
 available, probable, not listed on the injury report, …). "fouled out", "isn't playing well",
 "can't play the 5", "can't play vs size", "hasn't played up to his contract", "never played
-better", "didn't play down the stretch" and the like say nothing: a past or habitual negation
-says out only when a game's day follows it directly ("didn't play Saturday", "doesn't play this
-weekend"), never with other words between ("didn't play in the 4th tonight") or with part of a
-game after it ("didn't play tonight after halftime"). A teammate listed
-Questionable or GTD in the same line is not raised. Each stands across nights until he plays, a
+better", "hasn't played in a back-to-back this season", "didn't play down the stretch" and the
+like say nothing: a perfect negation says out before a span of games ("hasn't played since", "in
+weeks", "all season", "in the last five games"), and a past or habitual one only when a game's
+day follows it, directly or after "again", "at all" or a team ("didn't play Saturday", "doesn't
+play this weekend", "didn't play in Saturday's loss", "against Boston tonight"), never with other
+words between ("didn't play in the 4th tonight") or with part of a game or how he played after
+it ("didn't play tonight after halftime", "tonight in the 4th", "tonight with any energy"). A
+teammate listed Questionable or GTD in the same line is not raised. Each stands across nights until he plays, a
 later report lists him Available or Probable (or drops him after listing him), or 14 days pass
 with no source naming him again; one a report ended stays ended for the night's earlier posts.
 The cockpit's Who gains page and the night's summary show each with its source, his games missed
