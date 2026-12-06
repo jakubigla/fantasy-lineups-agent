@@ -119,9 +119,12 @@ class TeamPage:
     roster_illegal: bool
     # IL rows kept in IL on this date though a swap could free them: the runner's
     # choice (the plan, Claude's answer included, would sit the returning player on
-    # BN), never the parser's. A held row never leaves, so its out player may pair
-    # with another IL row instead, a swap checked like any other: validate, the
-    # form and the baseline read it with the plan.
+    # BN, or Claude ranks him no higher than a returning player the hold swaps in,
+    # with a plan no worse), never the parser's. A held row never leaves, so its out
+    # player may pair with another IL row instead, a swap checked like any other:
+    # validate, the form and the baseline read it with the plan. A row may be held
+    # while out or with no game (``_preferred`` holds with a swap every unswapped IL
+    # row Claude ranks no higher), one ``find_swaps`` never pairs on a legal page.
     held_il: frozenset[str] = frozenset()
 
 
