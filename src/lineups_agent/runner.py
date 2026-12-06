@@ -288,9 +288,9 @@ class _Work:
     saved: Lineup | None  # None in shadow mode
     starters: frozenset[str]  # the user's lineup on the page (user_starters)
     plan: Plan
-    # The plan before any IL hold and its page: it offers Claude a returning player the
-    # rules would sit, on BN, so Claude may start him (``_asked``).
-    first: tuple[Plan, TeamPage]
+    # The plan before any IL hold: it offers Claude a returning player the rules
+    # would sit, on BN, so Claude may start him (``_asked``).
+    first: Plan
     answer: AdviceAnswer | None = None
     fallback_reason: str | None = None
     rules: Lineup | None = None  # the plan without Claude's answer, once the answer replanned it
@@ -593,7 +593,7 @@ class _Pass:
         starters = user_starters(lineup_of(page), self.store.latest_fills(lid, fdate))
         plans = self._plans(t, page, saved, None, starters)
         plan, page = plans[-1]
-        return _Work(t, page, saved, starters, plan, plans[0])
+        return _Work(t, page, saved, starters, plan, plans[0][0])
 
     def _plan(
         self,
@@ -730,36 +730,37 @@ class _Pass:
     # -- Claude ------------------------------------------------------------------
 
     @staticmethod
-    def _asked(w: _Work) -> tuple[Plan, TeamPage]:
-        """The plan Claude is asked about, and its page: the one before any IL hold
-        when it has a choice point, which offers a returning player the rules would
-        sit as a bench candidate; else the plan. Claude's answer is planned again
-        from the page with nothing held (``_plan``), so it decides the holds: a
-        returning player it starts makes his swap, one it sits keeps it held."""
-        return w.first if w.first[0].choice is not None else (w.plan, w.page)
+    def _asked(w: _Work) -> Plan:
+        """The plan Claude is asked about: the one before any IL hold when it has a
+        choice point, which offers a returning player the rules would sit as a
+        bench candidate; else the plan. Claude's answer is planned again from the
+        page with nothing held (``_plan``), so it decides the holds: a returning
+        player it starts makes his swap, one it sits keeps it held."""
+        return w.first if w.first.choice is not None else w.plan
 
     def _advise(self, todo: Sequence[_Work], fdate: date) -> None:
         """One batched call for the first date's uncached choice points."""
-        asked: list[tuple[_Work, Plan, TeamPage]] = []
+        asked: list[tuple[_Work, Plan]] = []
         for w in todo:
-            plan, page = self._asked(w)
+            plan = self._asked(w)
             if plan.choice is None:
                 w.fallback_reason = "no_choice"
             else:
-                asked.append((w, plan, page))
-        asking = [w for w, _, _ in asked]
+                asked.append((w, plan))
+        asking = [w for w, _ in asked]
         if not asking:
             return
         packet = build_packet(
             [
                 (
                     w.target.league,
-                    self._view(w.target, page),
+                    # The packet shows no row's slot, so the planned page serves either plan.
+                    self._view(w.target, w.page),
                     plan,
                     self.notes.active(fdate, w.target.league.league_id),
                     self._pace(w.target),
                 )
-                for w, plan, page in asked
+                for w, plan in asked
             ],
             self.now,
         )
@@ -820,7 +821,7 @@ class _Pass:
     def _advise_or_fall_back(self, todo: Sequence[_Work], fdate: date) -> None:
         """``_advise``; any error in it is a Claude fallback: every league keeps
         its rules plan and the pass goes on."""
-        rules = [(w, w.plan, self._asked(w)[0].choice) for w in todo]
+        rules = [(w, w.plan, self._asked(w).choice) for w in todo]
         try:
             self._advise(todo, fdate)
         except Exception as exc:  # noqa: BLE001 - Claude is optional
