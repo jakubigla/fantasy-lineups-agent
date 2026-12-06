@@ -240,6 +240,7 @@ def test_the_report_time_reads_twelve_hour_eastern(at, hour):
         (one_row(date="2026-12-06"), "game date '2026-12-06'"),
         (one_row(matchup="DAL vs BOS"), "matchup 'DAL vs BOS'"),
         (pdf([*title(), *header(), *line(452, player="Irving, Kyrie", status="Out")]), "no team"),
+        (one_row(date=""), "Irving, Kyrie with no team or game date"),  # a team, no date yet
         (
             pdf([*title(), *header(), *line(452, **GAME, player="Irving, Kyrie", status="Out")]),
             "team",
