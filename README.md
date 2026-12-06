@@ -308,15 +308,18 @@ play, doesn't play, hasn't played since, not available, …) and no word that he
 available, probable, not listed on the injury report, …). "fouled out", "isn't playing well",
 "can't play the 5", "can't play vs size", "hasn't played up to his contract", "never played
 better", "hasn't played in a back-to-back this season", "didn't play down the stretch" and the
-like say nothing: a perfect negation says out before a span of games ("hasn't played since", "in
-weeks", "all season", "in the last five games"), and a past or habitual one only when a game's
-day follows it, directly or after "again", "at all" or a team ("didn't play Saturday", "doesn't
-play this weekend", "didn't play in Saturday's loss", "against Boston tonight"), never with other
-words between ("didn't play in the 4th tonight") or with part of a game or how he played after
-it ("didn't play tonight after halftime", "tonight in the 4th", "tonight with any energy"). A
-teammate listed Questionable or GTD in the same line is not raised. Each stands across nights until he plays, a
-later report lists him Available or Probable (or drops him after listing him), or 14 days pass
-with no source naming him again; one a report ended stays ended for the night's earlier posts.
+like say nothing. A perfect negation says out before a span of games ("hasn't played since", "in
+weeks", "all season", "in the last five games"), never before a count of something else ("in the
+4th in three straight games", "30 all season"). A past or habitual one says out only when a
+game's day follows it, directly or after "again", "at all" or a team ("didn't play Saturday",
+"doesn't play this weekend", "didn't play in Saturday's loss", "against Boston tonight"), with
+nothing after the day but a team, "either" or a rest or illness reason ("because of rest", "with
+a sore ankle"). Anything else after it reads as how he played ("tonight in the 4th", "tonight as
+well as Friday", "because of foul trouble"), so a post with a place or a streak ("tonight in
+Boston", "for the second straight game") raises nobody; the injury report still does. A teammate
+listed Questionable or GTD in the same line is not raised. Each stands across nights until he
+plays, a later report lists him Available or Probable (or drops him after listing him), or 14 days
+pass with no source naming him again; one a report ended stays ended for the night's earlier posts.
 The cockpit's Who gains page and the night's summary show each with its source, his games missed
 and who gains; none starts an add decision.
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo

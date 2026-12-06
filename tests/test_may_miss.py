@@ -1228,15 +1228,18 @@ def test_never_played_again_is_his_past():
         "Alex Fakename hasn't played a single game this season",
         "Alex Fakename hasn't played in six games",
         "Alex Fakename hasn't played in ten straight games",
+        "Alex Fakename hasn't played in 10 straight games",
+        "Alex Fakename hasn't played in three consecutive games",
         "Alex Fakename hasn't played in the last five games",
         "Alex Fakename hasn't played in nearly two weeks",
-        "Alex Fakename hasn't played in 2+ weeks",
         "Alex Fakename hasn't played in a long time",
         "Alex Fakename hasn't played for a while",
-        "Alex Fakename hasn't played in 3",
+        "Alex Fakename hasn't played in a couple of weeks",
+        "Alex Fakename hasn't played in a few weeks",
+        "Alex Fakename hasn't played in the past 10 days",
     ],
 )
-def test_a_perfect_negation_over_any_span_of_games_says_he_is_out(text):
+def test_a_perfect_negation_over_a_span_of_games_says_he_is_out(text):
     assert said(text) == ["Alex Fakename"]
 
 
@@ -1247,10 +1250,28 @@ def test_a_perfect_negation_over_any_span_of_games_says_he_is_out(text):
         "Alex Fakename hasn't played for a contender before",
         "Alex Fakename hasn't played this season like a star",
         "Alex Fakename hasn't played in two games like himself",
+        "Alex Fakename hasn't played in two games this season like himself",
         "Alex Fakename hasn't played in a",
+        "Alex Fakename hasn't played in 3",
+        "Alex Fakename hasn't played in 3 straight",
+        "Alex Fakename hasn't played in 2+ weeks",
+        "Alex Fakename hasn't played in the 4th in three straight games",
+        "Alex Fakename hasn't played in the 4th in 3 games",
+        "Alex Fakename hasn't played at the 5 in weeks",
+        "Alex Fakename hasn't played the 5 this season",
+        "Alex Fakename hasn't played 30 in a game since November",
+        "Alex Fakename hasn't played 30 all season",
+        "Alex Fakename hasn't played in the 1st in a week",
+        "Alex Fakename hasn't played over 30 minutes in two weeks",
+        "Alex Fakename hasn't played while Smith was on the floor",
+        "Alex Fakename hasn't played time",
+        "Alex Fakename hasn't played games like this in years",
+        "Alex Fakename hasn't played all season like he did tonight",
+        "Alex Fakename hasn't played a single minute in the 4th this season",
+        "Alex Fakename hasn't played in a pinch",
     ],
 )
-def test_a_perfect_negation_of_a_kind_of_game_or_with_form_after_its_span_says_nothing(text):
+def test_a_perfect_negation_of_a_kind_of_game_or_part_of_one_says_nothing(text):
     assert said(text) == []
 
 
@@ -1271,7 +1292,6 @@ def test_a_perfect_negation_of_a_kind_of_game_or_with_form_after_its_span_says_n
         "Alex Fakename didn't play tonight during the run",
         "Alex Fakename didn't play Saturday down 20",
         "Alex Fakename didn't play tonight in",
-        "Alex Fakename didn't play tonight in the 4th of the loss",
         "Alex Fakename didn't play the game the right way",
         "Alex Fakename didn't play the coach's game",
         "Alex Fakename didn't play the game 100%",
@@ -1293,6 +1313,34 @@ def test_a_perfect_negation_of_a_kind_of_game_or_with_form_after_its_span_says_n
         "Alex Fakename didn't play tonight in OT",
         "Alex Fakename didn't play against the Celtics in Saturday's game in the 4th",
         "Alex Fakename didn't play tonight so Ben Madeup started the second half",
+        "Alex Fakename didn't play tonight as well as he did Saturday",
+        "Alex Fakename didn't play in Saturday's loss as well as he did Friday",
+        "Alex Fakename didn't play in tonight's win as much as expected",
+        "Alex Fakename didn't play again tonight as hard as he can",
+        "Alex Fakename didn't play tonight with a sense of urgency",
+        "Alex Fakename didn't play tonight with a minutes restriction",
+        "Alex Fakename didn't play tonight because of foul trouble",
+        "Alex Fakename didn't play tonight due to foul trouble",
+        "Alex Fakename didn't play tonight following the break",
+        "Alex Fakename didn't play Saturday for the rest of the game",
+        "Alex Fakename didn't play tonight while Smith was in",
+        "Alex Fakename didn't play tonight and still scored 20",
+        "Alex Fakename didn't play tonight but scored 20 off the bench",
+        "Alex Fakename didn't play tonight in Kerr's closing lineup",
+        "Alex Fakename didn't play tonight to Kerr's liking",
+        "Alex Fakename didn't play tonight at PF",
+        "Alex Fakename didn't play tonight in Q4",
+        "Alex Fakename didn't play tonight in the loss in the 4th",
+        "Alex Fakename didn't play tonight in a blowout win until the 4th",
+        "Alex Fakename didn't play tonight per usual in the 4th",
+        "Alex Fakename didn't play tonight either way",
+        "Alex Fakename didn't play vs Boston tonight in the 4th",
+        "Alex Fakename didn't play at all tonight in the 4th",
+        "Alex Fakename didn't play tonight in Boston",
+        "Alex Fakename didn't play tonight in a 118-102 loss",
+        "Alex Fakename didn't play tonight because of the rest",
+        "Alex Fakename didn't play vs LeBron tonight",
+        "Alex Fakename didn't play against Smith tonight",
     ],
 )
 def test_a_past_negation_with_part_of_a_game_or_form_after_its_day_says_nothing(text):
@@ -1316,25 +1364,27 @@ def test_a_past_negation_with_part_of_a_game_or_form_after_its_day_says_nothing(
         "Alex Fakename doesn't play vs 76ers Saturday",
         "Alex Fakename didn't play in tonight's matchup",
         "Alex Fakename didn't play in Saturday's contest",
-        "Alex Fakename didn't play tonight in Boston",
-        "Alex Fakename didn't play Saturday in the loss",
-        "Alex Fakename didn't play Saturday in a win",
-        "Alex Fakename didn't play tonight in a 118-102 loss",
-        "Alex Fakename didn't play tonight in the Garden",
+        "Alex Fakename didn't play in tonight's win over the Celtics",
         "Alex Fakename didn't play tonight with an illness",
+        "Alex Fakename didn't play tonight with illness",
         "Alex Fakename didn't play tonight with a sore ankle",
         "Alex Fakename didn't play tonight because of rest",
         "Alex Fakename didn't play tonight due to rest",
         "Alex Fakename didn't play tonight following a rest day",
+        "Alex Fakename didn't play tonight for rest",
+        "Alex Fakename didn't play tonight for personal reasons",
+        "Alex Fakename didn't play tonight for load management",
+        "Alex Fakename didn't play tonight because he was sick",
+        "Alex Fakename didn't play tonight due to being ill",
         "Alex Fakename didn't play tonight either",
         "Alex Fakename didn't play Saturday night",
-        "Alex Fakename didn't play Saturday night as the Bucks rested starters",
-        "Alex Fakename didn't play tonight for the Bucks",
-        "Alex Fakename didn't play Saturday at Boston",
         "Alex Fakename didn't play tonight vs. the Celtics",
-        "Alex Fakename didn't play in Saturday's loss to the Celtics per the coach",
+        "Alex Fakename didn't play tonight against the Celtics due to rest",
         "Alex Fakename didn't play again vs Boston tonight",
-        "Alex Fakename doesn't play \u201ctonight\u201d",
+        "Alex Fakename didn't play tonight vs boston",
+        "Alex Fakename didn't play vs BOS tonight",
+        "Alex Fakename didn't play against the Portland Trail Blazers on Saturday",
+        "Alex Fakename doesn't play “tonight”",
     ],
 )
 def test_a_past_negation_of_a_games_day_after_a_team_or_before_a_reason_says_he_is_out(text):
@@ -1342,85 +1392,55 @@ def test_a_past_negation_of_a_games_day_after_a_team_or_before_a_reason_says_he_
 
 
 @pytest.mark.parametrize(
-    "lead",
-    [
-        "in",
-        "for",
-        "over",
-        "at",
-        "all",
-        "the",
-        "this",
-        "last",
-        "past",
-        "nearly",
-        "almost",
-        "a",
-        "an",
-        "single",
-        "straight",
-        "consecutive",
-        "long",
-        "nba",
-    ],
-)
-def test_each_span_lead_word_before_a_span_of_games_says_he_is_out(lead):
-    assert said(f"Alex Fakename hasn't played {lead} games") == ["Alex Fakename"]
+    "slot",
+    ["in", "for", "at", "all", "the", "this", "last", "past", "nearly", "almost", "over", "a",
+     "an", "single", "long", "couple", "nba", "of"],
+)  # fmt: skip
+def test_each_span_slot_word_before_a_span_of_games_says_he_is_out(slot):
+    assert said(f"Alex Fakename hasn't played {slot} games") == ["Alex Fakename"]
 
 
 @pytest.mark.parametrize(
-    "count", ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few"]
+    "count", ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few", "11"]
 )
-def test_each_count_word_last_says_he_is_out(count):
-    assert said(f"Alex Fakename hasn't played in {count}") == ["Alex Fakename"]
+def test_each_count_before_a_span_word_says_he_is_out(count):
+    assert said(f"Alex Fakename hasn't played in {count} games") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("streak", ["straight", "consecutive"])
+def test_each_streak_word_before_a_span_word_says_he_is_out(streak):
+    assert said(f"Alex Fakename hasn't played in 4 {streak} games") == ["Alex Fakename"]
 
 
 @pytest.mark.parametrize(
     "span",
-    [
-        "game",
-        "games",
-        "day",
-        "days",
-        "week",
-        "weeks",
-        "month",
-        "months",
-        "season",
-        "year",
-        "series",
-        "while",
-        "time",
-    ],
-)
+    ["game", "games", "day", "days", "week", "weeks", "month", "months", "season", "year",
+     "series", "while", "time"],
+)  # fmt: skip
 def test_each_span_word_after_a_perfect_negation_says_he_is_out(span):
     assert said(f"Alex Fakename hasn't played in a {span}") == ["Alex Fakename"]
 
 
-@pytest.mark.parametrize(
-    "word", ["because", "due", "following", "as", "per", "either", "and", "but", "so", "while"]
-)
-def test_each_reason_word_after_a_games_day_says_he_is_out(word):
+@pytest.mark.parametrize("word", ["because", "due", "with", "for", "following"])
+def test_each_reason_word_before_a_rest_word_says_he_is_out(word):
     assert said(f"Alex Fakename didn't play tonight {word} of rest") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("rest", ["rest", "illness", "ill", "sick", "sore", "personal", "load"])
+def test_each_rest_word_after_a_reason_word_says_he_is_out(rest):
+    assert said(f"Alex Fakename didn't play tonight due to {rest}") == ["Alex Fakename"]
+
+
+def test_a_rest_word_past_the_three_after_a_reason_word_says_nothing():
+    assert said("Alex Fakename didn't play tonight due to his rest") == ["Alex Fakename"]
+    assert said("Alex Fakename didn't play tonight due to his own rest") == []
 
 
 @pytest.mark.parametrize(
     "part", ["3rd quarter", "first half", "halftime", "overtime", "OT", "stretch"]
 )
 def test_each_part_of_a_game_after_a_reason_says_nothing(part):
-    assert said(f"Alex Fakename didn't play tonight because of fouls in the {part}") == []
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Alex Fakename didn't play tonight in a Boston blowout",
-        "Alex Fakename didn't play Saturday at the Garden",
-        "Alex Fakename didn't play in tonight's win over the Celtics",
-    ],
-)
-def test_a_place_after_a_games_day_with_its_article_says_he_is_out(text):
-    assert said(text) == ["Alex Fakename"]
+    assert said(f"Alex Fakename didn't play tonight due to rest in the {part}") == []
 
 
 @pytest.mark.parametrize(
@@ -1429,8 +1449,7 @@ def test_a_place_after_a_games_day_with_its_article_says_he_is_out(text):
         "Alex Fakename doesn't play against the weekend",
         "Alex Fakename didn't play at times tonight",
         "Alex Fakename didn't play in tonight's rotation",
-        "Alex Fakename hasn't played in a pinch",
     ],
 )
-def test_a_versus_without_a_team_or_a_lead_without_a_span_says_nothing(text):
+def test_a_versus_without_a_team_or_a_possessive_without_a_game_says_nothing(text):
     assert said(text) == []
