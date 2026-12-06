@@ -301,10 +301,11 @@ waits the hour, unless the daemon restarted since) and Yahoo's Transaction Trend
 today's adds and drops across all Yahoo leagues).
 From the report and the posts it keeps who **may miss** his team's next games: a regular of the
 who-gains map whom the report lists Out or Doubtful for his team's next game, or whom a post from
-one of the X accounts above says is out: his part of a sentence (cut at commas and before with,
-while, if, …) holds an injury word (out, sprain, contusion, left the game, won't play, not
-available, …) and no word that he plays (will play, available, probable, not listed on the injury
-report, …); "fouled out" and the like say nothing. Each stands across
+one of the X accounts above says is out: his part of a sentence (cut at commas outside
+parentheses and before with, while, if, …) holds an injury word (out, sprain, contusion, left the
+game, won't play Saturday, not available, …) and no word that he plays (will play, available,
+probable, not listed on the injury report, …); "fouled out", "isn't playing well" and the like say
+nothing, and a teammate listed Questionable or GTD in the same line is not raised. Each stands across
 nights until he plays, a later report lists him Available or Probable (or drops him after listing
 him), or 14 days pass with no source naming him again; one a report ended stays ended for the
 night's earlier posts. The cockpit's Who
