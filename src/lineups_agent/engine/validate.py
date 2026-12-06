@@ -1,6 +1,7 @@
 """Last checks: before a lineup is posted to Yahoo, and on an add Claude chose."""
 
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -46,9 +47,26 @@ NO_SECOND_SOURCE = (
     "only a post says he is out, and no page the call fetched backs the absence it is judged over"
 )
 # Where posts live (each with its subdomains): a page there is a post, never the second source
-# a window only a post raised needs (#148).
+# a window only a post raised needs (#148). X, its mirrors and its link shortener, Bluesky,
+# Reddit and its shortener, Threads, Instagram and Facebook (#166).
 POST_HOSTS = frozenset(
-    {"x.com", "twitter.com", "mobile.twitter.com", "bsky.app", "reddit.com", "old.reddit.com"}
+    {
+        "x.com",
+        "twitter.com",
+        "nitter.net",
+        "xcancel.com",
+        "fxtwitter.com",
+        "vxtwitter.com",
+        "fixupx.com",
+        "t.co",
+        "bsky.app",
+        "reddit.com",
+        "redd.it",
+        "threads.net",
+        "threads.com",
+        "instagram.com",
+        "facebook.com",
+    }
 )
 # A link in a post's text, with its scheme or without: "https://t.co/x", "espn.com/nba/a",
 # less what ends the sentence around it.
@@ -56,6 +74,8 @@ _TRAILING = ".,;:!?)]}\"'*_\u201d\u2019\u2026"
 _URL = re.compile(
     r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?", re.IGNORECASE
 )
+# What no host holds once decoded (a backslash, whitespace and controls: ``_unsure``).
+_NOT_IN_HOST = frozenset("%/?#@:[]")
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -212,14 +232,42 @@ def check_sources(
 
 def _bare(url: str) -> str | None:
     """``url`` as one page however it is linked: https, the host alone (no user, port,
-    trailing dot or leading www.) in lower case, the path unquoted, no trailing slash, query
-    or fragment."""
-    normal = normalize_url(url if "://" in url else f"https://{url}")
+    trailing dot or leading www.) folded as a browser reads it (``_fold``), the path
+    unquoted, no trailing slash, query or fragment. Read as ``normalize_url`` reads it, or
+    as a link without its scheme when that can't, whatever its query holds. None when its
+    host can't be folded."""
+    normal = normalize_url(url) or normalize_url(f"https://{url}")
     if normal is None:
         return None
     parts = urlsplit(normal)
-    host = (parts.hostname or "").rstrip(".").removeprefix("www.")
+    host = _fold((parts.hostname or "").rstrip("."))
+    if host is None:
+        return None
+    host = host.rstrip(".")  # a dot IDNA reads as one: x.com\u3002
+    while host.startswith("www."):  # every one: \uff57\uff57\uff57. folds to one more
+        host = host.removeprefix("www.")
     return urlunsplit(("https", host, unquote(parts.path).rstrip("/"), "", ""))
+
+
+def _fold(host: str) -> str | None:
+    """``host`` as a browser reads it: percent-decoded, NFKC, lower case, then IDNA, so
+    ``%78.com``, ``\uff58.com`` and ``t\u3002co`` are ``x.com`` and ``t.co``. None when,
+    so far folded, it holds what no host holds (``_NOT_IN_HOST`` or what ``_unsure``
+    refuses), or IDNA can't read it (bytes that are no UTF-8 among them)."""
+    folded = unicodedata.normalize("NFKC", unquote(host)).lower()
+    if _unsure(folded) or any(c in _NOT_IN_HOST for c in folded):
+        return None
+    try:
+        return folded.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+
+
+def _unsure(url: str) -> bool:
+    """Whether a browser and ``urlsplit`` may read ``url`` as different pages: it holds a
+    backslash (a browser's path, ``urlsplit``'s host end), whitespace or a control
+    character (``urlsplit`` strips some and drops others), anywhere."""
+    return any(c == "\\" or c.isspace() or unicodedata.category(c) == "Cc" for c in url)
 
 
 def _on_post_host(bare: str) -> bool:
@@ -250,10 +298,14 @@ def second_source(sources: Sequence[Source], packet: Mapping, texts: Iterable[st
     in ``packet``, not on a post host (``POST_HOSTS``), and no link any post or window source
     (or ``texts``, the windows' sources in full) holds, with its scheme or without. Compared
     bare (``_bare``): scheme, host case, user, port, a trailing dot, www., percent-encoding,
-    a trailing slash, the query and the fragment aside."""
+    a trailing slash, the query and the fragment aside. A URL ``_unsure`` holds is none
+    (#166): whitespace, a control character or a backslash leaves its host unsure."""
     posted = _post_urls(packet, texts)
     return any(
-        (b := _bare(s.ref)) is not None and not _on_post_host(b) and b not in posted
+        not _unsure(s.ref)
+        and (b := _bare(s.ref)) is not None
+        and not _on_post_host(b)
+        and b not in posted
         for s in sources
         if s.kind == "web" and s.verified
     )

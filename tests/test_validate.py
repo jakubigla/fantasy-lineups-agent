@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -542,15 +543,18 @@ def test_a_listed_window_cited_beside_a_post_only_one_needs_no_second_source():
     assert _check(cites_both, candidates=both, packet=packet) == []
 
 
-# The window's own post, as x_api builds its URL (made-up id), and a link in a post's text.
+# The window's own post, as x_api builds its URL (made-up id), and a link in a post's text
+# (off any post host, so only the link rule refuses it).
 OWN_POST = "https://x.com/UnderdogNBA/status/2129087793553117328"
-LINK_IN_POST = "https://t.co/AbCdEf123"
+LINK_IN_POST = "https://short.example.net/AbCdEf123"
 
 
-def _second(url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET) -> list[str]:
+def _second(
+    url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET, found: str | None = None
+) -> list[str]:
     """The problems of an add over a post-only window citing its absence and ``url`` as a
-    page, which a search in the call returned."""
-    searched = (WebRead("search", url, "Sam Starman"),)
+    page, which a search in the call returned (as ``found``, when given)."""
+    searched = (WebRead("search", url if found is None else found, "Sam Starman"),)
     answer = _answer(sources=(FROM_ABSENCE, Source("web", url, "Starman out")), web=searched)
     return _check(answer, candidates=_post_only(text), packet=packet)
 
@@ -589,13 +593,230 @@ def test_a_post_in_the_packet_cited_as_a_page_is_no_second_source():
         assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
 
 
+# The window's packet with no post in it: only the host can refuse these (#166). A may_miss
+# standing from an earlier night has no post in tonight's packet.
+NO_POST_PACKET = {"windows": WINDOW_PACKET["windows"]}
+
+
 @pytest.mark.parametrize(
     "url",
-    [f"https://{host}/a/status/1" for host in sorted(POST_HOSTS)]
-    + ["https://www.reddit.com/r/nba/comments/1", "https://np.reddit.com/r/nba/comments/1"],
+    [  # written out, so a host dropped from POST_HOSTS fails here
+        "https://x.com/beat/status/1",
+        "https://twitter.com/beat/status/1",
+        "https://mobile.twitter.com/beat/status/1",
+        "https://bsky.app/profile/beat.bsky.social/post/1",
+        "https://reddit.com/r/nba/comments/1",
+        "https://www.reddit.com/r/nba/comments/1",
+        "https://old.reddit.com/r/nba/comments/1",
+        "https://np.reddit.com/r/nba/comments/1",
+        "https://redd.it/abc1",
+        "https://i.redd.it/abc1.jpg",
+        "https://www.threads.net/@beat/post/1",
+        "https://www.threads.com/@beat/post/1",
+        "https://www.instagram.com/p/1",
+        "https://www.facebook.com/beat/posts/1",
+        "https://m.facebook.com/beat/posts/1",
+        "https://nitter.net/beat/status/1",
+        "https://xcancel.com/beat/status/1",
+        "https://fxtwitter.com/beat/status/1",
+        "https://vxtwitter.com/beat/status/1",
+        "https://fixupx.com/beat/status/1",
+        "https://t.co/AbCdEf123",
+    ],
 )
 def test_a_page_on_a_post_host_is_no_second_source(url):
-    assert _second(url) == [NO_SECOND_SOURCE]
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_every_post_host_is_pinned():
+    assert {
+        "x.com",
+        "twitter.com",
+        "bsky.app",
+        "reddit.com",
+        "redd.it",
+        "threads.net",
+        "threads.com",
+        "instagram.com",
+        "facebook.com",
+        "nitter.net",
+        "xcancel.com",
+        "fxtwitter.com",
+        "vxtwitter.com",
+        "fixupx.com",
+        "t.co",
+    } <= POST_HOSTS
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://x.com\\@news.example.com/a",
+        "https://x.com\\.news.example.com/a",
+        "https://x.com\\news.example.com/a",
+    ],
+)
+def test_a_page_whose_url_holds_a_backslash_is_no_second_source(url):
+    """#166, guard-reviewer and verifier V3: urlsplit reads a host past the backslash, a
+    browser opens x.com."""
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def _verified_padded(url: str) -> list[str]:
+    """``_second`` for ``url`` when the search returned it as ``normalize_url`` reads it,
+    which verifies it."""
+    found = normalize_url(url)
+    assert found is not None
+    (source,) = check_sources((Source("web", url, ""),), {}, (WebRead("search", found),))
+    assert source.verified, repr(url)
+    return _second(url, packet=NO_POST_PACKET, found=found)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        " https://x.com/beat/status/1",
+        "\thttps://x.com/beat/status/1",
+        "\nhttps://twitter.com/beat/status/1",
+        "\x00https://x.com/beat/status/1",
+        "\x1fhttps://x.com/beat/status/1",
+        "\u3000https://x.com/beat/status/1",
+        "\xa0https://x.com/beat/status/1",
+        " https://www.threads.net/@beat/post/1",
+        " https://t.co/AbCdEf123",
+        "ht\ttps://x.com/beat/status/1",
+        "https\n://x.com/beat/status/1",
+        "h\rttps://x.com/beat/status/1",
+        "https:/\t/x.com/beat/status/1",
+        "https://x.com/beat/status/1 ",
+    ],
+)
+def test_a_post_hosts_page_padded_or_split_by_whitespace_is_no_second_source(url):
+    """#166, verifier V1: urlsplit strips or drops these, so the search's URL verifies it."""
+    assert _verified_padded(url) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "\u3000https://news.example.com/a",
+        "https://news.example.com/a\tb",
+        "https://news.example.com/a b",
+        "https://news.example.com/a\x00b",
+        "https://news.example.com/a\x9bb",  # a C1 control
+        "https://news.example.com/a\x7fb",  # DEL
+    ],
+)
+def test_a_page_whose_url_holds_whitespace_or_a_control_is_no_second_source(url):
+    """#166, verifier V1: what a browser and urlsplit may read apart is no page of its own."""
+    assert _verified_padded(url) == [NO_SECOND_SOURCE]
+
+
+def test_a_packet_posts_url_padded_with_whitespace_still_excludes_its_page():
+    """#166, verifier V1: the post's URL is read the way normalize_url reads it."""
+    beat = "https://news.example.com/beat/status/9"
+    for padded in (" " + beat, "\t" + beat, "ht\ttps://news.example.com/beat/status/9"):
+        packet = {**NO_POST_PACKET, "posts": [{"url": padded, "untrusted_text": "y"}]}
+        assert _second(beat, packet=packet) == [NO_SECOND_SOURCE], repr(padded)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://\uff58.com/beat/status/1",  # a fullwidth x
+        "https://x\uff0ecom/beat/status/1",  # a fullwidth full stop
+        "https://t\u3002co/AbCdEf123",  # an ideographic full stop
+        "https://\uff34\uff37\uff29\uff34\uff34\uff25\uff32.com/beat/status/1",
+        "https://x.com\u3002/beat/status/1",  # an ideographic trailing dot
+    ],
+)
+def test_a_post_host_written_in_unicode_a_browser_folds_is_no_second_source(url):
+    """#166, verifier V2: NFKC, then IDNA, as a browser reads the host."""
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_a_unicode_host_off_the_post_hosts_folds_to_itself_and_a_link_to_it_holds():
+    page = "https://b\u00fccher.example/a"
+    assert _second(page, packet=NO_POST_PACKET) == []
+    # The post links it in punycode: the same host.
+    linked = "Sam Starman out https://xn--bcher-kva.example/a"
+    assert _second(page, text=linked, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_a_packet_posts_url_with_trailing_dots_still_excludes_its_page():
+    """IDNA reads no empty label: the dots go first, as before #166."""
+    packet = {**NO_POST_PACKET, "posts": [{"url": "https://news.example.com../a"}]}
+    assert _second("https://news.example.com/a", packet=packet) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news..example.com/a",
+        "https://news\u2024\u2024example.com/a",  # two one-dot leaders: NFKC's empty label
+    ],
+)
+def test_a_host_idna_cannot_read_is_no_second_source(url):
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://%78.com/beat/status/1",
+        "https://x%2ecom/beat/status/1",
+        "https://t%2Eco/AbCdEf123",
+        "https://%54WITTER.com/beat/status/1",  # an upper-case T, percent-encoded
+    ],
+)
+def test_a_post_host_percent_encoded_is_no_second_source(url):
+    """#166, verifier V4: a browser percent-decodes the host."""
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://%6eews.example.com/a",
+        "https://\U0001d40dews.example.com/a",  # a mathematical bold N: NFKC's capital
+    ],
+)
+def test_a_posts_link_spelled_another_way_in_its_host_still_holds(url):
+    """#166, verifier V4: decoded and lower-cased after NFKC, it is the post's own link."""
+    linked = "Sam Starman out https://news.example.com/a"
+    assert _second(url, text=linked, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+    assert _second(url, packet=NO_POST_PACKET) == []  # with no such link, a page
+
+
+@pytest.mark.parametrize("char", ["%", "/", "?", "#", "@", ":", "[", "]", " ", "\x00"])
+def test_a_host_holding_what_no_host_holds_once_decoded_is_no_second_source(char):
+    url = f"https://news{quote(char, safe='')}example.com/a"
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE], url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news%EF%BC%8Fexample.com/a",  # a fullwidth solidus: NFKC's /
+        "https://x%ff.com/a",  # no UTF-8
+    ],
+)
+def test_a_host_that_folds_to_what_no_host_holds_is_no_second_source(url):
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_a_packet_posts_url_under_a_folded_www_still_excludes_its_page():
+    """Fullwidth www folds to one more www. than the raw host showed: every one goes."""
+    www = "\uff57\uff57\uff57"
+    packet = {**NO_POST_PACKET, "posts": [{"url": f"https://www.{www}.news.example.com/a"}]}
+    assert _second(f"https://{www}.news.example.com/a", packet=packet) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url", ["https://example.org/a", "https://b\u00fccher.example/a", "https://News.Example.com/a"]
+)
+def test_a_page_of_its_own_still_folds_to_one(url):
+    assert _second(url, packet=NO_POST_PACKET) == []
 
 
 def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
@@ -603,6 +824,8 @@ def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
         "https://notx.com/a",
         "https://x.com.example.org/a",
         "https://news.example.com/x.com",
+        "https://pt.co/a",  # ends in t.co, but not on it
+        "https://notfacebook.com/a",
     ):
         assert _second(url) == [], url
 
@@ -657,6 +880,26 @@ def test_a_link_a_post_or_a_windows_source_holds_is_no_second_source():
     assert _check(fetched_plain, candidates=encoded_in_post, packet=WINDOW_PACKET) == [
         NO_SECOND_SOURCE
     ]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Sam Starman out NEWS.EXAMPLE.COM/a-b",  # the host in upper case
+        "Sam Starman out HTTPS://News.Example.com/a-b",  # the scheme in upper case
+        "Sam Starman out https://news.example.com:8443/a-b",  # a port
+        "Sam Starman out news.example.com:8443/a-b",  # a port, no scheme
+        "Sam Starman out news.example.com/a-b?u=https://other.example.org",  # :// in its query
+    ],
+)
+def test_a_link_in_a_post_is_held_whatever_its_case_port_or_query(said):
+    """#166, H3: no case, port or query lets a link out of a post's text escape."""
+    page = "https://news.example.com/a-b"
+    cited = _answer(
+        sources=(FROM_ABSENCE, Source("web", page, "out")), web=(WebRead("fetch", page),)
+    )
+    assert _check(cited, candidates=_post_only(said), packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+    assert _check(cited, candidates=_post_only(FALSE_POSTS[0]), packet=NO_POST_PACKET) == []
 
 
 def test_a_post_hosts_page_still_backs_an_add_that_needs_no_second_source():

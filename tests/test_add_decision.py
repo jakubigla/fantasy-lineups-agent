@@ -991,7 +991,10 @@ def test_the_packet_frames_an_absence_over_its_window_with_his_games_gain_and_pa
     packet = build_add_packet((ware,), roster().rows[1:], False, (), NOW, pace=PACE)
     assert packet["window_note"] == WINDOW_NOTE
     note = " ".join(WINDOW_NOTE.split())
-    assert "never a post (x.com, twitter.com, bsky.app, reddit.com)" in note
+    assert (
+        "never a post (x.com, an X mirror, t.co, bsky.app, reddit.com, redd.it, threads.net, "
+        "instagram.com, facebook.com)" in note
+    )
     assert "a link a post or a window source holds" in note
     assert packet["windows"] == [
         {
