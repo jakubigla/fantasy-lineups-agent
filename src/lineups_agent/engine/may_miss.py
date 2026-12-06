@@ -10,9 +10,11 @@ when
 - an X post from one of the accounts the agent reads (``[adds] x_accounts`` and
   ``x_filtered_accounts``) names him (``events.link_posts``: his full name, or a surname the
   post's team makes his) and says it of him: his part of a sentence (or line) of the post
-  (``_says_out``: cut at commas outside parentheses and before ``PART_WORDS``) holds one of
-  ``INJURY_WORDS``, or a plays word negated ("not available", "won't play Saturday", never
-  "isn't playing well"), and none of ``PLAYS_WORDS``.
+  (``_says_out``: cut at commas outside parentheses, at one inside them before a name, and
+  before ``PART_WORDS``) holds one of ``INJURY_WORDS``, or a plays word negated ("not
+  available", "won't really play Saturday", "doesn't play", "won't play against the Celtics",
+  never "isn't playing well", "can't play the 5" or "can't play vs size"), and none of
+  ``PLAYS_WORDS``.
   "Starters: A, B. C out." raises only C; "A starts with B out" only B; "A (ankle sprain)
   will play Saturday.", "A not listed on injury report" and "A fouled out" (``IDIOMS``)
   nobody.
@@ -41,7 +43,7 @@ did not play, each counted once.
 """
 
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from itertools import pairwise
@@ -62,6 +64,7 @@ from lineups_agent.names import normalize_name
 __all__ = [
     "DAYS",
     "FORM_WORDS",
+    "GAP_WORDS",
     "IDIOMS",
     "INJURY_WORDS",
     "LEAD_WORDS",
@@ -121,10 +124,45 @@ PLAYS_WORDS = (
 # Decision"), and says nothing of him.
 MAYBE_WORDS = ("questionable", "gtd", "game time", "game-time")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-# Words right after "won't play" or "isn't playing" that make it about how he plays ("isn't
-# playing well", "can't play center"), not about a game, as any other word does ("won't play
-# in tonight's game", "won't play for two weeks").
-FORM_WORDS = ("well", "like", "center")
+# Words that, first or second after a negated play, make it about how he plays ("isn't playing
+# well", "can't play center", "can't play this way", "doesn't play big minutes"), not about a
+# game, as any other word does ("won't play in tonight's game", "won't play for two weeks").
+FORM_WORDS = (
+    "well",
+    "like",
+    "great",
+    "good",
+    "hard",
+    "much",
+    "badly",
+    "poorly",
+    "defense",
+    "defence",
+    "offense",
+    "center",
+    "centre",
+    "point",
+    "way",
+    "style",
+    "minutes",
+)
+# Words that may stand between a negation and the play it negates ("won't really play", "will
+# not be able to play", "is not expected to play"): any other word ("won't miss and will play")
+# makes the negation another word's.
+GAP_WORDS = (
+    "be",
+    "been",
+    "able",
+    "to",
+    "expected",
+    "going",
+    "likely",
+    "set",
+    "slated",
+    "yet",
+    "even",
+    "ever",
+)
 # Capitalised words that are no one's name ("with Achilles soreness", "ruled out Saturday").
 NOT_NAMES = ("Achilles", "ACL", "MCL", *_WEEKDAYS)
 # Injury words that say he is out when they open a sentence, whose capital names no one ("Ruled
@@ -178,12 +216,25 @@ _SUBORDINATE = _words(PART_WORDS)
 _CLEARED = _whole(r"(?:not\s+(?:listed\s+)?on|off|removed\s+from)\s+(?:the\s+)?injury\s+report")
 _REPORT = _whole(r"injury\s+report")  # the report itself names no injury
 # A word that he plays, negated, says he is out: "not available", "will not be available",
-# "is not expected to play", "won't play in tonight's game", unless one of ``FORM_WORDS``
-# follows ("isn't playing well").
-_NEGATED = _whole(
-    r"(?:not|never|won't|can't|cannot|isn't)\s+(?:be\s+)?"
-    rf"(?:(?:play|playing)(?!\s+(?:{_words(FORM_WORDS)})(?![\w'-]))|{_words(PLAYS_WORDS)})"
+# "won't really play", "doesn't play", "has not played since", "won't suit up", "won't play in
+# tonight's game", "won't play against the Celtics" (``_NEGATED``), unless what follows makes
+# it about how he plays (``_FORM``).
+_NEGATION = r"(?:not|never|cannot|\w+n't)"
+_GAP = rf"(?:{_words(GAP_WORDS)}|(?!only)\w+ly)(?![\w'-])"  # and an adverb, never "not only"
+_PLAY = rf"(?:play|plays|playing|played|suit(?:s|ing)?\s+up|{_words(PLAYS_WORDS)})(?![\w'-])"
+# What makes a negated play about form: one of ``FORM_WORDS``, first or second ("well", "very
+# well", "this way", "today's style"); a position by number ("the 5", "the four"); or
+# "against", "vs" or "versus" before a word in lower case ("vs size", "against bigger
+# centers"), where a game has a capitalised team ("vs Boston", "against the Celtics").
+_FORM = (
+    rf"(?:[\w'-]+\s+)?(?:{_words(FORM_WORDS)})(?![\w'-])"
+    r"|the\s+(?:[1-5]|one|two|three|four|five)(?![\w'-])"
+    r"|(?:against|vs\.?|versus)\s+(?!the\s+(?-i:[A-Z]))(?-i:[a-z])"
 )
+# ponytail: a team in lower case reads as form ("won't play vs boston"), a capitalised player
+# as a game ("can't play against Wembanyama"), and a form word second after a game word as form
+# ("won't play tonight like…"); a team vocabulary after "vs" if a recorded post needs one.
+_NEGATED = _whole(rf"{_NEGATION}(?:\s+{_GAP}){{0,5}}\s+{_PLAY}(?!\s+(?:{_FORM}))")
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
 _PART_WORD_START = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
 _NOT_NAME = rf"(?:{_words(NOT_NAMES)})(?![\w'-])"
@@ -199,17 +250,26 @@ _CAPITAL_START = re.compile(
 # Boston: Fred Other out" and "Out tonight: Fred Other, A starts" Fred's. A later part starts
 # with a space, so a ``LEAD_WORDS`` word there is a capital.
 _NOT_NAME_START = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
-# "Out of nowhere," or "Out of the break," says nothing of him.
-_LEAD_WORD_START = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])(?!\s+(?i:of)(?![\w'-]))")
+# "Out of nowhere," or "Out of the break," says nothing of him; "Out of the lineup tonight," and
+# "Out of action," do.
+_LEAD_WORD_START = re.compile(
+    rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])"
+    r"(?!\s+(?i:of)(?![\w'-])(?!\s+(?i:(?:the\s+)?(?:lineup|action))(?![\w'-])))"
+)
 _NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
 # A word in lower case, other than those of a list or a name, outside parentheses: a part
 # without one, and without one of ``MAYBE_WORDS``, is a name.
 _PLAIN_WORD = re.compile(r"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]")
 _MAYBE = re.compile(rf"(?i:{_words(MAYBE_WORDS)})")
-# A comma, or a parenthesis a comma inside doesn't cut ("(knee, Achilles)"); a ")" that closes
-# nothing opened before the comma ("B starts :)") is no parenthesis.
+# A comma, or a parenthesis a comma inside doesn't cut ("(knee, Achilles)") unless a name follows
+# it (``_clauses``); a ")" that closes nothing opened before the comma ("B starts :)") is no
+# parenthesis.
 _COMMA_OR_ASIDE = re.compile(r",|\([^()]*\)")
+_INNER_COMMA = re.compile(r",([^,]*)")  # a comma inside one, and what follows up to the next
+# Two capitalised words, the first not one of ``NOT_NAMES``: a name ("Fred Other"), never
+# "Achilles Tendon", "MRI pending" or "Grade 2".
+_FULL_NAME = re.compile(rf"\s*(?!{_NOT_NAME})[A-Z][a-z][\w'.-]*\s+[A-Z][a-z]")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
 # case), "vs." or a capital initial ("P.J. Washington").
 _SENTENCE = re.compile(r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
@@ -251,9 +311,18 @@ def _another(part: str) -> bool:
     return _CAPITAL_START.match(part) is not None
 
 
-def _clauses(sentence: str) -> list[str]:
-    """``sentence`` cut at each comma outside parentheses."""
-    cuts = [m.start() for m in _COMMA_OR_ASIDE.finditer(sentence) if m.group() == ","]
+def _clauses(sentence: str, names: Callable[[str], bool]) -> list[str]:
+    """``sentence`` cut at each comma outside parentheses, and at each inside them before text
+    that ``names`` (it names a player of the post) or that opens with a full name: "(A out, B
+    questionable)" is two parts, "(knee, Achilles)" and "(knee, Grade 2 sprain)" one."""
+    cuts: list[int] = []
+    for m in _COMMA_OR_ASIDE.finditer(sentence):
+        if m.group() == ",":
+            cuts.append(m.start())
+            continue
+        for c in _INNER_COMMA.finditer(m.group()[:-1]):
+            if names(c.group(1)) or _FULL_NAME.match(c.group(1)):
+                cuts.append(m.start() + c.start())
     ends = [-1, *cuts, len(sentence)]
     return [sentence[a + 1 : b] for a, b in pairwise(ends)]
 
@@ -263,18 +332,19 @@ def _bare(text: str) -> bool:
     return not _MAYBE.search(text) and not _PLAIN_WORD.search(_ASIDE.sub(" ", text))
 
 
-def _parts(sentence: str) -> list[str]:
-    """``sentence`` cut at each comma outside parentheses, and before each word that starts a
-    part of its own."""
-    return [p for clause in _clauses(sentence) for p in _CUT.split(clause)]
+def _parts(sentence: str, names: Callable[[str], bool]) -> list[str]:
+    """``sentence`` cut at each comma outside parentheses (and inside them before a name,
+    ``_clauses``), and before each word that starts a part of its own."""
+    return [p for clause in _clauses(sentence, names) for p in _CUT.split(clause)]
 
 
 def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     """Those of ``players`` (the post names each; name to team) a sentence of the post says
     are out.
 
-    A sentence is cut into parts at commas outside parentheses and before "with", "while",
-    "so", "if", "when", "after", "but" and the like. Each part is the player it names
+    A sentence is cut into parts at commas outside parentheses (and inside them before a name:
+    "(A out, B questionable)") and before "with", "while", "so", "if", "when", "after", "but"
+    and the like. Each part is the player it names
     (``_named``); one that names none is the player the last part before it named (the first
     named player's before any), or nobody's when it starts with a capitalised word, as a part
     about another player does; one that opens with one of ``NOT_NAMES``, or opens the sentence
@@ -288,7 +358,7 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     play" says nobody."""
     out: set[str] = set()
     for sentence in _SENTENCE.split(post.text.replace("’", "'")):
-        parts = _parts(sentence)
+        parts = _parts(sentence, lambda text: bool(_named(post, text, players)))
         named = [_named(post, p, players) for p in parts]
         who = next((n for n in named if n), ())
         mine: dict[str, list[str]] = {}
