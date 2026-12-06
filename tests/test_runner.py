@@ -2277,6 +2277,24 @@ def test_claudes_pick_never_starts_a_player_claude_benched(store, notes):
     assert plan.lineup["ann"] == "IL+" and not held.held_il
 
 
+def test_claudes_pick_takes_the_swap_though_a_player_claude_benched_starts_anyway(store, notes):
+    # cade is out in Util; allen and bea are back, find_swaps pairs allen. Claude
+    # ranks bea first and benches z, but z alone plays C, so the plan starts him
+    # either way: that doesn't stop bea taking the swap.
+    rows = [
+        make_row("cade", ("PG", "Util", "BN", "IL"), slot="Util", status="O", rank=10),
+        make_row("x", ("PG", "Util", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("z", ("C", "BN"), slot="BN", tip="20:00", rank=90),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot="IL", tip="20:00", rank=60),
+        make_row("bea", ("PG", "Util", "BN", "IL"), slot="IL", tip="20:00", rank=40),
+    ]
+    page = form_page(rows, {"PG": 1, "C": 1, "Util": 1, "BN": 2, "IL": 2})
+    answer = AdviceAnswer("L1", ("bea", "allen"), ("z",), "r")
+    plan, held = final_plan(syn_league(), page, answer, store, notes)
+    assert (plan.lineup["bea"], plan.lineup["cade"], plan.lineup["z"]) == ("Util", "IL", "C")
+    assert plan.lineup["allen"] == "IL" and held.held_il == {"allen"}
+
+
 def no_worse_page(held: frozenset[str] = frozenset()) -> TeamPage:
     """cade is out in PG; allen and bea are back, find_swaps pairs allen; b plays,
     nog has no game."""
@@ -2302,6 +2320,8 @@ def no_worse_page(held: frozenset[str] = frozenset()) -> TeamPage:
         ({"bea": "Util", "cade": "PG", "b": "BN", "nog": "BN", "allen": "IL"}, (), False),
         # b, whom Claude benched, starts only with the hold
         ({"bea": "PG", "b": "Util", "cade": "IL", "allen": "IL", "nog": "BN"}, ("b",), False),
+        # nog, whom Claude benched, is active with the hold and without it
+        ({"bea": "PG", "nog": "Util", "b": "BN", "cade": "IL", "allen": "IL"}, ("nog",), True),
     ],
 )
 def test_a_held_plan_is_no_worse_only_when_it_keeps_every_swap_place_and_bench(then, bench, ok):
