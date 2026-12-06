@@ -578,6 +578,9 @@ def test_a_post_in_the_packet_cited_as_a_page_is_no_second_source():
         NO_SECOND_SOURCE
     ]
     assert _second(NEWS, packet=packet) == []  # another page is
+    # A packet post with no http URL (or none at all) excludes nothing.
+    odd = {**WINDOW_PACKET, "posts": [{"url": "ftp://files.example.com/a"}, {"url": None}]}
+    assert _second(NEWS, packet=odd) == []
     # Its host however written: a user, a port, a trailing dot, www.
     for url in (
         "https://a@news.example.com:8443/beat/status/9",
