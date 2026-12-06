@@ -30,8 +30,8 @@ with at most one drop, and the drop only from the owner's droppable list.
 - **Which drop** (#132): Claude chooses among the players on that league's list who can go,
   the weakest preferred. The packet lists them weakest first, by the same Yahoo season and
   last-14-days ranks the roto planner uses, and the prompt asks for the weakest, but the rules
-  never require him: every listed player is one the owner already marked droppable, and the
-  ranks lag injuries, so a player back from injury can rank weakest and still be the one to
+  never require him: every listed player is one the owner marked droppable or one the agent
+  added (which the owner can take off the list), and the ranks lag injuries, so a player back from injury can rank weakest and still be the one to
   keep. With an open roster spot the agent may add without a drop.
 - **Caps:** at most `adds_per_league_day` (default 2) adds per league per fantasy day, and an
   optional `adds_per_night` across leagues, unset by default.
