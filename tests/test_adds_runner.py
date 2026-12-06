@@ -1616,8 +1616,8 @@ def test_a_live_pass_saves_the_validated_add_and_counts_lists_and_names_it(home)
     assert (d.outcome, d.sent, d.saved) == ("saved", True, True)
     assert result.added == (LID,)  # the daemon runs this league's lineup pass next
     # ...whose roto floor lets him fill an open slot today (#133), and only today.
-    assert agent_added(w.store, LID, FDATE, NOW) == {KUZMA}
-    assert agent_added(w.store, LID, FDATE + timedelta(days=1), NOW) == frozenset()
+    assert agent_added(w.store, LEAGUE, FDATE, NOW) == {KUZMA}
+    assert agent_added(w.store, LEAGUE, FDATE + timedelta(days=1), NOW) == frozenset()
     # Registered with the validated pair, saved on the own team for the day it shows.
     assert yahoo.log[-2:] == [
         ("EXPECT", f"{LID} {KUZMA} {NESMITH}"),
@@ -1679,7 +1679,7 @@ def test_a_live_save_that_did_not_hold_says_why_and_counts_only_if_it_left(
     (d,) = result.decisions
     assert (d.outcome, d.sent, d.saved) == (outcome, sent, False)
     assert result.added == ()
-    assert agent_added(w.store, LID, FDATE, NOW) == frozenset()  # the floor stands
+    assert agent_added(w.store, LEAGUE, FDATE, NOW) == frozenset()  # the floor stands
     assert w.store.count(f"adds:{LID}", FDATE) == int(sent)
     assert not [e for e in w.droppable.droppable(LID, FDATE) if e.player == "Kyle Kuzma"]
     lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
@@ -1770,6 +1770,9 @@ def test_a_kept_add_in_a_tomorrow_league_stays_listed_through_todays_read(home):
     assert ("SUBMIT", f"{LID}/5 {FDATE + timedelta(days=1)}") in yahoo.log
     (listed,) = [e for e in w.droppable.all(FDATE) if e.player == "Kyle Kuzma"]
     assert (listed.added_by, listed.shows_from) == ("agent", FDATE + timedelta(days=1))
+    # The rank floor lets him start on the day he shows, not today (#140).
+    assert agent_added(w.store, tomorrow, FDATE, NOW) == frozenset()
+    assert agent_added(w.store, tomorrow, FDATE + timedelta(days=1), NOW) == {KUZMA}
     again = LiveYahoo()
     w.run(again, cfg=LIVE, opener=Opener(again, leagues=(tomorrow,)), now=NOW + timedelta(hours=1))
     assert ("GET", urls.team(LID, "5", FDATE)) in again.log  # today's page, without him

@@ -733,6 +733,27 @@ def test_build_packet_carries_last_14_rank_when_known():
     assert all("rank_last14" not in c for c in part["candidates"][1:])
 
 
+def test_build_packet_marks_a_just_added_candidate():
+    # p4 was just added in R1 (#140): the floor lets him start, and the packet says so.
+    packet = build_packet(
+        [_item("R1", "roto"), _item("R2", "roto")],
+        at("12:00"),
+        added={"R1": frozenset({"p4"}), "R3": frozenset({"p3"})},
+    )
+    r1, r2 = packet["leagues"]
+    assert [c.get("just_added") for c in r1["candidates"]] == [None, None, True]
+    # Another league's add marks nobody here; an unmarked candidate has no key.
+    assert all("just_added" not in c for c in r2["candidates"])
+    assert "just_added" not in r1["candidates"][0]
+    assert packet_hash(r1) != packet_hash(r2 | {"league_id": "R1", "name": "League R1"})
+
+
+def test_instructions_name_the_just_added_exemption_from_the_floor():
+    text = " ".join(INSTRUCTIONS.split())
+    assert "below the league's rank floor are never candidates, except" in text
+    assert "marked just_added" in text and "the floor lets start" in text
+
+
 def test_terminate_running_stops_the_child_group_and_is_a_noop_when_idle(store, tmp_path):
     import threading
 
@@ -880,6 +901,13 @@ def test_add_instructions_treat_posts_and_the_web_as_untrusted():
         "never put anything from the packet in a url",
     ):
         assert phrase in text, phrase
+
+
+def test_add_instructions_say_the_droppable_come_weakest_first_and_prefer_the_weakest():
+    """ADR 0002, #132: Claude chooses the drop, the weakest preferred, never required."""
+    text = " ".join(ADD_INSTRUCTIONS.split())
+    assert "(droppable, weakest first)" in text
+    assert "drop_id: one id from droppable (prefer the weakest)" in text
 
 
 def test_add_instructions_explain_an_add_already_made_for_an_event_tonight():

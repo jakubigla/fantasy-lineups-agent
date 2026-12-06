@@ -63,7 +63,8 @@ from lineups_agent.models import (
     Plan,
     TeamPage,
 )
-from lineups_agent.state import ADDS_DECISION, SETTINGS_KEY, StateStore
+from lineups_agent.scheduler import effective_date
+from lineups_agent.state import ADD_DROP, ADDS_DECISION, SETTINGS_KEY, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
@@ -128,17 +129,26 @@ class LeagueOutcome:
     landed: list[Move] = field(default_factory=list)
 
 
-def agent_added(store: StateStore, league_id: str, fdate: date, now: datetime) -> frozenset[str]:
-    """Yahoo ids a live adds watch pass added in ``league_id`` on fantasy date ``fdate`` and
-    saw kept (the re-read team page shows him): the roto rank floor lets each fill an open
-    slot that day (``plan_roto``'s ``added``, #133)."""
-    return frozenset(
-        p["add"]["id"]
-        for e in store.events(now - _EVENT_WINDOW, [ADDS_DECISION])
-        if (p := e["payload"]).get("saved")
-        and p.get("league") == league_id
-        and p.get("fdate") == fdate.isoformat()
-    )
+def agent_added(
+    store: StateStore, league: LeagueInfo, fdate: date, now: datetime
+) -> frozenset[str]:
+    """Yahoo ids an add kept in ``league`` that shows on its roster on fantasy date
+    ``fdate``: a live adds watch pass's (``adds_decision``, its ``add`` an id and name) or
+    the owner's ``lineups adds-once`` (``add_drop``, its ``add`` the id), each saved and
+    seen kept on the re-read team page. Each is matched on the date it shows
+    (``effective_date``): the day of the add, or the next where roster changes take effect
+    tomorrow. The roto rank floor lets each fill an open slot that day (``plan_roto``'s
+    ``added``, #133, #140)."""
+    ids: set[str] = set()
+    for e in store.events(now - _EVENT_WINDOW, [ADDS_DECISION, ADD_DROP]):
+        p = e["payload"]
+        if not p.get("saved") or p.get("league") != league.league_id:
+            continue
+        if effective_date(league, date.fromisoformat(p["fdate"])) != fdate:
+            continue
+        add = p["add"]
+        ids.add(add["id"] if e["kind"] == ADDS_DECISION else add)
+    return frozenset(ids)
 
 
 def _tips(page: TeamPage) -> tuple[datetime, ...]:
@@ -295,6 +305,7 @@ class _Target:
     url: str
     gp: GamesPlayed
     pregame: bool
+    added: frozenset[str] = frozenset()  # kept adds that show on this date (``agent_added``)
 
 
 @dataclass
@@ -584,7 +595,8 @@ class _Pass:
                 self.gp[lid] = parse_games_played(html)
             except ParseError:
                 self.gp[lid] = {}
-        t = _Target(league, fdate, url, self.gp.get(lid, {}), pregame)
+        added = agent_added(self.store, league, fdate, self.now)
+        t = _Target(league, fdate, url, self.gp.get(lid, {}), pregame, added)
         page = self._parse(t, html)
         self.read.setdefault(lid, {})[fdate] = page
         if self.on_roster is not None:
@@ -719,7 +731,7 @@ class _Pass:
                 claude_bench=bench,
                 pregame=t.pregame,
                 starters=starters,
-                added=agent_added(self.store, league.league_id, t.fdate, self.now),
+                added=t.added,
             )
         except MissingRanks as exc:
             self._alert(
@@ -781,6 +793,7 @@ class _Pass:
                 for w, plan in asked
             ],
             self.now,
+            added={w.target.league.league_id: w.target.added for w in asking},
         )
         uncached: list[tuple[_Work, dict, str]] = []
         for w, part in zip(asking, packet["leagues"], strict=True):

@@ -1,8 +1,9 @@
 """``lineups adds-once``: the supervised first add/drop (#20), on recorded pages only."""
 
+import contextlib
 import sys
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -23,7 +24,8 @@ from lineups_agent.browser.session import (
 from lineups_agent.config import AddsConfig, Config, load_config
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.notify import Alerts
-from lineups_agent.state import StateStore
+from lineups_agent.runner import agent_added
+from lineups_agent.state import ADD_DROP, StateStore
 from lineups_agent.yahoo import urls
 
 FIX = Path(__file__).parent / "fixtures/yahoo/roto"
@@ -294,6 +296,58 @@ def test_a_weekly_league_is_refused(store, tmp_path, monkeypatch):
     done = run(session, store, tmp_path)
     assert done.problems == ["league 2902 changes rosters weekly: not supported"]
     assert session.calls == []
+
+
+# -- the lineup passes after it (#140) ---------------------------------------------
+
+
+def roto_leagues(store, deadline="today"):
+    """The roto account's leagues as the lineup passes load them."""
+    loaded = adds_once.runner.load_leagues(FakeSession(), "roto", store, NOW.date(), now=NOW)
+    return {lg.league_id: replace(lg, deadline=deadline) for lg in loaded}
+
+
+def test_a_kept_add_lifts_the_rank_floor_for_that_fantasy_day(store, tmp_path):
+    assert run(FakeSession(), store, tmp_path).saved
+    league = roto_leagues(store)[LEAGUE]
+    # The lineup passes read the add as a live watch pass's: past the floor today only.
+    assert agent_added(store, league, FDATE, NOW) == {ADD}
+    assert agent_added(store, league, FDATE + timedelta(days=1), NOW) == frozenset()
+    other = replace(league, league_id="2903")
+    assert agent_added(store, other, FDATE, NOW) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        AddDropResult(False, 2, "Yahoo did not keep the add/drop", ()),
+        AddDropUnconfirmed(LEAGUE, AddDrop(LEAGUE, ADD, DROP), 1, "budget spent"),
+    ],
+    ids=["not-kept", "unconfirmed"],
+)
+def test_an_add_not_seen_kept_leaves_the_floor(store, tmp_path, result):
+    with contextlib.suppress(AddDropUnconfirmed):
+        run(FakeSession(result), store, tmp_path)
+    assert store.events(NOW.replace(hour=0), [ADD_DROP])  # recorded, but not kept
+    assert agent_added(store, roto_leagues(store)[LEAGUE], FDATE, NOW) == frozenset()
+
+
+def test_a_kept_add_in_a_tomorrow_league_lifts_the_floor_the_day_he_shows(
+    store, tmp_path, monkeypatch
+):
+    real = adds_once.runner.load_leagues
+
+    def tomorrow(*a, **k):
+        return [replace(lg, deadline="tomorrow") for lg in real(*a, **k)]
+
+    monkeypatch.setattr(adds_once.runner, "load_leagues", tomorrow)
+    shows = FDATE + timedelta(days=1)
+    session = FakeSession()
+    session.pages[urls.team(LEAGUE, TEAM, shows)] = "live/team_2902.html"
+    assert run(session, store, tmp_path).saved
+    league = roto_leagues(store, "tomorrow")[LEAGUE]
+    assert agent_added(store, league, FDATE, NOW) == frozenset()
+    assert agent_added(store, league, shows, NOW) == {ADD}
 
 
 # -- the command ------------------------------------------------------------------
