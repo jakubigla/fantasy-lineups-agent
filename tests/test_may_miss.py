@@ -528,6 +528,7 @@ def test_the_injury_reports_name_names_no_injury():
         "fouled out",
         "foul out",
         "fouls out",
+        "fouling out",
         "time out",
         "plays out",
         "busted out",
@@ -539,6 +540,17 @@ def test_the_injury_reports_name_names_no_injury():
 )
 def test_an_idioms_out_says_nothing(idiom):
     assert said(f"Alex Fakename {idiom} again") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename is in danger of fouling out",
+        "Alex Fakename hasn't played a game without fouling out",
+    ],
+)
+def test_fouling_out_says_nothing(text):
+    assert said(text) == []
 
 
 @pytest.mark.parametrize(
@@ -1476,6 +1488,7 @@ def test_a_versus_without_a_team_or_a_possessive_without_a_game_says_nothing(tex
         "Alex Fakename hasn't played a game as a starter this season",
         "Alex Fakename hasn't played a game with Smith in the lineup",
         "Alex Fakename hasn't played in two weeks with a heavy load",
+        "Alex Fakename hasn't played a game against the Celtics this season",
     ],
 )
 def test_a_perfect_negation_with_how_he_played_after_its_span_says_nothing(text):
@@ -1539,3 +1552,64 @@ def test_a_rest_word_in_another_sense_says_nothing(text):
 )
 def test_a_clause_place_or_other_word_before_a_rest_word_says_nothing(text):
     assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played a single game yet at the 5",
+        "Alex Fakename hasn't played in weeks now like he did in November",
+        "Alex Fakename hasn't played a game yet in which he shot well",
+        "Alex Fakename hasn't played a single game yet this season in which he shot under 40 percent",
+        "Alex Fakename hasn't played all season yet off the bench",
+        "Alex Fakename hasn't played yet in the second half",
+        "Alex Fakename hasn't played again at the 5",
+        "Alex Fakename hasn't played now off the bench",
+        "Alex Fakename hasn't played now",
+        "Alex Fakename hasn't played in a row",
+        "Alex Fakename hasn't played yet this season now off the bench",
+    ],
+)
+def test_a_perfect_negation_with_how_he_played_after_yet_again_or_now_says_nothing(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "lead",
+    ["without Bo Smithname", "off the bench", "at the 5", "in which he shot well",
+     "where he shot well", "that he enjoyed", "as a starter", "as an All-Star",
+     "like himself", "together", "alongside Bo Smithname", "behind Bo Smithname",
+     "outside the starting lineup", "with fewer than 10 rebounds", "next to Bo Smithname"],
+)  # fmt: skip
+def test_a_perfect_negation_with_how_he_played_after_since_its_object_says_nothing(lead):
+    assert said(f"Alex Fakename hasn't played a single game since the trade {lead}") == []
+    assert said(f"Alex Fakename hasn't played since November {lead}") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played yet this season",
+        "Alex Fakename hasn't played again this season",
+        "Alex Fakename hasn't played yet since the trade",
+        "Alex Fakename hasn't played yet with a sore knee",
+        "Alex Fakename hasn't played since the trade",
+        "Alex Fakename hasn't played since spraining his ankle in Boston",
+        "Alex Fakename hasn't played a single game since the trade now",
+        "Alex Fakename hasn't played in two weeks now this season",
+        "Alex Fakename hasn't played since the break as of today",
+        "Alex Fakename hasn't played since November at Boston",
+        "Alex Fakename hasn't played since the trade next week",
+        "Alex Fakename hasn't played since the trade which sent him to Boston",
+    ],
+)
+def test_a_perfect_negation_with_since_yet_again_or_now_and_no_how_he_played_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+def test_a_long_run_of_spans_is_read_to_its_end():
+    spans = "in a game this season " * 2500
+    assert said(f"Alex Fakename hasn't played {spans}") == ["Alex Fakename"]
+    assert said(f"Alex Fakename hasn't played {spans}off the bench") == []
+    assert said(f"Alex Fakename hasn't played {'games ' * 5000}") == ["Alex Fakename"]
+    assert said(f"Alex Fakename hasn't played {'yet ' * 5000}at the 5") == []
