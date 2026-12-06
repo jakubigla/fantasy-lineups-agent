@@ -206,9 +206,11 @@ SINCE_WORDS = ("since", "again", "yet")  # "hasn't played since"
 # while", "in a long time"), never "while Smith was on the floor". After the span word only
 # nothing, "in a row", "again", "yet" or "now", another span ("a game this season"), "since" with
 # none of ``SINCE_FORM_LEADS`` after it, right after "yet" or "again" a new team ("for the Bucks",
-# "for his new team", "after the trade", ``_new_team``), or a rest reason (``_rest_reason``) leave
-# it games he missed (``_span_tail``): "a single game together this season", "off the bench",
-# "without Smith", "yet at the 5" and "since the trade without Smith" are how he played.
+# "for his new team", "after the trade", ``_new_team``) or "this postseason", or a rest reason
+# (``_rest_reason``) leave it games he missed (``_span_tail``): "a single game together this
+# season", "off the bench", "without Smith", "yet at the 5" and "since the trade without Smith"
+# are how he played. The postseason is a span only there: "hasn't played in the postseason since
+# 2021" and "a playoff game yet" are a career's facts.
 SPAN_SLOTS = (
     ("in", "for", "at", "over"),
     ("all",),
@@ -265,7 +267,6 @@ SPAN_WORDS = (
     "month",
     "months",
     "season",
-    "postseason",
     "year",
     "series",
     "while",
@@ -418,12 +419,19 @@ _INNER_COMMA = re.compile(r",([^,]*)")  # a comma inside one, and what follows u
 # "Achilles Tendon", "MRI pending" or "Grade 2".
 _FULL_NAME = re.compile(rf"\s*(?!{_NOT_NAME})[A-Z][a-z][\w'.-]*\s+[A-Z][a-z]")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
-# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation before a digit
-# ("since Nov. 20", "Sept. 30"; "out in Nov. Next…" ends one).
+# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation before a day (1 to
+# 31, "st", "nd", "rd" or "th" after it or not) or a four-digit year, when none of ``_UNITS``
+# follows it ("since Nov. 20", "Sept. 3rd", "Dec. 2025"; "out in Nov. Next…", "traded in Feb. 2
+# days later" and "in Dec. 76ers…" end one).
 _MONTHS = ("jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_UNITS = ("day", "week", "game", "player", "minute", "month", "year", "point")
+_DATE = (
+    r"\.\s+(?:(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?|\d{4})(?![\w'-])"
+    rf"(?!\s+(?i:(?:{_words(_UNITS)})s?|straight)(?![\w'-]))"
+)
 _SENTENCE = re.compile(
     r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])"
-    rf"(?!(?:(?<=\b(?i:{_words(_MONTHS)}))|(?<=\b(?i:sept)))\.\s+\d)"
+    rf"(?!(?:(?<=\b(?i:{_words(_MONTHS)}))|(?<=\b(?i:sept))){_DATE})"
     r"[.!?;]\s+|\n+"
 )
 
@@ -570,7 +578,8 @@ def _span_tail(low: Sequence[str]) -> bool:
     """Whether ``low``, the words after a span of games (or after a perfect negated play's
     "since", "again" or "yet"), leave it games he missed: in turn, any of "in a row", "again",
     "yet", "now", another span ("a game this season", ``_span``) and, right after "yet" or
-    "again", a new team ("yet for the Bucks", ``_new_team``), then nothing, "since" with none of
+    "again", a new team ("yet for the Bucks", ``_new_team``) or "this postseason", then nothing,
+    "since" with none of
     ``SINCE_FORM_LEADS`` after it ("in a game since Nov. 20", never "since the trade without
     Smith"), or a rest reason ("in two weeks with a sore knee"); never "yet at the 5", "now for
     the Bucks" or "now like he did in November". Read in a loop, so a run of any length ends."""
@@ -583,7 +592,7 @@ def _span_tail(low: Sequence[str]) -> bool:
             return not _form_since(low[i + 1 :])
         step = 1 if low[i] in ("again", "yet", "now") else _span(low, i)
         if not step and low[i - 1 : i] in (["yet"], ["again"]):
-            step = _new_team(low[i:])
+            step = 2 if low[i : i + 2] == ["this", "postseason"] else _new_team(low[i:])
         if not step:
             return _rest_reason(low[i:])
         i += step
