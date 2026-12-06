@@ -1172,10 +1172,16 @@ def test_a_failure_carried_from_the_night_before_the_daemons_start_is_not_read(s
     assert got["Reddit"].carried and got["Reddit"].since == at(0)  # off: unchanged
 
 
-def test_the_cockpit_carries_the_fantasy_zone_the_snapshot_read_in(store):
-    tz = ZoneInfo("Pacific/Honolulu")
-    snap = model.snapshot(store, status(), NOW, TZ, tz, on_ac=lambda: True)
-    assert model.build(snap).fantasy_tz == tz
+def test_the_fantasy_zone_the_snapshot_read_in_decides_an_earlier_night(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_DOWN], minutes=0)
+    store.set_value(health.STARTED, at(10).isoformat())
+    tz = ZoneInfo("Pacific/Pago_Pago")  # 23:00 on 3 Dec when the BBM read failed, 01:00 now
+    cp = model.build(model.snapshot(store, status(), NOW, TZ, tz, on_ac=lambda: True))
+    assert cp.fantasy_tz == tz
+    assert cp.source_health[0].health.reason.startswith(
+        "since the restart (last read failed at Fri "
+    )
 
 
 # -- out tonight ---------------------------------------------------------------------------
