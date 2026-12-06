@@ -308,8 +308,9 @@ play, doesn't play, hasn't played since, not available, …) and no word that he
 available, probable, not listed on the injury report, …). "fouled out", "isn't playing well",
 "can't play the 5", "can't play vs size", "hasn't played up to his contract", "never played
 better", "didn't play down the stretch" and the like say nothing: a past or habitual negation
-says out only before a game's day ("didn't play Saturday", "doesn't play vs Boston tonight"),
-never before part of one ("didn't play in tonight's fourth quarter"). A teammate listed
+says out only when a game's day follows it directly ("didn't play Saturday", "doesn't play this
+weekend"), never with other words between ("didn't play in the 4th tonight") or with part of a
+game after it ("didn't play tonight after halftime"). A teammate listed
 Questionable or GTD in the same line is not raised. Each stands across nights until he plays, a
 later report lists him Available or Probable (or drops him after listing him), or 14 days pass
 with no source naming him again; one a report ended stays ended for the night's earlier posts.

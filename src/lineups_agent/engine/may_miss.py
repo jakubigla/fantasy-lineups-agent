@@ -178,9 +178,9 @@ FORM_WORDS = (
 #   played up to his contract", "hasn't played much this season");
 # - one of ``PAST_NEGATIONS``, "not" after one of ``PAST_AUX``, or any other "never" reports a
 #   game played or a habit ("didn't play down the stretch", "never played better"): he is out
-#   only before a game's day (``_game_day``: "didn't play Saturday", "doesn't play vs Boston
-#   tonight"), or, for "doesn't" or "does not", with nothing after it ("A (ankle) doesn't
-#   play.");
+#   only when a game's day follows it directly (``_game_day``: "didn't play Saturday", "doesn't
+#   play this weekend", never "didn't play in the 4th tonight"), or, for "doesn't" or "does
+#   not", with nothing after it ("A (ankle) doesn't play.");
 # - "not" after one of ``OPINION_AUX`` ("should not play") says nothing.
 NOW_NEGATIONS = ("not", "never", "cannot", "won't", "can't", "isn't", "aren't")
 PERFECT_NEGATIONS = ("hasn't", "haven't")
@@ -194,7 +194,7 @@ SINCE_WORDS = ("since", "again", "yet")  # "hasn't played since"
 COUNT_WORDS = ("a", "an", "over", "two", "three", "four", "five")  # "hasn't played in a week"
 SEASON_WORDS = ("season", "year", "week", "month", "series")  # "hasn't played this season"
 # A game's day, as a past negation needs ("didn't play tonight", "Saturday's game"), with "Game
-# 3"; one of ``GAME_PART_WORDS`` after it makes it part of a game ("tonight's fourth quarter").
+# 3"; one of ``GAME_PART_WORDS`` after it makes it part of a game ("tonight after halftime").
 DAY_WORDS = ("tonight", "today", "tomorrow", "weekend", *(d.lower() for d in _WEEKDAYS))
 GAME_PART_WORDS = ("quarter", "half", "halftime", "overtime", "ot", "stretch")
 # Words that may stand between a negation and the play it negates ("won't really play", "will
@@ -358,20 +358,23 @@ def _about_form(words: Sequence[str], *, future: bool) -> bool:
 
 
 def _game_day(low: Sequence[str]) -> bool:
-    """Whether ``low`` (the words after a past negated play, in lower case) name a game's day:
-    one of ``DAY_WORDS`` ("tonight", "Saturday's") or "Game 3", with none of ``FORM_WORDS``
-    before it ("didn't play much tonight") and none of ``GAME_PART_WORDS`` among them
-    ("tonight's fourth quarter", "tonight after halftime")."""
+    """Whether ``low`` (the words after a past negated play, in lower case) open with a game's
+    day, after "in" or "on" alone or not, and "the" or "this" or not: one of ``DAY_WORDS``
+    ("tonight", "this weekend"), one with "'s" before "game" or nothing ("Saturday's game"), or
+    "Game 3"; and hold none of ``GAME_PART_WORDS`` ("tonight after halftime"). Any other word
+    first is no day ("didn't play in the 4th tonight", "with energy tonight")."""
     if any(w in GAME_PART_WORDS for w in low):
         return False
-    for i, w in enumerate(low):
-        if w in FORM_WORDS:
-            return False
-        if w.removesuffix("'s") in DAY_WORDS or (
-            w == "game" and low[i + 1 : i + 2] != [] and low[i + 1].isdigit()
-        ):
-            return True
-    return False
+    rest = low[1:] if low[:1] in (["in"], ["on"]) else low
+    rest = rest[1:] if rest[:1] in (["the"], ["this"]) else rest
+    if not rest:
+        return False
+    day, after = rest[0], rest[1:2]
+    if day == "game":
+        return after != [] and after[0].isdigit()
+    if day.endswith("'s"):
+        return day.removesuffix("'s") in DAY_WORDS and after in ([], ["game"])
+    return day in DAY_WORDS
 
 
 def _since(low: Sequence[str]) -> bool:
