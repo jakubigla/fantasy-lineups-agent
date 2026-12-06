@@ -204,7 +204,9 @@ def validate_add(
     out) on ``free_agents``, the list just read. The drop must be on the roster in ``page``
     (the team page just read), on ``droppable`` (the league's list), not locked and not in
     IL (dropping him would leave the added player no spot); with no drop the roster needs
-    an open spot. ``add_blocked`` must hold nothing.
+    an open spot. Any such player will do: the packet lists the weakest first and the
+    prompt prefers him, but which one goes is Claude's choice (ADR 0002, #132).
+    ``add_blocked`` must hold nothing.
 
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.

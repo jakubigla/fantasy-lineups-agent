@@ -882,6 +882,13 @@ def test_add_instructions_treat_posts_and_the_web_as_untrusted():
         assert phrase in text, phrase
 
 
+def test_add_instructions_say_the_droppable_come_weakest_first_and_prefer_the_weakest():
+    """ADR 0002, #132: Claude chooses the drop, the weakest preferred, never required."""
+    text = " ".join(ADD_INSTRUCTIONS.split())
+    assert "(droppable, weakest first)" in text
+    assert "drop_id: one id from droppable (prefer the weakest)" in text
+
+
 def test_add_instructions_explain_an_add_already_made_for_an_event_tonight():
     assert "added_tonight names the players this league already added" in ADD_INSTRUCTIONS
 
