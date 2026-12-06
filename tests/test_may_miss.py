@@ -1338,3 +1338,53 @@ def test_a_past_negation_with_part_of_a_game_or_form_after_its_day_says_nothing(
 )
 def test_a_past_negation_of_a_games_day_after_a_team_or_before_a_reason_says_he_is_out(text):
     assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("lead", may_miss.SPAN_LEAD_WORDS)
+def test_each_span_lead_word_before_a_span_of_games_says_he_is_out(lead):
+    assert said(f"Alex Fakename hasn't played {lead} games") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("count", may_miss.COUNT_WORDS)
+def test_each_count_word_last_says_he_is_out(count):
+    assert said(f"Alex Fakename hasn't played in {count}") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("span", may_miss.SPAN_WORDS)
+def test_each_span_word_after_a_perfect_negation_says_he_is_out(span):
+    assert said(f"Alex Fakename hasn't played in a {span}") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("word", may_miss.REASON_WORDS)
+def test_each_reason_word_after_a_games_day_says_he_is_out(word):
+    assert said(f"Alex Fakename didn't play tonight {word} of rest") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "part", ["3rd quarter", "first half", "halftime", "overtime", "OT", "stretch"]
+)
+def test_each_part_of_a_game_after_a_reason_says_nothing(part):
+    assert said(f"Alex Fakename didn't play tonight because of fouls in the {part}") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename didn't play tonight in a Boston blowout",
+        "Alex Fakename didn't play Saturday at the Garden",
+        "Alex Fakename didn't play in tonight's win over the Celtics",
+    ],
+)
+def test_a_place_after_a_games_day_with_its_article_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename doesn't play against the weekend",
+        "Alex Fakename hasn't played in a pinch",
+    ],
+)
+def test_a_versus_without_a_team_or_a_lead_without_a_span_says_nothing(text):
+    assert said(text) == []
