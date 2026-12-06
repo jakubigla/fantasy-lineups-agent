@@ -1491,6 +1491,56 @@ def test_a_lone_team_word_surname_as_the_only_team_links_no_lone_holder_off_that
     assert linked_players(text, players) == ()
 
 
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        (
+            "P.J. Washington (ankle) is out tonight. Johnson should start with Washington sidelined",
+            DAL_ONLY,
+            ("P.J. Washington", "Morez Johnson Jr."),
+        ),
+        (
+            "P.J. Washington (ankle) is out tonight; Johnson starts in Washington's place",
+            DAL_ONLY,
+            ("P.J. Washington", "Morez Johnson Jr."),
+        ),
+        (
+            "P.J. Washington (ankle) is out. Washington will miss two weeks; Davis starts",
+            {"P.J. Washington": "DAL", "Anthony Davis": "DAL"},
+            ("P.J. Washington", "Anthony Davis"),
+        ),
+        (
+            "P. Washington is out and Johnson starts with Washington sidelined",
+            DAL_ONLY,
+            ("P.J. Washington", "Morez Johnson Jr."),
+        ),
+        (
+            "Mavs: P.J. Washington is out. Davis starts with Washington sidelined",
+            WASHINGTONS,
+            ("P.J. Washington", "Anthony Davis"),
+        ),
+        (
+            "Brandon Boston Jr. (ankle) is out. Brown starts with Boston sidelined",
+            {"Brandon Boston Jr.": "LAL", "Mikel Brown Jr.": "BKN"},
+            ("Brandon Boston Jr.", "Mikel Brown Jr."),
+        ),
+    ],
+)
+def test_a_lone_team_word_surname_after_his_full_name_is_him_not_the_team(text, players, linked):
+    assert linked_players(text, players) == linked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Washington: Johnson (ankle) is out. P.J. Washington plays",
+        "Johnson is out for Washington and P.J. Washington plays",
+    ],
+)
+def test_a_lone_team_word_surname_before_his_full_name_may_still_name_the_team(text):
+    assert linked_players(text, DAL_ONLY) == ("P.J. Washington",)
+
+
 def test_a_lone_holder_still_links_when_the_post_may_name_no_team():
     assert linked_players("Johnson (ankle) is out tonight", DAL_ONLY) == ("Morez Johnson Jr.",)
 

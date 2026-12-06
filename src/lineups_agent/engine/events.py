@@ -752,14 +752,29 @@ def _in(target: Sequence[_Word], phrases: Sequence[Sequence[_Word]]) -> bool:
     return any(next(_at(target, words), None) is not None for words in phrases)
 
 
-def _teams_named(phrases: Sequence[Sequence[_Word]], listed: Sequence[Sequence[_Word]]) -> set[str]:
+def _teams_named(
+    phrases: Sequence[Sequence[_Word]],
+    listed: Sequence[Sequence[_Word]],
+    later: Sequence[tuple[Sequence[Sequence[_Word]], Sequence[_Word]]] = (),
+) -> set[str]:
     """The teams the phrases name, leaving out a team's name that starts inside a ``listed``
     name there: "Washington" in "P.J. Washington", or alone as his surname, and "Orlando"
     in "Orlando Robinson" name no team. Another occurrence outside every listed name still
-    names it ("Orlando Robinson scores 20 vs Orlando")."""
+    names it ("Orlando Robinson scores 20 vs Orlando"). Each of ``later``, a player's names
+    and his surname, also leaves out his surname once one of those names came before it in
+    the post: "P.J. Washington is out; Johnson starts with Washington sidelined"."""
     named = set()
+    known: set[int] = set()  # the ``later`` players a past phrase named
     for words in phrases:
         listed_at = {i + k for name in listed for i in _at(name, words) for k in range(len(name))}
+        for n, (forms, surname) in enumerate(later):
+            starts = [i for form in forms for i in _at(form, words)]
+            if n in known or starts:
+                since = -1 if n in known else min(starts)
+                listed_at |= {
+                    i + k for i in _at(surname, words) if i > since for k in range(len(surname))
+                }
+                known.add(n)
         for code, team in _TEAM_NAMES.items():
             for name in team:
                 if any(i not in listed_at for i in _at(name, words)):
@@ -799,6 +814,10 @@ def link_posts(
     so a surname only one player has links him only if he plays for it. With P.J.
     Washington listed, "Washington: Johnson is out" and "Mavericks at Washington: Johnson is
     out" link no Washington, and no Johnson unless the only one listed plays for the Wizards.
+    Once the post has named him by his full name or initial, a later lone use of his surname
+    is him, not the team: "P.J. Washington is out. Johnson starts with Washington sidelined"
+    links both (and so would "P.J. Washington is out. Johnson is out for Washington", the
+    Wizards' Johnson unlisted).
 
     Known limits (#82): a capitalised common word that starts a phrase ("Holiday slate",
     "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
@@ -818,18 +837,22 @@ def link_posts(
         if holder := _holder(name, team):
             by_surname[tuple(w.key for w in holder.surname)].append(holder)
     holders = [h for same in by_surname.values() for h in same]
-    # Masks a team word that is surely a name; a lone surname that is a team's name is not.
+    teamed = [h for h in holders if _team_surname(h)]
+    initialled = {h.name: [(_Word(c, True), *h.surname) for c in _initials(h)] for h in teamed}
+    # Masks a team word that is surely a name; a lone surname that is a team's name is not,
+    # until his full name or initial came before it.
     sure = (
         [form for forms in full.values() for form in forms]
         + [h.surname for h in holders if not _team_surname(h)]
-        + [(_Word(c, True), *h.surname) for h in holders if _team_surname(h) for c in _initials(h)]
+        + [form for forms in initialled.values() for form in forms]
     )
-    listed = sure + [h.surname for h in holders if _team_surname(h)]
+    later = [((*full[h.name], *initialled[h.name]), h.surname) for h in teamed]
+    listed = sure + [h.surname for h in teamed]
     linked = []
     for post in posts:
         phrases = _phrases(post.text)
         named = _teams_named(phrases, listed)
-        maybe = _teams_named(phrases, sure) - named
+        maybe = _teams_named(phrases, sure, later) - named
         found = {name for name, forms in full.items() if any(_in(f, phrases) for f in forms)}
         for same in by_surname.values():
             said = [h for h in same if _says_surname(h, phrases)]
