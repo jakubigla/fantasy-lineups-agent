@@ -1623,6 +1623,12 @@ def test_how_he_played_anywhere_after_since_says_nothing():
     text = "Alex Fakename hasn't played a single game since the trade to Boston last month"
     assert said(text) == ["Alex Fakename"]
     assert said(f"{text} without Bo Smithname") == []
+    assert said("Alex Fakename hasn't played a single game since without Bo Smithname") == []
+
+
+def test_a_cause_word_after_a_lead_of_no_cause_says_nothing():
+    text = "Alex Fakename hasn't played a single game since the trade with minutes kept in check"
+    assert said(text) == []
 
 
 @pytest.mark.parametrize(
@@ -1680,6 +1686,8 @@ def test_a_new_team_or_the_postseason_after_yet_or_again_says_he_is_out(text):
         "Alex Fakename hasn't played yet with the Bucks",
         "Alex Fakename hasn't played yet against Boston",
         "Alex Fakename hasn't played again vs the Celtics",
+        "Alex Fakename hasn't played again after the trade vs Boston",
+        "Alex Fakename hasn't played yet following the trade against the Celtics",
     ],
 )
 def test_a_team_or_the_trade_after_anything_but_yet_or_again_says_nothing(text):
@@ -1734,6 +1742,7 @@ def test_a_month_before_a_day_or_a_year_does_not_end_his_sentence(date):
         "Alex Fakename hasn't played since Nov. 20000 without Bo Smithname",
         "Alex Fakename hasn't played since Nov. 76ers without Bo Smithname",
         "Alex Fakename hasn't played since Nov. 20s without Bo Smithname",
+        "Alex Fakename hasn't played since Xsept. 20 without Bo Smithname",
     ],
 )
 def test_a_month_before_anything_but_a_day_still_ends_his_sentence(text):

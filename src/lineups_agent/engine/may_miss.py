@@ -570,7 +570,7 @@ def _new_team(low: Sequence[str]) -> int:
     if low[:4] == ["for", "his", "new", "team"]:
         return 4
     if low[0] in ("after", "following") and low[1:3] == ["the", "trade"]:
-        return 3 + _team(low[3:])
+        return 3 + _team(low[3:], ("to",))
     return _team(low, ("for",))
 
 
