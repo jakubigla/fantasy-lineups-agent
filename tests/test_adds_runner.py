@@ -3895,6 +3895,20 @@ def test_a_decision_waiting_on_spent_trend_calls_still_lists_a_waiver_player_wor
     assert [c.agent.yahoo_id for c in d.claims] == [PORTIS]
 
 
+def test_a_player_the_agent_dropped_tonight_is_never_listed_back_as_worth_a_claim(home):
+    w = World(home)
+    w.transport.box = PORTIS_BOX
+    w.run(on_waivers(Yahoo()))
+    (recorded,) = load_night(home / "nights", FDATE)
+    (read,) = recorded.inputs.leagues
+    _, (listed,) = decide_pass(recorded.inputs, (), Adviser(), timeout_s=1)
+    assert [c.agent.yahoo_id for c in listed.claims] == [PORTIS]
+    # A pass's earlier drop tonight, by the name its decision recorded.
+    dropped = replace(recorded.inputs, leagues=(replace(read, dropped=("BOBBY PORTIS",)),))
+    _, (d,) = decide_pass(dropped, (), Adviser(), timeout_s=1)
+    assert d.claims == ()
+
+
 def test_a_claim_is_recorded_with_no_date_when_the_page_gave_none():
     out = Event("starter_out", "Myles Turner", 1, "MIL", "g1", "out", ("Someone",))
     agent = replace(make_free_agent("Someone", availability="W"), waiver_date=None)

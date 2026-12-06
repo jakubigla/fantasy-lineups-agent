@@ -255,7 +255,7 @@ class LeagueRead:
     players_html: str  # the free-agent list, sanitized as a fixture is
     adds_today: int  # adds in this league this fantasy day before the pass
     added: tuple[str, ...] = ()  # Yahoo ids added today: no longer free agents
-    dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped
+    dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped, nor worth a claim
     added_for: tuple[AddedFor, ...] = ()  # the adds made here tonight, for Claude
 
 
@@ -470,7 +470,12 @@ def decide_pass(
         }
         pool = league_pool(read.league)
         found = screen(here, free, inputs.games, lines=lines, pool=pool).candidates
-        worth = claims(here, agents, lines=lines, pool=pool)
+        # Never a player the agent dropped tonight: the owner is not told to undo its drop.
+        worth = tuple(
+            c
+            for c in claims(here, agents, lines=lines, pool=pool)
+            if normalize_name(c.agent.name) not in dropped
+        )
         on_trends = [c for c in found if any(e.kind == "trending" for e in c.events)]
         # On trends alone: no candidate gains from an NBA event (a trending backup of an out
         # starter is the event's candidate, and his decision is a normal call).
