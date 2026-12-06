@@ -2351,6 +2351,35 @@ def test_an_owners_own_move_is_never_logged_as_a_kept_move_of_the_save(
     assert {r["id"]: r["after"] for r in kept["rows"]}["r"] == "PG"  # the roster as re-read
 
 
+def test_a_landed_moves_reason_is_the_sent_plans_so_a_note_that_moved_him_shows(
+    store, notes, alerts, synthetic
+):
+    # n sat by the owner's bench note and p took his PG; Yahoo kept that pair, and y is healthy
+    # again on the re-read. The re-plan applies no note (n is already on the bench).
+    league = syn_league()
+
+    def page(n="PG", p="BN", y_status="O"):
+        return form_page(
+            [
+                make_row("n", ("PG", "BN"), slot=n, tip="20:00", rank=10),
+                make_row("p", ("PG", "BN"), slot=p, tip="20:00", rank=20),
+                make_row("q", ("SG", "BN"), slot="BN", tip="20:00", rank=30),
+                make_row("y", ("SG", "BN"), slot="SG", status=y_status, tip="20:00", rank=60),
+            ],
+            {"PG": 1, "SG": 1, "BN": 2},
+        )
+
+    store.save_lineup("L1", FDATE, {"n": "PG", "p": "BN", "q": "BN", "y": "SG"})
+    notes.add("bench", "n", None, "rest him", FDATE)
+    fresh = synthetic.add(page(n="BN", p="PG", y_status=None))
+    session = SynSession(url(league), synthetic.add(page()), [(fresh, "")])
+    run(session, [league], store, notes, alerts)
+    (kept,) = events(store, "landed_detail")
+    assert len(session.submitted) == 1
+    assert {(m["id"], m["to"]) for m in kept["moves"]} == {("n", "BN"), ("p", "PG")}
+    assert kept["reasons"]["n"] == "your bench note: rest him"
+
+
 def test_a_retried_save_logs_no_landed_detail(store, notes, alerts, synthetic):
     partial_retry(store, notes, alerts, synthetic)
     assert events(store, "landed_detail") == [] and events(store, "landed_detail_failed") == []

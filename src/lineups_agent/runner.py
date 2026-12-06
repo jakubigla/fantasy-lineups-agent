@@ -1142,9 +1142,10 @@ class _Pass:
             if not retry:  # what landed is enough
                 self._save(t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept))
                 self._remember(t, work.starters, fresh_plan.lineup)
-                # read only: the moves of the save Yahoo kept, against the page it was sent
-                # on, and the roster as the re-read shows it; rules=None, as for the retry
-                landed = replace(work, page=page, plan=fresh_plan, rules=None)
+                # read only: the moves of the save Yahoo kept, explained by the plan sent on
+                # that page, and the roster as the re-read shows it; rules=None, as for the
+                # retry
+                landed = replace(work, page=page, plan=plan, rules=None)
                 kept = _landed(page, plan.lineup, fresh_plan.lineup)
                 self._detail(landed, kept, "landed_detail", read=fresh)
                 return done(True, [])
