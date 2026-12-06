@@ -215,7 +215,9 @@ CRASH_ALERT = "adds:crash"  # its alert key: quiet (status), never the lineups' 
 SKIP = "adds_skip"  # event kind: a league not read again tonight, its team page failing
 SKIP_AFTER = 2  # the same parse failure of a team page this many passes in a row: skipped
 MAY_MISS = "adds_may_miss"  # event kind: the may_misses standing, when they change
-STANDING = "adds:may_miss"  # state DB key: the may_misses standing after the last pass
+# State DB key: what the last pass's ``may_miss.update`` gave, the may_misses standing and
+# those a report ended (kept ``DAYS``, marked ``ended``).
+STANDING = "adds:may_miss"
 MAY_MISS_LOGGED = "adds:may_miss_logged"  # state DB key: the last ``MAY_MISS`` event logged
 TEAM_EVERY = 2  # a kept team page is read again after this many ``[adds] reread_minutes``
 _IN = "inputs.json.gz"

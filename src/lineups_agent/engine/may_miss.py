@@ -425,5 +425,5 @@ def from_json(raw: dict) -> MayMiss:
         ),
         listed=bool(raw["listed"]),
         missed=tuple(str(g) for g in raw["missed"]),
-        ended=datetime.fromisoformat(raw["ended"]) if raw["ended"] else None,
+        ended=datetime.fromisoformat(raw["ended"]) if raw.get("ended") else None,
     )

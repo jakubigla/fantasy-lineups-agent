@@ -570,3 +570,9 @@ def test_a_suffix_in_lower_case_still_leaves_his_part_only_his_name():
 @pytest.mark.parametrize("word", may_miss.PART_WORDS)
 def test_a_part_starting_with_a_word_of_its_own_is_the_player_it_names(word):
     assert said(f"Ben Madeup is a hold {word} Alex Fakename (ankle) is out") == ["Alex Fakename"]
+
+
+def test_a_record_kept_before_ended_was_reads_back():
+    raw = may_miss.to_json(raised())
+    del raw["ended"]
+    assert may_miss.from_json(raw) == raised()
