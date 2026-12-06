@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from lineups_agent.models import InjuryRow
-from lineups_agent.signals import nba_injuries
+from lineups_agent.signals import health, nba_injuries
 from lineups_agent.signals.health import SourceHealth
 from lineups_agent.signals.http import USER_AGENT, SourceError, get_bytes
 from lineups_agent.signals.nba_injuries import (
@@ -435,6 +435,29 @@ def test_a_failed_read_is_kept_for_the_hour_too(store, caplog):
     report, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(hours=1))
     assert t.urls()[LOOKBACK:] == [URL.replace("07_30AM", "08_30AM")]  # an hour on, read again
     assert report is not None and line_.line == "NBA report: 65 players"
+
+
+def test_a_failure_kept_from_before_a_restart_is_read_again(store):
+    # The owner fixes the parser and restarts the daemon: the next pass tries the fixed code,
+    # not the failure kept from the old one. A start before the failure keeps it.
+    t = Transport({URL: b"%PDF-1.7 not a report"})
+    NbaInjuries(store, transport=t).read(NOW)
+    store.set_value(health.STARTED, (NOW - timedelta(minutes=1)).isoformat())
+    _, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(minutes=5))
+    assert len(t.requests) == 1 and line_.status == "failed"  # kept: it failed after the start
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).isoformat())
+    t.answers = {URL: REPORT}
+    report, line_ = NbaInjuries(store, transport=t).read(NOW + timedelta(minutes=15))
+    assert t.urls()[1:] == [URL.replace("07_30AM", "07_45AM"), URL] and report is not None
+    assert line_.line == "NBA report: 65 players"
+
+
+def test_a_report_kept_from_before_a_restart_is_kept(store):
+    t = Transport()
+    NbaInjuries(store, transport=t).read(NOW)
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).isoformat())
+    report, _ = NbaInjuries(store, transport=t).read(NOW + timedelta(minutes=15))
+    assert len(t.requests) == 1 and report is not None
 
 
 @pytest.mark.parametrize(

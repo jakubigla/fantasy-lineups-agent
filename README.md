@@ -297,8 +297,8 @@ While it is not `off`, the daemon runs a watch pass for the roto account with ea
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
 reads NBA.com's scoreboard and box scores, the posts of the sources above, and at most once an
 hour the NBA's official injury report (the latest of its quarter-hourly PDFs; a failed read too
-waits the hour) and Yahoo's Transaction Trends (one page: today's adds and drops across all Yahoo
-leagues).
+waits the hour, unless the daemon restarted since) and Yahoo's Transaction Trends (one page:
+today's adds and drops across all Yahoo leagues).
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask

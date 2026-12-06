@@ -8,7 +8,8 @@ published (yet) answers 403. ``NbaInjuries.read`` asks for the latest: the 15-mi
 before now, then the ones before it, ``LOOKBACK`` at most, with GETs only on that one pinned host
 (``signals/http``). It reads at most once an hour (``EVERY``), a failed read too: what the last
 read gave, the report or why it failed, is kept in the state DB, and a pass within the hour after
-that read gets it back without a request.
+that read gets it back without a request. A failure kept from before the daemon's latest start
+(``health.STARTED``) is read again: the restart may have brought the code that reads it.
 
 ``parse_report`` is pure: bytes in, an ``InjuryReport`` out. pypdf gives each piece of text with
 where it is drawn; the page's table header (``Game Date`` … ``Reason``, on the first page) says
@@ -40,7 +41,7 @@ from zoneinfo import ZoneInfo
 from pypdf import PdfReader
 
 from lineups_agent.models import InjuryReport, InjuryRow, InjuryStatus
-from lineups_agent.signals.health import FAILED, OK, SourceHealth, first_line
+from lineups_agent.signals.health import FAILED, OK, STARTED, SourceHealth, first_line, started_at
 from lineups_agent.signals.http import SourceError, Transport, get_bytes
 from lineups_agent.state import StateStore
 
@@ -391,7 +392,8 @@ class NbaInjuries:
         self._store.set_value(CACHE, json.dumps(record, default=_iso))
 
     def _kept(self, now: datetime) -> InjuryReport | str | None:
-        """What the read within ``EVERY`` gave: its report, or why it failed; None: read."""
+        """What the read within ``EVERY`` gave: its report, or why it failed (in this run of
+        the daemon); None: read."""
         try:
             raw = json.loads(self._store.value(CACHE) or "null")
             at = datetime.fromisoformat(raw["at"])
@@ -400,6 +402,9 @@ class NbaInjuries:
         if not timedelta(0) <= now - at < EVERY:
             return None
         if isinstance(raw.get("failed"), str):
+            started = started_at(self._store.value(STARTED))
+            if started is not None and at < started:
+                return None  # failed before the restart: this code may read it
             return raw["failed"]
         return report_from(raw.get("report"))
 
