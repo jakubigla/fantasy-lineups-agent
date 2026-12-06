@@ -730,8 +730,8 @@ def _at(target: Sequence[_Word], words: Sequence[_Word]) -> Iterator[int]:
 def _says_surname(holder: _Holder, phrases: Sequence[Sequence[_Word]]) -> bool:
     """Whether a phrase names ``holder`` by his surname: capitalised wherever his name is,
     and neither right after nor right before another person's name. A surname that is a
-    team's name ("Washington") names him only right after his first name's initial: alone
-    it may as well be the team."""
+    team's name ("Washington") names him only right after his first name's capital initial:
+    alone it may as well be the team."""
     mine = holder.surname
     initials = _initials(holder)
     team_name = _team_surname(holder)
@@ -740,7 +740,7 @@ def _says_surname(holder: _Holder, phrases: Sequence[Sequence[_Word]]) -> bool:
             end = i + len(mine)
             if i and _another_name(words[i - 1], holder):
                 continue
-            if team_name and not (i and words[i - 1].key in initials):
+            if team_name and not (i and words[i - 1].capital and words[i - 1].key in initials):
                 continue
             if end < len(words) and _not_his(words[end], holder):
                 continue

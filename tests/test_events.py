@@ -1402,6 +1402,8 @@ BOSTONS = {"Brandon Boston Jr.": "LAL", "Jaylen Brown": "BOS", "Mikel Brown Jr."
         ("Boston (ankle) is out tonight", BOSTONS, ()),
         ("Boston sits tonight per Coach B", BOSTONS, ()),
         ("Mavs: Washington sits tonight per Coach P", {"P.J. Washington": "DAL"}, ()),
+        # His initial is a capital letter, both to name him and to mask the team word.
+        ("Mavs: p Washington and Johnson are out", WASHINGTONS, ()),
         ("Dallas-Washington: Davis (knee) is out", {"P.J. Washington": "DAL"}, ()),
         ("Mavs' Washington (ankle) is out", {"P.J. Washington": "DAL"}, ()),
     ],
