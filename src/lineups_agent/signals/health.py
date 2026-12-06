@@ -127,8 +127,9 @@ def started_at(value: str | None) -> datetime | None:
 
 def read_when(at: datetime, now: datetime, fantasy_tz: tzinfo) -> str:
     """When a line was read, in ``at``'s zone: ``10:16``, or ``Sat 10:16`` when it was read on
-    an earlier fantasy night than ``now``'s."""
-    earlier = at.astimezone(fantasy_tz).date() < now.astimezone(fantasy_tz).date()
+    an earlier day there or an earlier fantasy night than ``now``'s."""
+    earlier_day = at.date() < now.astimezone(at.tzinfo).date()
+    earlier = earlier_day or at.astimezone(fantasy_tz).date() < now.astimezone(fantasy_tz).date()
     return f"{at:%a %H:%M}" if earlier else f"{at:%H:%M}"
 
 

@@ -461,6 +461,19 @@ def test_the_sources_line_is_only_the_alerts_before_a_pass_read_the_sources_and_
     assert '<section class="sources-line"' not in page(cockpit())
 
 
+def test_a_failure_from_the_previous_local_day_names_its_day_on_the_card_and_the_panel():
+    """Verifier F1 on #106: Sat 10:16, seen Sun 01:17 in Warsaw (still 5 Dec in LA)."""
+    sat = datetime(2026, 12, 5, 10, 16, tzinfo=TZ)
+    down = model.SourceHealthView(
+        model.SourceHealth("BBM", "failed", 0, "boom"), sat, (), since=sat
+    )
+    cp = replace(
+        cockpit([view()]), source_health=(down,), now=datetime(2026, 12, 6, 1, 17, tzinfo=TZ)
+    )
+    assert "BBM failing since Sat 10:16" in needs(page(cp))
+    assert "read at Sat 10:16" in side_panel(league(view(), cp))
+
+
 def test_a_failure_from_before_the_restart_shows_as_not_read_with_no_pill_card_or_panel():
     """#105: the model gives a failure read before the daemon's start as not read."""
     down = model.SourceHealth("BBM", "failed", 0, "Playwright error", "player")
@@ -595,7 +608,7 @@ def test_the_side_panel_shows_the_sources_only_when_one_is_failing():
     part = side_panel(league(view(), failing))
     assert "<h2>Sources</h2>" in part
     assert '<li class="src bad"><span class="who"><span class="lamp off"' in part
-    assert "Earlier: X: failed: HTTP 503, 2 watch passes, the last at 02:10" in part
+    assert "Earlier: X: failed: HTTP 503, 2 watch passes, the last at Fri 02:10" in part
     fine = replace(cockpit([view()]), source_health=SOURCES[:1])
     assert "<h2>Sources</h2>" not in side_panel(league(view(), fine))
 
@@ -605,7 +618,7 @@ def test_a_source_carried_from_an_earlier_night_says_so():
         model.SourceHealth("Reddit", "off", 0, "no API key"), EARLY, (), True
     )
     part = side_panel(league(view(), replace(cockpit([view()]), source_health=(v,))))
-    assert "read at 02:10, an earlier night: not read yet tonight" in part
+    assert "read at Fri 02:10, an earlier night: not read yet tonight" in part
     tonight = replace(cockpit([view()]), source_health=(replace(v, carried=False),))
     assert "not read yet tonight" not in league(view(), tonight)
 

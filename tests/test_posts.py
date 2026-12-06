@@ -234,12 +234,12 @@ def test_a_failure_read_before_the_daemons_latest_start_is_not_read_since_the_re
         "BBM",
         "not read",
         0,
-        "since the restart (last read failed at 10:16: Playwright Sync API inside the asyncio "
-        "loop)",
+        "since the restart (last read failed at Sat 10:16: Playwright Sync API inside the "
+        "asyncio loop)",
         "player",
     )
     assert stood.line == (
-        "BBM: not read since the restart (last read failed at 10:16: Playwright Sync API "
+        "BBM: not read since the restart (last read failed at Sat 10:16: Playwright Sync API "
         "inside the asyncio loop)"
     )
     assert not stood.failing
@@ -265,11 +265,15 @@ def test_only_a_failed_line_from_before_the_start_changes(h):
     assert as_of(h, FAILED_AT, STARTED, LATER, LA) is h
 
 
-def test_a_line_read_on_an_earlier_fantasy_night_names_its_day():
-    assert read_when(FAILED_AT, LATER, LA) == "10:16"  # the same night in LA
-    assert read_when(FAILED_AT, datetime(2026, 12, 6, 9, 0, tzinfo=WARSAW), LA) == "Sat 10:16"
-    stood = as_of(BBM_DOWN, FAILED_AT, STARTED, datetime(2026, 12, 6, 12, 0, tzinfo=WARSAW), LA)
-    assert stood.reason.startswith("since the restart (last read failed at Sat 10:16: ")
+def test_a_line_read_on_an_earlier_local_day_or_fantasy_night_names_its_day():
+    assert read_when(FAILED_AT, STARTED, LA) == "10:16"  # the same day and night
+    # Sun 01:17 in Warsaw is still 5 Dec in LA: the local day alone names it (verifier, F1)
+    assert read_when(FAILED_AT, datetime(2026, 12, 6, 1, 17, tzinfo=WARSAW), LA) == "Sat 10:16"
+    # Sat 08:30 in Warsaw is 4 Dec in LA, seen Sat 10:00 (5 Dec there): the night alone names it
+    early = datetime(2026, 12, 5, 8, 30, tzinfo=WARSAW)
+    assert read_when(early, datetime(2026, 12, 5, 10, 0, tzinfo=WARSAW), LA) == "Sat 08:30"
+    stood = as_of(BBM_DOWN, FAILED_AT, STARTED, datetime(2026, 12, 5, 22, 0, tzinfo=WARSAW), LA)
+    assert stood.reason.startswith("since the restart (last read failed at 10:16: ")
 
 
 @pytest.mark.parametrize(

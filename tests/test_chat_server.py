@@ -486,7 +486,7 @@ def test_status_shows_a_failure_from_before_the_daemons_start_as_not_read_since_
     (line,) = restarted(monkeypatch, (10, 16, BBM_DOWN), (12, 7, BBM_IDLE), (21, 6, BBM_IDLE))
     assert line["status"] == "not read"
     assert line["line"] == (
-        "BBM: not read since the restart (last read failed at 10:16: Playwright error)"
+        "BBM: not read since the restart (last read failed at Sat 10:16: Playwright error)"
     )
     assert datetime.fromisoformat(line["at"]) == datetime(2026, 12, 5, 10, 16, tzinfo=WARSAW)
 
