@@ -7,7 +7,8 @@ A player leaves IL only on a date he has a game, and only to start: Yahoo
 carries a save forward, so a swap that gains nothing that date can strand the
 out player in IL on the next one, when he may be cleared. A swap of a player
 with no game is held here (``held_swaps``); one whose player the plan would sit
-on BN is held by the runner, through ``TeamPage.held_il``. Unless Yahoo calls
+on BN is held by the runner, through ``TeamPage.held_il``, once Claude, offered
+him on BN at a choice point, has not started him either. Unless Yahoo calls
 the roster illegal: the runner saves nothing on an illegal page without the
 swaps that fix it, so there it holds them only when nothing else changes.
 """

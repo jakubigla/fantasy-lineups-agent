@@ -288,6 +288,9 @@ class _Work:
     saved: Lineup | None  # None in shadow mode
     starters: frozenset[str]  # the user's lineup on the page (user_starters)
     plan: Plan
+    # The plan before any IL hold and its page: it offers Claude a returning player the
+    # rules would sit, on BN, so Claude may start him (``_asked``).
+    first: tuple[Plan, TeamPage]
     answer: AdviceAnswer | None = None
     fallback_reason: str | None = None
     rules: Lineup | None = None  # the plan without Claude's answer, once the answer replanned it
@@ -588,8 +591,9 @@ class _Pass:
         # choices) but never writes that key; see ``shadow:<league>`` below.
         saved = self.store.saved_lineup(lid, fdate)
         starters = user_starters(lineup_of(page), self.store.latest_fills(lid, fdate))
-        plan, page = self._plan(t, page, saved, None, starters)
-        return _Work(t, page, saved, starters, plan)
+        plans = self._plans(t, page, saved, None, starters)
+        plan, page = plans[-1]
+        return _Work(t, page, saved, starters, plan, plans[0])
 
     def _plan(
         self,
@@ -609,12 +613,26 @@ class _Pass:
         and the baseline see the plan's swaps. Not on a page Yahoo flags
         illegal, where nothing saves without the swaps (``_finish``).
         """
+        return self._plans(t, page, saved, answer, starters)[-1]
+
+    def _plans(
+        self,
+        t: _Target,
+        page: TeamPage,
+        saved: Lineup | None,
+        answer: AdviceAnswer | None,
+        starters: frozenset[str],
+    ) -> list[tuple[Plan, TeamPage]]:
+        """``_plan``'s plans in turn, with their pages: the first holds nothing, each
+        next one holds the swaps the one before would sit, the last is ``_plan``'s."""
         page = replace(page, held_il=frozenset())
+        plans: list[tuple[Plan, TeamPage]] = []
         while True:
             plan = self._plan_view(t, page, saved, answer, starters)
+            plans.append((plan, page))
             sits = frozenset(s.il_id for s in find_swaps(page) if plan.lineup.get(s.il_id) == BENCH)
             if page.roster_illegal or not sits:
-                return plan, page
+                return plans
             page = replace(page, held_il=page.held_il | sits)
 
     def _plan_view(
@@ -711,24 +729,35 @@ class _Pass:
 
     # -- Claude ------------------------------------------------------------------
 
+    @staticmethod
+    def _asked(w: _Work) -> tuple[Plan, TeamPage]:
+        """The plan Claude is asked about, and its page: the one before any IL hold
+        when it has a choice point, which offers a returning player the rules would
+        sit as a bench candidate; else the plan. Claude's answer is planned again
+        from the page with nothing held (``_plan``), so it decides the holds: a
+        returning player it starts makes his swap, one it sits keeps it held."""
+        return w.first if w.first[0].choice is not None else (w.plan, w.page)
+
     def _advise(self, todo: Sequence[_Work], fdate: date) -> None:
         """One batched call for the first date's uncached choice points."""
-        asking = [w for w in todo if w.plan.choice is not None]
-        for w in todo:
-            if w.plan.choice is None:
+        asked = [(w, *self._asked(w)) for w in todo]
+        for w, plan, _ in asked:
+            if plan.choice is None:
                 w.fallback_reason = "no_choice"
+        asked = [(w, plan, page) for w, plan, page in asked if plan.choice is not None]
+        asking = [w for w, _, _ in asked]
         if not asking:
             return
         packet = build_packet(
             [
                 (
                     w.target.league,
-                    self._view(w.target, w.page),
-                    w.plan,
+                    self._view(w.target, page),
+                    plan,
                     self.notes.active(fdate, w.target.league.league_id),
                     self._pace(w.target),
                 )
-                for w in asking
+                for w, plan, page in asked
             ],
             self.now,
         )
@@ -789,14 +818,14 @@ class _Pass:
     def _advise_or_fall_back(self, todo: Sequence[_Work], fdate: date) -> None:
         """``_advise``; any error in it is a Claude fallback: every league keeps
         its rules plan and the pass goes on."""
-        rules = [(w, w.plan) for w in todo]
+        rules = [(w, w.plan, self._asked(w)[0].choice) for w in todo]
         try:
             self._advise(todo, fdate)
         except Exception as exc:  # noqa: BLE001 - Claude is optional
             self._log("claude_fallback", {"reason": "exit", "detail": repr(exc)[:500]})
-            for w, plan in rules:
+            for w, plan, choice in rules:
                 w.plan, w.answer = plan, None
-                w.fallback_reason = "exit" if plan.choice is not None else "no_choice"
+                w.fallback_reason = "exit" if choice is not None else "no_choice"
             self._check_claude_failing()
 
     def _recent(self, kinds: Collection[str]) -> list[dict]:

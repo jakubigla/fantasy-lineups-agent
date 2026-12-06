@@ -1626,6 +1626,103 @@ def test_claudes_answer_decides_the_hold_again(store, notes, alerts, synthetic, 
     assert o.wrote and held_lines(o) == []
 
 
+def back_from_il_page(allen="IL", cade="Util", b="BN") -> TeamPage:
+    """cade is out in Util; b (rank 30) and allen, back from IL (rank 60), both play,
+    and x holds PG: the rules fill Util with b, so allen would sit."""
+    rows = [
+        make_row("cade", ("PG", "Util", "BN", "IL"), slot=cade, status="O", rank=10),
+        make_row("x", ("PG", "Util", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("b", ("PG", "Util", "BN"), slot=b, tip="20:00", rank=30),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot=allen, tip="20:00", rank=60),
+    ]
+    return form_page(rows, IL_COUNTS)
+
+
+@BOTH
+def test_claude_may_start_a_returning_player_the_rules_would_sit(
+    scoring, store, notes, alerts, synthetic
+):
+    # Claude is offered allen on BN, starts him (FakeAdviser reverses the candidates),
+    # and the swap his start makes goes ahead.
+    league = il_league(scoring)
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(allen="Util", cade="IL"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    ((packet, _, _),) = adviser.calls
+    (part,) = packet["leagues"]
+    assert [c["id"] for c in part["candidates"]] == ["b", "allen"]
+    assert part["open_slots"] == 1
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "b": "BN", "allen": "Util"}
+    assert o.used_claude and o.wrote and held_lines(o) == []
+
+
+def test_a_returning_player_claude_would_sit_stays_held(store, notes, alerts, synthetic):
+    # Claude keeps the rules' order: allen still sits, so his swap is held.
+    league = syn_league()
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(b="Util", cade="BN"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, agree=True)
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert adviser.calls and o.used_claude
+    assert digit_fields(session) == {"cade": "BN", "x": "PG", "b": "Util"}
+    assert o.wrote and held_lines(o) == ["IL swap held: allen would sit on the bench"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_without_claude_the_hold_stands(fail, store, notes, alerts, synthetic):
+    # No adviser, or one that fails: the rules plan, with allen's swap held.
+    league = syn_league()
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(b="Util", cade="BN"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, fail=True) if fail else None
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert digit_fields(session) == {"cade": "BN", "x": "PG", "b": "Util"}
+    assert o.wrote and held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert not o.used_claude
+    assert o.fallback_reason == ("timeout" if fail else "no_adviser")
+
+
+def test_an_error_around_claude_keeps_the_hold(store, notes, alerts, synthetic, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("packet bug")
+
+    monkeypatch.setattr(runner, "build_packet", broken)
+    league = syn_league()
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(b="Util", cade="BN"))
+    session = FakeSession({url(league): [page, after]})
+    o = only(run(session, [league], store, notes, alerts, adviser=FakeAdviser(store)), "L1")
+    assert digit_fields(session) == {"cade": "BN", "x": "PG", "b": "Util"}
+    assert held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert o.fallback_reason == "exit"  # a choice was open: allen's
+
+
+def test_claude_is_asked_about_the_held_plan_when_only_it_has_a_choice(
+    store, notes, alerts, synthetic, monkeypatch
+):
+    # The plan before the hold sits allen and leaves nothing to choose; the held one does.
+    league = syn_league()
+    nothing = KeptChoices(frozenset(), frozenset())
+
+    def plan(page, *a, **k):
+        lineup = {r.yahoo_id: r.slot for r in page.rows}
+        held = lineup["allen"] == "IL"
+        choice = ChoicePoint("overflow", "L1", ("x",), 1) if held else None
+        return Plan("L1", lineup, choice, nothing, ())
+
+    monkeypatch.setattr(runner, "plan_h2h", plan)
+    session = FakeSession({url(league): synthetic.add(cade_allen_page(cade="BN"))})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, SHADOW, adviser), "L1")
+    ((packet, _, _),) = adviser.calls
+    assert [c["id"] for c in packet["leagues"][0]["candidates"]] == ["x"]
+    assert o.used_claude and held_lines(o) == ["IL swap held: allen would sit on the bench"]
+
+
 def test_illegal_roster_swap_that_sits_goes_out_with_another_change(
     store, notes, alerts, synthetic
 ):
