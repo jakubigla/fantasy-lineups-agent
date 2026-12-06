@@ -898,6 +898,8 @@ def test_the_tonight_tab_lists_the_waiver_players_worth_a_claim_after_the_no_add
     assert "<h2>Worth a claim</h2>" in card and "the agent never claims them" in card
     assert "<strong>worth a claim: Bobby &lt;Portis&gt; (clears Dec 5)</strong>" in card
     assert "Myles &lt;Turner&gt; &amp; co out, 04:30" in card  # the absent player's name too
+    # Padded at the foot as the no-add card is.
+    assert ".noadd .card-in, .claims .card-in { padding-bottom: 16px; }" in body
     assert 'id="claims"' not in league(view())  # none: no card
     assert 'id="claims"' not in league(h2h(claims=(portis,)))  # roto only
 
