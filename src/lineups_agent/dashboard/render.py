@@ -1603,7 +1603,7 @@ a.need:hover { background: var(--panel-2); }
 .card.is-agree { border-color: var(--agree-line); }
 .card.is-disagree { border-color: var(--disagree-line); }
 .card-in { padding: 16px 20px 0; display: flex; flex-direction: column; gap: 12px; }
-.noadd .card-in { padding-bottom: 16px; }
+.noadd .card-in, .claims .card-in { padding-bottom: 16px; }
 .card-head { display: flex; flex-direction: column; gap: 6px; }
 .card-head h2 { font-size: 20px; font-weight: 650; letter-spacing: -.01em; line-height: 1.3; }
 .flag { padding: 8px 12px; border-radius: 9px; font-size: 13.5px; background: color-mix(in srgb, var(--warn) 13%, transparent); }
