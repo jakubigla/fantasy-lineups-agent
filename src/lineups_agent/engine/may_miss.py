@@ -360,7 +360,7 @@ def _about_form(words: Sequence[str], *, future: bool) -> bool:
 def _game_day(low: Sequence[str]) -> bool:
     """Whether ``low`` (the words after a past negated play, in lower case) open with a game's
     day, after "in" or "on" alone or not, and "the" or "this" or not: one of ``DAY_WORDS``
-    ("tonight", "this weekend"), one with "'s" before "game" or nothing ("Saturday's game"), or
+    ("tonight", "this weekend"), one with "'s" before "game" ("Saturday's game"), or
     "Game 3"; and hold none of ``GAME_PART_WORDS`` ("tonight after halftime"). Any other word
     first is no day ("didn't play in the 4th tonight", "with energy tonight")."""
     if any(w in GAME_PART_WORDS for w in low):
@@ -373,7 +373,7 @@ def _game_day(low: Sequence[str]) -> bool:
     if day == "game":
         return after != [] and after[0].isdigit()
     if day.endswith("'s"):
-        return day.removesuffix("'s") in DAY_WORDS and after in ([], ["game"])
+        return day.removesuffix("'s") in DAY_WORDS and after == ["game"]
     return day in DAY_WORDS
 
 
