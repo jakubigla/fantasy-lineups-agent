@@ -1707,6 +1707,9 @@ def test_a_team_or_the_trade_after_anything_but_yet_or_again_says_nothing(text):
         "Alex Fakename hasn't played a playoff game yet",
         "Alex Fakename hasn't played in a postseason since 2020",
         "Alex Fakename hasn't played this postseason since 2021",
+        "Alex Fakename hasn't played yet a postseason game",
+        "Alex Fakename hasn't played yet this well",
+        "Alex Fakename hasn't played again this way",
     ],
 )
 def test_a_postseason_but_this_one_after_yet_or_again_is_a_career_fact(text):
@@ -1760,6 +1763,13 @@ def test_a_month_before_a_count_of_something_still_ends_his_sentence(unit):
     ) == ["Alex Fakename"]
 
 
+@pytest.mark.parametrize("word", ["gameday", "pointers", "yearly", "weekend"])
+def test_a_month_before_a_day_and_a_word_a_unit_opens_does_not_end_his_sentence(word):
+    text = f"Alex Fakename hasn't played since Nov. 20 {word} without Bo Smithname"
+    assert said(text) == []
+
+
 @pytest.mark.parametrize("mark", ["!", "?", ";"])
 def test_another_mark_after_a_month_still_ends_his_sentence(mark):
     assert said(f"Alex Fakename was traded in Nov{mark} 2 players are out tonight") == []
+    assert said(f"Alex Fakename was great in Nov{mark} 20 of his teammates are out tonight") == []
