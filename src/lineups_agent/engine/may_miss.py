@@ -126,8 +126,8 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 GAME_WORDS = ("tonight", "today", "tomorrow", "again", "vs", "this", *WEEKDAYS)
 # Capitalised words that are no one's name ("with Achilles soreness", "ruled out Saturday").
 NOT_NAMES = ("Achilles", "ACL", "MCL", *WEEKDAYS)
-# Injury words that say he is out when they open a part, whose capital names no one ("Ruled out
-# Saturday, A …"); not "MRI" or "X-rays", which open news that he plays ("X-rays negative").
+# Injury words that say he is out when they open a sentence, whose capital names no one ("Ruled
+# out Saturday, A …"); not "MRI" or "X-rays", which open news that he plays ("X-rays negative").
 LEAD_WORDS = ("out", "doubtful", "ruled out", "sidelined")
 
 # Words that start a part of a sentence of its own: "A starts with B out" says B is out, not A.
@@ -195,9 +195,10 @@ _ANOTHER = re.compile(
     rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))"
     rf"(?:{_NOT_NAME}\W*)?(?!{_NOT_NAME})[A-Z]"
 )
-# One that starts with one of ``LEAD_WORDS`` is so only when a later capitalised word names
-# him: "Ruled out Saturday, A (ankle) …" is A's, "A starts, Out tonight: Fred Other" Fred's.
-_LEADING = re.compile(rf"\s*(?i:{_words(LEAD_WORDS)})(?![\w'-])")
+# A sentence's first part that opens with one of ``LEAD_WORDS`` is so only when a later
+# capitalised word names him: "Ruled out Saturday, A (ankle) …" is A's, "Out tonight: Fred
+# Other, A starts" Fred's. A later part starts with a space, so one of them there is a capital.
+_LEADING = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])")
 _NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
 # A word in lower case, other than those of a list or a name, or a status of ``MAYBE_WORDS``
@@ -260,12 +261,12 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     (``_named``); one that names none is the player the last part before it named (the first
     named player's before any), or nobody's when it starts with a capitalised word, as a part
     about another player does, other than one of ``NOT_NAMES`` ("with Achilles soreness") or
-    of ``LEAD_WORDS`` no later capitalised word follows ("Ruled out Saturday, A …"). His parts say he
-    is out when they hold an injury word and no plays word. When they hold neither and are
-    only his name, an item of a list ("Out: A, B"), the rest of the sentence decides, less the
-    parts "with", "while" and the like start that name a player; a status of
-    ``MAYBE_WORDS`` is more than his name ("A (ankle) - Out, B (knee) - Questionable" says
-    A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee) probable" says A; "A
+    of ``LEAD_WORDS`` opening the sentence with no capitalised word after it ("Ruled out
+    Saturday, A …"). His parts say he is out when they hold an injury word and no plays word.
+    When they hold neither and are only his name, an item of a list ("Out: A, B"), the rest of
+    the sentence decides, less the parts "with", "while" and the like start that name a
+    player; a status of ``MAYBE_WORDS`` is more than his name ("A (ankle) - Out, B (knee) -
+    Questionable" says A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee) probable" says A; "A
     starts with B out" and "A, with B out" say B; "A (ankle sprain) will play" says nobody."""
     out: set[str] = set()
     for sentence in _SENTENCE.split(post.text.replace("’", "'")):
