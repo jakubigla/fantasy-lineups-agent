@@ -203,6 +203,14 @@ def test_it_stands_the_next_night_with_each_game_he_missed_counted_once():
     assert later.missed == ("g1", "g2")  # counted over the nights, once each
 
 
+def test_a_game_he_played_before_a_later_source_raised_it_again_is_no_game_missed():
+    at = PUBLISHED - timedelta(days=2)
+    (m,) = update(posts=(post("Alex Fakename (ankle) is out", at),), now=at)
+    played = box("g1", at + timedelta(hours=12), line(ALEX, 28))  # read only now
+    (again,) = update((m,), rep=report(row()), games=(played,))
+    assert again.since == at and again.source.kind == "report" and again.missed == ()
+
+
 def test_a_night_he_plays_ends_it():
     m = raised()
     played = box("g1", NIGHT1, line(ALEX, 24))
