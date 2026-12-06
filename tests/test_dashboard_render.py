@@ -426,6 +426,76 @@ def test_a_card_saved_after_a_retry_shows_the_retrys_own_reasons_when_it_logged_
     assert "No reason was recorded" not in body
 
 
+SIT_X = mv("Player X", "SG", "BN", "sit", "out: O")
+START_Y = mv("Player Y", "BN", "SG", "start", "fills in for Player X")
+
+
+def partly(**over) -> model.LineupCard:
+    """A rejected save of four moves whose landed part, A's sit and B's start, was enough."""
+    kept = (replace(SIT, reason="out: O"), START)
+    c = lineup(
+        live=True, saved=True, moves=(SIT, START, SIT_X, START_Y), retried=kept, partial=True
+    )
+    return replace(c, **over)
+
+
+def test_a_partly_saved_card_says_what_yahoo_kept_and_the_rest_it_did_not():
+    c = partly()
+    card = league(h2h(lineup=(c,))).split('<article class="card is-')[1].split("</article>")[0]
+    assert '<span class="tag t-saved">Partly on Yahoo</span>' in card
+    assert "Yahoo rejected" not in card and "after a retry" not in card
+    assert "· 2 changes</span>" in card
+    kept, rest = card.split(
+        '<p class="flag">Partly on Yahoo: Benched Player A, started Player B. Yahoo kept only '
+        "these moves of the first save, and with them the lineup needed nothing more, so no "
+        "second save was sent.</p>"
+    )[1].split('<p class="aside">Not kept on Yahoo, and no longer needed:</p>')
+    rest = rest.split('<details class="roster">')[0]
+    assert "Player A" in kept and "out: O" in kept and "Player B" in kept
+    assert "Player X" not in kept and "Player Y" not in kept
+    assert "Player X" in rest and "Player Y" in rest
+    assert "Player A" not in rest and "Player B" not in rest
+
+
+def test_a_partly_saved_card_counts_as_saved_for_its_kept_moves():
+    c = partly()
+    home = page(cockpit([h2h(lineup=(c,))]))
+    (row,) = rows(home)
+    assert "<strong>2 changes</strong>" in row and "for Sun 6 Dec · saved" in row
+    assert ("2", "lineup changes in 1 league · saved") in numbers(home)
+    (hrow,) = history(h2h(history=(replace(c, fdate=date(2026, 12, 3)),)))
+    assert "Benched Player A, started Player B" in summary(hrow)
+    assert "2 changes" in summary(hrow) and "Partly on Yahoo ·" in summary(hrow)
+    assert "Not kept on Yahoo, and no longer needed:" in hrow
+
+
+def not_kept(c: model.LineupCard) -> str:
+    body = league(h2h(lineup=(c,)))
+    return body.split("Not kept on Yahoo, and no longer needed:")[1].split(
+        '<details class="roster">'
+    )[0]
+
+
+@pytest.mark.parametrize("slots", [{"to_slot": "IL"}, {"from_slot": "PG"}])
+def test_a_partly_saved_cards_kept_move_between_other_slots_leaves_the_plans_in_the_rest(slots):
+    # the plan moved X from SG to BN; what Yahoo kept for X is another move
+    rest = not_kept(partly(retried=(replace(SIT_X, **slots),)))
+    assert "Player X" in rest and "Player A" in rest
+
+
+def test_a_partly_saved_card_with_the_whole_plan_kept_lists_no_rest():
+    c = partly(moves=(SIT, START))
+    body = league(h2h(lineup=(c,)))
+    assert "Partly on Yahoo: Benched Player A, started Player B." in body
+    assert "Not kept on Yahoo" not in body
+
+
+def test_a_partly_saved_card_folds_its_roster_as_saved():
+    kept = replace(ROW, id="b", name="Player B", before="BN", after="PG")
+    roster = league(h2h(lineup=(partly(rows=(ROW, kept)),))).split('<details class="roster">')[1]
+    assert "Show the whole roster as saved\n" in roster
+
+
 def test_a_row_shows_the_lineup_changes_for_which_dates_and_the_count_to_judge():
     later = lineup(fdate=date(2026, 12, 7), key="k2")
     rate = model.Rate("h2h", "1001", "League 1", 0, 0, 2)

@@ -20,9 +20,12 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   ``retry_detail``, each player where the retry's own rows put him, with its reasons; a retry
   logged before #120 (or whose detail failed) has neither, so the roster is the one the pass
   read with the retry's moves applied, and its moves show without reasons, since a plan's
-  reason often names the other half of a pair the retry changed. A verified lineup save no plan
-  card covers (``lineup_write`` before ``plan_detail`` existed, or one whose detail failed)
-  and the owner's supervised add/drops (``add_drop``) show beside them.
+  reason often names the other half of a pair the retry changed. A rejected save whose landed
+  part was enough (no second save sent) is partly on Yahoo: from the pass's ``landed_detail``,
+  the moves Yahoo kept with their reasons, the roster as saved, and the rest of the plan as not
+  kept; one logged before #122 (or whose detail failed) reads rejected. A verified lineup save
+  no plan card covers (``lineup_write`` before ``plan_detail`` existed, or one whose detail
+  failed) and the owner's supervised add/drops (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
   (``health.standing``, as in ``lineups status``), with its failures earlier that night; a
   line from an earlier night is marked carried.
@@ -64,6 +67,7 @@ ADDS_CAP = 2  # [adds] adds_per_league_day's default
 KINDS = (
     "plan_detail",
     "retry_detail",
+    "landed_detail",
     "shadow_moves",
     "adds_decision",
     "adds_pass",
@@ -176,6 +180,8 @@ class LineupCard:
     # the moves Yahoo kept, when its pass saved a re-planned retry with other moves than
     # ``moves`` (the plan Yahoo rejected)
     retried: tuple[MoveView, ...] = ()
+    # saved with no second save: ``retried`` is the part of ``moves`` Yahoo kept, and enough
+    partial: bool = False
     kind: Literal["lineup"] = "lineup"
 
     @property
@@ -965,9 +971,9 @@ def _lineup_cards(
             plans[where].append(e)
         elif e["kind"] == "lineup_write":
             tried.add((*where, e["at"]))
-        elif e["kind"] == "retry_detail":
+        elif e["kind"] in ("retry_detail", "landed_detail"):
             retries[(*where, e["at"])] = p
-    verified = {_save_key(e): moves for e, moves in _kept(events)}  # by pass
+    verified = {_save_key(e): (e["kind"], moves) for e, moves in _kept(events)}  # by pass
     cards = []
     for (account, league, fdate), group in plans.items():
         keys = [lineup_key(account, league, fdate, e["payload"]["moves"]) for e in group]
@@ -980,7 +986,9 @@ def _lineup_cards(
         older_judged = [judged[k] for k in older if k in judged]
         live = detail is not None and p.get("shadow") is False
         at = latest["at"]  # its pass: runner._log stamps one ``now`` per pass
-        kept_moves = verified.get((account, league, fdate, at)) if live else None
+        kind, kept_moves = (
+            verified.get((account, league, fdate, at), ("", None)) if live else ("", None)
+        )
         saved = kept_moves is not None
         sent = live and (account, league, fdate, at) in tried
         moves = _moves(p["moves"], p.get("reasons") or {})
@@ -1022,6 +1030,7 @@ def _lineup_cards(
                 replaced_judged=max(older_judged, key=lambda j: j.at) if older_judged else None,
                 verdict=judged.get(key),
                 retried=retried,
+                partial=kind == "landed_detail",
             )
         )
     return cards
@@ -1261,8 +1270,9 @@ def _add_cards(
 
 
 def _kept(events: Sequence[dict]) -> list[tuple[dict, list[dict]]]:
-    """Each verified lineup save, with the moves Yahoo kept: a ``lineup_write`` Yahoo kept, or
-    the write a ``lineup_write_confirmed`` later found kept."""
+    """Each verified lineup save, with the moves Yahoo kept: a ``lineup_write`` Yahoo kept, the
+    write a ``lineup_write_confirmed`` later found kept, or the part of a rejected write a
+    ``landed_detail`` found kept and enough (none kept: no save)."""
     out = []
     sent: dict[tuple, dict] = {}  # the last write per league, date and attempt
     for e in events:
@@ -1274,6 +1284,8 @@ def _kept(events: Sequence[dict]) -> list[tuple[dict, list[dict]]]:
                 out.append((e, p.get("moves") or []))
         elif kind == "lineup_write_confirmed" and where in sent:
             out.append((e, sent[where].get("moves") or []))
+        elif kind == "landed_detail" and p.get("moves"):
+            out.append((e, p["moves"]))
     return out
 
 

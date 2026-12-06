@@ -936,7 +936,8 @@ class _Pass:
 
     def _detail(self, work: _Work, moves: Sequence[Move], kind: str = "plan_detail") -> None:
         """Log ``kind``: the plan about to be shadowed or written (``plan_detail``, or a
-        re-planned retry's ``retry_detail``), the roster before and after, and why each
+        re-planned retry's ``retry_detail``) or the part of a rejected save that landed
+        and was enough (``landed_detail``), the roster before and after, and why each
         move happens. It only reads; an error in it, logging included, is logged
         (``<kind>_failed``) if it can be and never stops the save."""
         t, plan, page = work.target, work.plan, work.page
@@ -1032,8 +1033,9 @@ class _Pass:
     def _write(self, work: _Work) -> _Written:
         """Submit and verify on the response page. If that doesn't show the
         lineup, re-read the page: a save that landed is confirmed there;
-        otherwise re-plan (moves that did land count as the agent's), log the
-        re-plan's detail (``retry_detail``, read only) and submit once more.
+        otherwise re-plan (moves that did land count as the agent's). When what
+        landed is enough, log its detail (``landed_detail``, read only) and stop;
+        else log the re-plan's (``retry_detail``, read only) and submit once more.
         Every submit counts against the write cap."""
         t = work.target
         league, lid, fdate = t.league, t.league.league_id, t.fdate
@@ -1118,6 +1120,10 @@ class _Pass:
             if not retry:  # what landed is enough
                 self._save(t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept))
                 self._remember(t, work.starters, fresh_plan.lineup)
+                # read only: the moves Yahoo kept, against the page the save was sent on;
+                # rules=None, as for the retry below
+                landed = replace(work, page=page, plan=fresh_plan, rules=None)
+                self._detail(landed, diff(page, fresh_plan.lineup), "landed_detail")
                 return done(True, [])
             # rules=None: the re-plan has no rules plan of its own page to tell Claude's
             # choices by, so no retry move is credited to Claude

@@ -62,6 +62,7 @@ OUTCOME_TAGS: dict[Outcome, tuple[str, str]] = {
     "unconfirmed": ("Unconfirmed", "t-live"),
     "not_sent": ("Not sent", "t-live"),
 }
+PARTLY = ("Partly on Yahoo", "t-saved")  # a lineup card saved as the part Yahoo kept
 OUT_STATUSES = frozenset({"O", "INJ", "OUT", "SUSP", "NA"})
 SHOW_WORDS = {"all": "All", "roto": "Roto", "h2h": "Head to head", "judge": "To judge"}
 TAB_WORDS = {"tonight": "Tonight", "history": "History", "droppable": "Droppable"}
@@ -303,8 +304,16 @@ def _roster(rows: Sequence[RowView], retried: bool = False) -> str:
 <tbody>{body}</tbody></table></div></details>"""
 
 
-def _tag(outcome: Outcome) -> str:
-    word, cls = OUTCOME_TAGS[outcome]
+def _outcome_tag(c: Card) -> tuple[str, str]:
+    """A card's tag word and tone: its outcome's, or partly on Yahoo for a lineup Yahoo kept
+    only part of (counted as saved)."""
+    if isinstance(c, LineupCard) and c.partial:
+        return PARTLY
+    return OUTCOME_TAGS[c.outcome]
+
+
+def _tag(c: Card) -> str:
+    word, cls = _outcome_tag(c)
     return f'<span class="tag {cls}">{word}</span>'
 
 
@@ -351,17 +360,32 @@ def _add_title(c: AddCard) -> str:
     return f"Add {c.add.name} into an open spot"
 
 
-def _card_head(kind: str, outcome: Outcome, extra: str, meta: str, title: str) -> str:
-    return f"""<header class="card-head"><p class="tags"><span class="kind k-{kind.lower()}">{kind}</span>{_tag(outcome)}{extra}<span class="dim">{_e(meta)}</span></p>
+def _card_head(kind: str, c: Card, extra: str, meta: str, title: str) -> str:
+    return f"""<header class="card-head"><p class="tags"><span class="kind k-{kind.lower()}">{kind}</span>{_tag(c)}{extra}<span class="dim">{_e(meta)}</span></p>
 <h2>{_e(title)}</h2></header>"""
 
 
 def _lineup_moves(c: LineupCard) -> str:
     """A card's moves; after a re-planned retry, what Yahoo kept (with the retry's reasons
-    when it logged them), then the plan it rejected."""
+    when it logged them), then the plan it rejected; partly on Yahoo, the moves Yahoo kept,
+    then the rest of the plan."""
     if not c.retried:
         return _moves(c.moves)
     words = lineup_words(c.retried, most=len(c.retried))
+    if c.partial:
+        kept = {(m.id, m.from_slot, m.to_slot) for m in c.retried}
+        rest = [m for m in c.moves if (m.id, m.from_slot, m.to_slot) not in kept]
+        return (
+            f'<p class="flag">Partly on Yahoo: {_e(words)}. Yahoo kept only these moves of the '
+            "first save, and with them the lineup needed nothing more, so no second save was "
+            "sent.</p>"
+            f"{_moves(c.retried)}"
+            + (
+                f'<p class="aside">Not kept on Yahoo, and no longer needed:</p>{_moves(rest)}'
+                if rest
+                else ""
+            )
+        )
     unexplained = (
         "" if any(m.reason for m in c.retried) else " No reason was recorded for the retry's moves."
     )
@@ -374,7 +398,7 @@ def _lineup_moves(c: LineupCard) -> str:
 
 def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
     meta = f"set {_when(c.at, now)} · {_s(len(c.shown_moves), 'change')}"
-    parts = [_card_head("LINEUP", c.outcome, "", meta, lineup_title(c))]
+    parts = [_card_head("LINEUP", c, "", meta, lineup_title(c))]
     if c.replaced_judged is not None and c.verdict is None:
         word = "agreed with" if c.replaced_judged.verdict == "agree" else "disagreed with"
         parts.append(
@@ -579,7 +603,7 @@ def _add_card(c: AddCard, back: str, now: datetime) -> str:
         sure.append(f"~{_s(c.horizon_days, 'day')}")
     extra = f'<span class="tag t-sure">{_e(" · ".join(sure))}</span>' if sure else ""
     meta = f"decided {_when(c.at, now)} for {_day(c.fdate)}"
-    parts = [_card_head("ADD", c.outcome, extra, meta, _add_title(c))]
+    parts = [_card_head("ADD", c, extra, meta, _add_title(c))]
     if c.outcome in ("rejected", "unconfirmed", "not_sent") and c.result:
         parts.append(f'<p class="flag">Yahoo: {_e(c.result)}</p>')
     i = c.inputs
@@ -925,7 +949,7 @@ def _history(v: LeagueView, back: str, now: datetime) -> str:
     its judge bar)."""
     rows: list[tuple[date, datetime, str]] = []
     for c in v.history:
-        word, tone = OUTCOME_TAGS[c.outcome]
+        word, tone = _outcome_tag(c)
         status = f"{word} · {_verdict_word(c)}"
         if isinstance(c, LineupCard):
             shown = c.shown_moves
