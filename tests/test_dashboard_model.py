@@ -877,7 +877,7 @@ def test_a_save_a_live_card_already_tags_is_not_listed_twice(store):
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     write(store, 0)
     log(store, "plan_detail", detail([SIT], league="1002", name="League 2"))  # shadow
-    write(store, 2, league="1002", moves=[SIT])  # a shadow card covers nothing
+    write(store, 0, league="1002", moves=[SIT])  # a shadow card covers nothing, even its pass's
     cp = build(store)
     assert cp.league("h2h", "1001").lineup[0].outcome == "on_yahoo"
     assert [[m.name for m in s.moves] for s in cp.league("h2h", "1001").saves] == [["Player C"]]

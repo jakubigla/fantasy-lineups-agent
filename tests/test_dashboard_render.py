@@ -378,14 +378,16 @@ def test_a_card_saved_after_a_retry_shows_what_yahoo_kept_and_the_plan_it_reject
     c = lineup(live=True, saved=True, retried=(START,))
     card = league(h2h(lineup=(c,))).split('<article class="card is-')[1].split("</article>")[0]
     assert "On Yahoo" in card and "Yahoo rejected</span>" not in card
-    assert "<h2>Sun 6 Dec: Started Player B</h2>" in card and "1 change" in card
+    assert "<h2>Sun 6 Dec: Started Player B</h2>" in card and "· 1 change</span>" in card
     kept, rejected = card.split('<p class="flag">Saved on Yahoo after a retry: Started Player B.')[
         1
     ].split('<p class="aside">Yahoo rejected the first plan:</p>')
     assert "Player B" in kept and "Player A" not in kept
     assert "Player A" in rejected and "no game Saturday" in rejected
-    (row,) = rows(page(cockpit([h2h(lineup=(c,))])))
+    home = page(cockpit([h2h(lineup=(c,))]))
+    (row,) = rows(home)
     assert "<strong>1 change</strong>" in row and "for Sun 6 Dec · saved" in row
+    assert ("1", "lineup changes in 1 league · saved") in numbers(home)
     (hrow,) = history(h2h(history=(replace(c, fdate=date(2026, 12, 3)),)))
     assert "Started Player B" in summary(hrow) and "1 change" in summary(hrow)
     assert "Yahoo rejected the first plan:" in hrow
