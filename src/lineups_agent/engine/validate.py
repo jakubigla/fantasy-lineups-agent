@@ -288,8 +288,8 @@ def validate_add(
         problems.append(NO_WINDOW_SOURCE)
     elif played and packet is not None:
         # Only a post says he is out: a page the call fetched must say so too.
-        listed = any(w.window.listed for w in spans if w.window.event in absences)
-        if not listed and not any(s.kind == "web" for s in backing):
+        on_report = any(w.window.listed for w in spans if w.window.event in absences)
+        if not on_report and not any(s.kind == "web" for s in backing):
             problems.append(NO_SECOND_SOURCE)
 
     drop = answer.drop_id
