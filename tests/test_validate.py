@@ -704,6 +704,7 @@ def test_a_post_hosts_page_padded_or_split_by_whitespace_is_no_second_source(url
         "https://news.example.com/a b",
         "https://news.example.com/a\x00b",
         "https://news.example.com/a\x9bb",  # a C1 control
+        "https://news.example.com/a\x7fb",  # DEL
     ],
 )
 def test_a_page_whose_url_holds_whitespace_or_a_control_is_no_second_source(url):
