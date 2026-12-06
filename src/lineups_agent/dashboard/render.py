@@ -278,8 +278,9 @@ def _game(r: RowView) -> str:
     return f"{_e(r.opponent or '')}{tip}"
 
 
-def _roster(rows: Sequence[RowView]) -> str:
-    """The whole roster, folded: one slot column, ``before → after`` where it changed."""
+def _roster(rows: Sequence[RowView], retried: bool = False) -> str:
+    """The whole roster, folded: one slot column, ``before → after`` where it changed; after a
+    re-planned retry, the roster as saved."""
     body = "".join(
         f'<tr class="{"changed" if r.changed else ""}"><td class="c-slot">'
         + (
@@ -294,7 +295,8 @@ def _roster(rows: Sequence[RowView]) -> str:
         for r in rows
     )
     changed = sum(1 for r in rows if r.changed)
-    return f"""<details class="roster"><summary>Show the whole roster
+    saved = " as saved" if retried else ""
+    return f"""<details class="roster"><summary>Show the whole roster{saved}
 <span class="dim">· {_e(_s(len(rows), "player"))}, {changed} changed</span></summary>
 <div class="table-wrap"><table>
 <thead><tr><th>Slot</th><th>Player</th><th>Game</th><th>Status</th><th class="num">Rank</th></tr></thead>
@@ -355,12 +357,15 @@ def _card_head(kind: str, outcome: Outcome, extra: str, meta: str, title: str) -
 
 
 def _lineup_moves(c: LineupCard) -> str:
-    """A card's moves; after a re-planned retry, what Yahoo kept, then the plan it rejected."""
+    """A card's moves; after a re-planned retry, what Yahoo kept (a retry logs no reasons),
+    then the plan it rejected."""
     if not c.retried:
         return _moves(c.moves)
     words = lineup_words(c.retried, most=len(c.retried))
     return (
-        f'<p class="flag">Saved on Yahoo after a retry: {_e(words)}.</p>{_moves(c.retried)}'
+        f'<p class="flag">Saved on Yahoo after a retry: {_e(words)}. '
+        "No reason was recorded for the retry's moves.</p>"
+        f"{_moves(c.retried)}"
         f'<p class="aside">Yahoo rejected the first plan:</p>{_moves(c.moves)}'
     )
 
@@ -391,7 +396,7 @@ def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
         extra.append(f"Kept in as you set: {_e(', '.join(c.kept_started))}")
     parts += [f'<p class="aside">{x}</p>' for x in extra]
     if c.rows:
-        parts.append(_roster(c.rows))
+        parts.append(_roster(c.rows, bool(c.retried)))
     parts.append(_judge(c, back, now))
     return _article(c, parts)
 

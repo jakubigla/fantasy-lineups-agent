@@ -930,6 +930,40 @@ def test_a_card_whose_rejected_plan_was_replanned_and_saved_is_on_yahoo_with_the
     assert v.saves == ()
 
 
+def test_a_retry_cards_roster_is_the_one_yahoo_kept(store):
+    # the plan's rows are the rejected plan's lineup; the retry logs only its moves, so the
+    # card's roster is the one the pass read with them applied (#114)
+    idle = {"id": "104", "name": "Player D", "from": "SG", "to": "SG"}
+    log(
+        store,
+        "plan_detail",
+        detail([SIT, START], shadow=False, rows=[*map(row, [SIT, START, idle])]),
+    )
+    write(store, 0, verified=False)
+    write(store, 0, attempt=2, moves=[START])
+    (card,) = build(store).leagues[0].lineup
+    assert [(r.name, r.before, r.after) for r in card.rows] == [
+        ("Player A", "PG", "PG"),
+        ("Player B", "BN", "PG"),
+        ("Player D", "SG", "SG"),
+    ]
+    assert [r.name for r in card.rows if r.changed] == ["Player B"]
+
+
+def test_a_retry_move_the_plan_also_made_has_no_plan_reason_since_it_may_name_a_move_not_kept(
+    store,
+):
+    # the plan benched A for B; the retry kept A's sit with C taking PG, so A's plan reason
+    # (which can name B) would state a pairing Yahoo didn't keep (#119 C1)
+    take = {"id": "103", "name": "Player C", "from": "BN", "to": "PG"}
+    log(store, "plan_detail", detail([SIT, START], shadow=False))
+    write(store, 0, verified=False)
+    write(store, 0, attempt=2, moves=[SIT, take])
+    (card,) = build(store).leagues[0].lineup
+    assert [(m.name, m.reason) for m in card.retried] == [("Player A", None), ("Player C", None)]
+    assert [m.reason for m in card.moves] == ["reason for Player A", "reason for Player B"]
+
+
 def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     write(store, 0, verified=False)

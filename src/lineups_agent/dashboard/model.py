@@ -16,9 +16,11 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   Yahoo, rejected by Yahoo, unconfirmed (an add Yahoo may have kept) or not sent, as the
   writer logged it. A lineup card is on Yahoo only by a verified save of its own pass (one
   ``at``); when that save is a re-planned retry with other moves, the card shows the moves
-  Yahoo kept beside the plan it rejected. A verified lineup save no plan card covers
-  (``lineup_write`` before ``plan_detail`` existed, or one whose detail failed) and the
-  owner's supervised add/drops (``add_drop``) show beside them.
+  Yahoo kept, without reasons, beside the plan it rejected, and its whole roster as saved: the
+  roster the pass read with the retry's moves applied. A retry logs no rows or reasons of its
+  own, and a plan's reason often names the other half of a pair the retry changed. A verified lineup save no plan
+  card covers (``lineup_write`` before ``plan_detail`` existed, or one whose detail failed)
+  and the owner's supervised add/drops (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
   (``health.standing``, as in ``lineups status``), with its failures earlier that night; a
   line from an earlier night is marked carried.
@@ -159,7 +161,7 @@ class LineupCard:
     saved: bool  # live only: a verified save of its pass
     rejected: bool  # live only: its pass sent a save and none was verified
     moves: tuple[MoveView, ...]
-    rows: tuple[RowView, ...]
+    rows: tuple[RowView, ...]  # after a re-planned retry, as saved (``retried``)
     detailed: bool  # False: recorded before reasons were logged (moves only)
     advice: str | None
     notes_applied: tuple[str, ...]
@@ -921,7 +923,14 @@ def _slot_rank(slot: str) -> float:
     return SLOT_ORDER.index(slot) if slot in SLOT_ORDER else SLOT_ORDER.index(BENCH) - 0.5
 
 
-def _rows(raw: Sequence[dict], tz: ZoneInfo) -> tuple[RowView, ...]:
+def _rows(
+    raw: Sequence[dict], tz: ZoneInfo, retry: Sequence[dict] | None = None
+) -> tuple[RowView, ...]:
+    """The plan's roster rows, or with a re-planned ``retry``'s moves the roster as that
+    retry saved it: each player where it moved him, else where the pass read him.
+    ponytail: a move of the rejected first save that landed and that the retry did not
+    repeat is logged nowhere, so it doesn't show; #120 logs the retry's own rows."""
+    saved = None if retry is None else {m["id"]: m["to"] for m in retry}
     rows = [
         RowView(
             id=r["id"],
@@ -933,7 +942,7 @@ def _rows(raw: Sequence[dict], tz: ZoneInfo) -> tuple[RowView, ...]:
             locked=bool(r.get("locked")),
             rank=r.get("rank"),
             before=r["before"],
-            after=r["after"],
+            after=r["after"] if saved is None else saved.get(r["id"], r["before"]),
         )
         for r in raw
     ]
@@ -967,16 +976,18 @@ def _lineup_cards(
         older = [k for k in dict.fromkeys(keys) if k != key]
         older_judged = [judged[k] for k in older if k in judged]
         live = detail is not None and p.get("shadow") is False
-        rows = _rows(p.get("rows") or (), tz) if detail else ()
         at = latest["at"]  # its pass: runner._log stamps one ``now`` per pass
         kept_moves = verified.get((account, league, fdate, at)) if live else None
         saved = kept_moves is not None
         sent = live and (account, league, fdate, at) in tried
-        retried = (
-            _moves(kept_moves, {})
+        moves = _moves(p["moves"], p.get("reasons") or {})
+        redo = (  # a re-planned retry's moves, when Yahoo kept other moves than the plan's
+            kept_moves
             if kept_moves is not None and lineup_key(account, league, fdate, kept_moves) != key
-            else ()
+            else None
         )
+        retried = () if redo is None else _moves(redo, {})
+        rows = _rows(p.get("rows") or (), tz, redo) if detail else ()
         by_id = {r.id: r.name for r in rows}
         kept = p.get("kept") or {}
         cards.append(
@@ -990,7 +1001,7 @@ def _lineup_cards(
                 live=live,
                 saved=saved,
                 rejected=sent and not saved,
-                moves=_moves(p["moves"], p.get("reasons") or {}),
+                moves=moves,
                 rows=rows,
                 detailed=detail is not None,
                 advice=p.get("advice"),
