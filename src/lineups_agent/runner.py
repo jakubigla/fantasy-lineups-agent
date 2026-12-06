@@ -886,16 +886,15 @@ class _Pass:
         lid, fdate = t.league.league_id, t.fdate
         problems = validate(page, plan.lineup)
         moves, wrote = diff(page, plan.lineup), False
-        idle, sits, alone = held_swaps(page), page.held_il, False
+        held, alone = held_swaps(page), False
         if page.roster_illegal:
             # Nothing saves on an illegal page without the swaps that fix it: one
             # that gains nothing is held only when it is the plan's only change.
             sitting = [
-                s for s in find_swaps(page) if s not in idle and plan.lineup.get(s.il_id) == BENCH
+                s for s in find_swaps(page) if s not in held and plan.lineup.get(s.il_id) == BENCH
             ]
-            alone = _held_alone([*idle, *sitting], moves)
-            idle = idle if alone else ()
-            sits = frozenset(s.il_id for s in sitting) if alone else frozenset()
+            alone = _held_alone([*held, *sitting], moves)
+            held = (*held, *sitting) if alone else ()
         if moves and not problems and not alone:
             self._detail(work, moves)
         if alone:
@@ -940,11 +939,11 @@ class _Pass:
             ),
         )
         self._record(outcome)
-        idle_ids = {s.il_id for s in idle}
+        held_ids = {s.il_id for s in held}
         self.held += [
-            _Held(outcome, r.yahoo_id, r.name, r.yahoo_id in sits, work.page.roster_illegal)
+            _Held(outcome, r.yahoo_id, r.name, r.game is not None, work.page.roster_illegal)
             for r in work.page.rows
-            if r.yahoo_id in idle_ids or r.yahoo_id in sits
+            if r.yahoo_id in held_ids
         ]
 
     def _detail(

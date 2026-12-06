@@ -113,8 +113,10 @@ class TeamPage:
     form: FormSnapshot | None
     roster_illegal: bool
     # IL rows kept in IL on this date though a swap could free them: the runner's
-    # choice (the returning player would sit on BN), never the parser's. It only
-    # removes swaps, and validate, the form and the baseline read it with the plan.
+    # choice (the plan, Claude's answer included, would sit the returning player on
+    # BN), never the parser's. A held row never leaves, so its out player may pair
+    # with another IL row instead, a swap checked like any other: validate, the
+    # form and the baseline read it with the plan.
     held_il: frozenset[str] = frozenset()
 
 

@@ -80,14 +80,19 @@ def find_swaps(page: TeamPage) -> tuple[ILSwap, ...]:
 
 
 def held_swaps(page: TeamPage) -> tuple[ILSwap, ...]:
-    """The swaps whose returning player has no game on the page's date. On a
-    legal page ``find_swaps`` leaves them out (paired here with the out rows it
-    left unused); on an illegal one it keeps them, for the runner to hold."""
-    idle = [r for r in page.rows if _leaves_il(r) and r.game is None]
+    """The swaps held on the page's date, one per out player left out of IL. On a
+    legal page those ``find_swaps`` leaves out: each row in ``page.held_il``, then
+    each whose returning player has no game, paired with the out rows it left
+    unused. On an illegal one it keeps the swaps of a player with no game, for the
+    runner to hold."""
     if page.roster_illegal:
-        ids = {r.yahoo_id for r in idle}
+        ids = {r.yahoo_id for r in page.rows if _leaves_il(r) and r.game is None}
         return tuple(s for s in find_swaps(page) if s.il_id in ids)
-    return _pair(page, idle, frozenset(s.out_id for s in find_swaps(page)))
+    held = [r for r in page.rows if _leaves_il(r) and r.yahoo_id in page.held_il]
+    idle = [
+        r for r in page.rows if _leaves_il(r) and r.game is None and r.yahoo_id not in page.held_il
+    ]
+    return _pair(page, [*held, *idle], frozenset(s.out_id for s in find_swaps(page)))
 
 
 def swapped_view(page: TeamPage) -> TeamPage:

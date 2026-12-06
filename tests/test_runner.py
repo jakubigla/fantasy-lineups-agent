@@ -1557,7 +1557,7 @@ def test_out_player_goes_to_il_for_the_player_who_starts(store, notes, alerts, s
     session = FakeSession({url(league): synthetic.add(page)})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert digit_fields(session) == {"cade": "IL", "x": "PG", "bo": "C"}
-    assert o.wrote and held_lines(o) == ["IL swap held: ann would sit on the bench"]
+    assert o.wrote and held_lines(o) == []  # cade's one swap is made: none is held
 
 
 @pytest.fixture
@@ -1588,10 +1588,19 @@ def test_holds_add_up_until_a_player_starts(store, notes, alerts, synthetic, dea
     session = FakeSession({url(league): synthetic.add(page)})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert digit_fields(session) == {"cade": "IL", "x": "PG", "cy": "C"}
-    assert held_lines(o) == [
-        "IL swap held: ann would sit on the bench",
-        "IL swap held: bea would sit on the bench",
-    ]
+    assert held_lines(o) == []  # cade's one swap is made: none is held
+
+
+def test_one_out_player_gives_one_held_line(store, notes, alerts, synthetic):
+    # Only cade is out: allen would sit and bea has no game, but one swap was possible.
+    league = syn_league()
+    bea = make_row("bea", ("PG", "Util", "BN", "IL"), slot="IL", tip=None, rank=6)
+    page = cade_allen_page(cade="BN", extra=[starter(), bea], counts=IL_COUNTS | {"IL": 2})
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == []
+    assert held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert [e["player"] for e in events(store, "il_swap_held")] == ["allen"]
 
 
 def test_claudes_answer_decides_the_hold_again(store, notes, alerts, synthetic, monkeypatch):
