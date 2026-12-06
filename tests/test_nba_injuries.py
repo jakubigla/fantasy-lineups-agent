@@ -239,7 +239,7 @@ def test_the_report_time_reads_twelve_hour_eastern(at, hour):
         ),
         (one_row(date="2026-12-06"), "game date '2026-12-06'"),
         (one_row(matchup="DAL vs BOS"), "matchup 'DAL vs BOS'"),
-        (pdf([*title(), *header(), *line(452, player="Irving, Kyrie", status="Out")]), "before"),
+        (pdf([*title(), *header(), *line(452, player="Irving, Kyrie", status="Out")]), "no team"),
         (
             pdf([*title(), *header(), *line(452, **GAME, player="Irving, Kyrie", status="Out")]),
             "team",
@@ -261,10 +261,11 @@ def test_a_layout_it_cannot_read_raises_and_never_guesses(data, why):
 
 
 def test_a_header_on_a_later_page_moves_the_columns():
-    moved = [(x + 10, y, w) for x, y, w in header()]
-    row = [(x + 10, y, w) for x, y, w in line(452, **GAME, team="Dallas Mavericks")]
-    row += [(COLUMN["player"] + 10, 452, "Irving,"), (COLUMN["player"] + 40, 452, "Kyrie")]
-    row += [(COLUMN["status"] + 10, 452, "Out")]
+    # Moved far enough right that the first page's columns would read the status as a reason.
+    moved = [(x + 100, y, w) for x, y, w in header()]
+    row = [(x + 100, y, w) for x, y, w in line(452, **GAME, team="Dallas Mavericks")]
+    row += [(COLUMN["player"] + 100, 452, "Irving,"), (COLUMN["player"] + 140, 452, "Kyrie")]
+    row += [(COLUMN["status"] + 100, 452, "Out")]
     (r,) = parse_report(pdf([*title(), *header()], [*moved, *row]), "u").rows
     assert (r.player, r.team, r.status) == ("Kyrie Irving", "DAL", "Out")
 
@@ -357,7 +358,14 @@ def test_a_report_read_is_kept_for_the_hour(store):
         "not json",
         json.dumps({"at": "soon", "report": {}}),
         json.dumps({"report": {}}),
-        json.dumps({"at": (NOW + timedelta(minutes=5)).isoformat(), "report": {}}),  # ahead
+        # Read "later" than now (the clock moved back): not trusted, however well it reads.
+        json.dumps(
+            {
+                "at": (NOW + timedelta(minutes=5)).isoformat(),
+                "report": asdict(parse_report(REPORT, URL)),
+            },
+            default=lambda v: v.isoformat(),
+        ),
         json.dumps({"at": NOW.isoformat(), "report": {"published": "x"}}),
     ],
 )
@@ -440,8 +448,7 @@ def test_get_bytes_gives_the_body_as_sent_and_retries_only_a_5xx():
         return got
 
     assert get_bytes(URL, host=HOST, timeout_s=1, retries=1, transport=once_down) == REPORT
+    t = Transport()
     with pytest.raises(SourceError, match="HTTP 403") as e:
-        get_bytes(
-            URL.replace("07_30", "08_00"), host=HOST, timeout_s=1, retries=3, transport=Transport()
-        )
-    assert e.value.status == 403
+        get_bytes(URL.replace("07_30", "08_00"), host=HOST, timeout_s=1, retries=3, transport=t)
+    assert e.value.status == 403 and len(t.requests) == 1  # a 4xx is not asked again

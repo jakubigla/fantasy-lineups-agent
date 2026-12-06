@@ -259,7 +259,7 @@ def _read_line(cells: dict[str, str], y: float, ctx: _Context) -> _Row | tuple[f
     if status not in STATUSES:
         raise SourceError(f"{UNREADABLE}: status {status!r} for {cells['player']}")
     if ctx.team is None or ctx.game_date is None:
-        raise SourceError(f"{UNREADABLE}: {cells['player']} before any team")
+        raise SourceError(f"{UNREADABLE}: {cells['player']} with no team or game date")
     row = _Row(y, _name(cells["player"]), ctx.team, ctx.game_date, cast(InjuryStatus, status))
     if reason:
         row.reason.append((y, reason))

@@ -409,11 +409,12 @@ def _query(froms: list[str], words: list[str]) -> str:
 
 def _pack(items: list[str], query: Callable[[list[str]], str]) -> list[list[str]]:
     """``items`` in order, in as few runs as keep ``query(run)`` within ``QUERY_LIMIT``."""
-    runs: list[list[str]] = [[]]
+    runs: list[list[str]] = []
     for item in items:
-        if runs[-1] and len(query([*runs[-1], item])) > QUERY_LIMIT:
-            runs.append([])
-        runs[-1].append(item)
+        if runs and len(query([*runs[-1], item])) <= QUERY_LIMIT:
+            runs[-1].append(item)
+        else:
+            runs.append([item])
     for run in runs:
         if len(text := query(run)) > QUERY_LIMIT:
             raise SourceError(f"search query is {len(text)} characters, over {QUERY_LIMIT}")
