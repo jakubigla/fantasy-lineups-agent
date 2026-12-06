@@ -1565,6 +1565,8 @@ def test_a_clause_place_or_other_word_before_a_rest_word_says_nothing(text):
         "Alex Fakename hasn't played yet in the second half",
         "Alex Fakename hasn't played again at the 5",
         "Alex Fakename hasn't played now off the bench",
+        "Alex Fakename hasn't played now",
+        "Alex Fakename hasn't played in a row",
         "Alex Fakename hasn't played yet this season now off the bench",
     ],
 )
@@ -1575,7 +1577,7 @@ def test_a_perfect_negation_with_how_he_played_after_yet_again_or_now_says_nothi
 @pytest.mark.parametrize(
     "lead",
     ["without Bo Smithname", "off the bench", "at the 5", "in which he shot well",
-     "where he looked like himself", "that he enjoyed", "as a starter", "as an All-Star",
+     "where he shot well", "that he enjoyed", "as a starter", "as an All-Star",
      "like himself", "together", "alongside Bo Smithname", "behind Bo Smithname",
      "outside the starting lineup", "with fewer than 10 rebounds", "next to Bo Smithname"],
 )  # fmt: skip
@@ -1598,6 +1600,7 @@ def test_a_perfect_negation_with_how_he_played_after_since_its_object_says_nothi
         "Alex Fakename hasn't played since the break as of today",
         "Alex Fakename hasn't played since November at Boston",
         "Alex Fakename hasn't played since the trade next week",
+        "Alex Fakename hasn't played since the trade which sent him to Boston",
     ],
 )
 def test_a_perfect_negation_with_since_yet_again_or_now_and_no_how_he_played_says_he_is_out(text):
