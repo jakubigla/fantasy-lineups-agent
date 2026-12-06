@@ -155,11 +155,13 @@ class FakeAlerts:
 
 
 class FakeAdviser:
-    """Answers every league by reversing its candidate order, or returns None."""
+    """Answers every league by reversing its candidate order (``agree``: keeping the rules'
+    order), or returns None."""
 
-    def __init__(self, store: StateStore, fail: bool = False):
+    def __init__(self, store: StateStore, fail: bool = False, agree: bool = False):
         self.store = store
         self.fail = fail
+        self.agree = agree
         self.calls: list[tuple[dict, int, date]] = []
 
     def advise(self, packet: dict, timeout_s: int, today: date):
@@ -171,7 +173,10 @@ class FakeAdviser:
         return {
             part["league_id"]: AdviceAnswer(
                 league_id=part["league_id"],
-                start_priority=tuple(c["id"] for c in reversed(part["candidates"])),
+                start_priority=tuple(
+                    c["id"]
+                    for c in (part["candidates"] if self.agree else reversed(part["candidates"]))
+                ),
                 bench=(),
                 reason="fit",
             )
@@ -2181,3 +2186,40 @@ def test_an_invalid_replan_sends_no_retry_and_logs_no_retry_detail(store, notes,
     assert len(session.submitted) == 1 and not o.wrote
     assert events(store, "lineup_invalid")
     assert events(store, "retry_detail") == [] and events(store, "retry_detail_failed") == []
+
+
+def rejected_swap(store, notes, alerts, synthetic, adviser=None) -> dict:
+    """Yahoo ignores the IL swap save, so the retry re-plans without the swap and b fills
+    cade's Util slot: a plan unlike the first. Returns the retry's detail."""
+    league = syn_league()
+    b = make_row("b", ("Util", "BN"), slot="BN", tip="20:00", rank=30)
+    page = synthetic.add(cade_allen_page(extra=[b]))
+    run(
+        FakeSession({url(league): page}, respond="ignore"),
+        [league],
+        store,
+        notes,
+        alerts,
+        adviser=adviser,
+    )
+    (retry,) = events(store, "retry_detail")
+    return retry
+
+
+def test_a_replan_that_differs_logs_its_own_rows(store, notes, alerts, synthetic):
+    # the first plan swapped cade into IL for allen; the re-plan has no swap
+    retry = rejected_swap(store, notes, alerts, synthetic)
+    after = {r["id"]: r["after"] for r in retry["rows"]}
+    assert after == {"cade": "BN", "x": "PG", "allen": "IL", "b": "Util"}
+    assert {(m["id"], m["to"]) for m in retry["moves"]} == {("cade", "BN"), ("b", "Util")}
+
+
+def test_a_retry_move_is_never_credited_to_claude(store, notes, alerts, synthetic):
+    # Claude agreed with the rules' swap; the re-plan's fill b is the rules' own (#121 C1)
+    adviser = FakeAdviser(store, agree=True)
+    retry = rejected_swap(store, notes, alerts, synthetic, adviser)
+    (first,) = events(store, "plan_detail")
+    assert len(adviser.calls) == 1
+    assert not any(r.startswith("Claude: ") for r in first["reasons"].values())
+    assert retry["reasons"]["b"] == "plays vs SAC 20:00 (rank 30); fills in for cade (out: O)"
+    assert not any(r.startswith("Claude: ") for r in retry["reasons"].values())

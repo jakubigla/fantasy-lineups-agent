@@ -1119,7 +1119,10 @@ class _Pass:
                 self._save(t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept))
                 self._remember(t, work.starters, fresh_plan.lineup)
                 return done(True, [])
-            self._detail(replace(work, page=fresh, plan=fresh_plan), retry, "retry_detail")
+            # rules=None: the re-plan has no rules plan of its own page to tell Claude's
+            # choices by, so no retry move is credited to Claude
+            redo = replace(work, page=fresh, plan=fresh_plan, rules=None)
+            self._detail(redo, retry, "retry_detail")
             page, plan = fresh, fresh_plan
         self._alert(
             f"save_failed:{lid}",
