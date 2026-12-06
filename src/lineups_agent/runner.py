@@ -691,7 +691,7 @@ class _Pass:
         plan starts him; else None. With more players back from IL than out,
         ``find_swaps`` pairs the first in page order, so this is how Claude's pick
         among the returning players ``_offered`` gets the swap."""
-        rank = {pid: i for i, pid in reversed(list(enumerate(answer.start_priority)))}
+        rank = {pid: i for i, pid in enumerate(answer.start_priority)}  # no duplicates (_keep)
         last = len(answer.start_priority)  # unranked
         swaps = find_swaps(page)
         swapped = {s.il_id for s in swaps}
