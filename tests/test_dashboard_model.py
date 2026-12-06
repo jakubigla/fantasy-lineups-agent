@@ -893,9 +893,13 @@ def test_a_later_pass_save_whose_plan_detail_failed_is_listed_beside_an_earlier_
     write(store, 0)
     log(store, "plan_detail_failed", {"league": "1001", "fdate": FD, "error": "x"}, 30)
     write(store, 30, moves=[SHIFT])
+    write(store, 60)  # the card's own moves again, in a later pass: still its own entry
     v = build(store).leagues[0]
     assert v.lineup[0].outcome == "on_yahoo"
-    assert [[m.name for m in s.moves] for s in v.saves] == [["Player C"]]
+    assert [[m.name for m in s.moves] for s in v.saves] == [
+        ["Player A", "Player B"],
+        ["Player C"],
+    ]
 
 
 def test_a_plan_card_is_saved_only_by_a_save_of_its_own_pass(store):
