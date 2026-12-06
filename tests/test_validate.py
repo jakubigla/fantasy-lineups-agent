@@ -805,6 +805,13 @@ def test_a_host_that_folds_to_what_no_host_holds_is_no_second_source(url):
     assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
 
 
+def test_a_packet_posts_url_under_a_folded_www_still_excludes_its_page():
+    """Fullwidth www folds to one more www. than the raw host showed: every one goes."""
+    www = "\uff57\uff57\uff57"
+    packet = {**NO_POST_PACKET, "posts": [{"url": f"https://www.{www}.news.example.com/a"}]}
+    assert _second(f"https://{www}.news.example.com/a", packet=packet) == [NO_SECOND_SOURCE]
+
+
 @pytest.mark.parametrize(
     "url", ["https://example.org/a", "https://b\u00fccher.example/a", "https://News.Example.com/a"]
 )

@@ -243,7 +243,9 @@ def _bare(url: str) -> str | None:
     host = _fold((parts.hostname or "").rstrip("."))
     if host is None:
         return None
-    host = host.rstrip(".").removeprefix("www.")  # a dot IDNA reads as one: x.com\u3002
+    host = host.rstrip(".")  # a dot IDNA reads as one: x.com\u3002
+    while host.startswith("www."):  # every one: \uff57\uff57\uff57. folds to one more
+        host = host.removeprefix("www.")
     return urlunsplit(("https", host, unquote(parts.path).rstrip("/"), "", ""))
 
 
