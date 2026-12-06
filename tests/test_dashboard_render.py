@@ -11,6 +11,7 @@ from lineups_agent.dashboard import model, render
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.hints import Hint
 from lineups_agent.models import Backup, Beneficiaries, Gain, WhoGains
+from lineups_agent.signals import health
 
 TZ = ZoneInfo("Europe/Warsaw")
 NOW = datetime(2026, 12, 4, 13, 0, tzinfo=TZ)
@@ -289,7 +290,8 @@ def test_needs_you_names_a_source_down_since_it_began_failing_and_a_league_yahoo
         cockpit([view(name="League <7>", no_adds=(bad,))]), source_health=(off, carried, ok)
     )
     part = needs(page(cp))
-    assert "B&lt;b&gt;M failing since 02:10" in part and "off: needs &lt;login&gt;" in part
+    # 02:10 Friday in Warsaw is Thursday's fantasy night: an earlier one, so its day (#105)
+    assert "B&lt;b&gt;M failing since Fri 02:10" in part and "off: needs &lt;login&gt;" in part
     assert "Reddit failing since 13:00" in part and "X failing" not in part
     assert '<a class="need need-unread" href="/league/roto/2001?tab=tonight">' in part
     assert "League &lt;7&gt;: Yahoo&#x27;s page couldn&#x27;t be read" not in part  # fixed words
@@ -457,6 +459,23 @@ def test_the_sources_line_is_only_the_alerts_before_a_pass_read_the_sources_and_
     part = sources_line(page(cockpit(header=replace(HEADER, other_alerts=1))))
     assert '<h2 id="sources-h">Alerts</h2>' in part and "1 other alert in 24 h" in part
     assert '<section class="sources-line"' not in page(cockpit())
+
+
+def test_a_failure_from_before_the_restart_shows_as_not_read_with_no_pill_card_or_panel():
+    """#105: the model gives a failure read before the daemon's start as not read."""
+    down = model.SourceHealth("BBM", "failed", 0, "Playwright error", "player")
+    stale = model.SourceHealthView(
+        health.as_of(down, NOW, NOW.replace(hour=21), NOW, model.FANTASY_TZ), NOW, ()
+    )
+    ok = model.SourceHealthView(model.SourceHealth("X", "ok", 3), NOW, ())
+    cp = replace(cockpit([view()]), source_health=(stale, ok))
+    body = page(cp)
+    assert "failing" not in bar(body) and '<section class="needs"' not in body
+    assert (
+        '<span class="lamp none" aria-hidden="true"></span>BBM <span class="dim">not read since '
+        "the restart (last read failed at 13:00: Playwright error)</span>" in sources_line(body)
+    )
+    assert "Sources</h2>" not in side_panel(league(view(), cp))
 
 
 def test_a_sources_name_and_reason_are_escaped():

@@ -18,7 +18,8 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   ``plan_detail`` existed, or one whose detail failed) and the owner's supervised add/drops
   (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each post source's latest
-  line that night, with its failures earlier that night.
+  line that night, with its failures earlier that night; a failure from before the daemon's
+  latest start (``daemon:started``) is not read since the restart (``health.as_of``).
 - Out tonight: the regulars the night's add calls saw out (``starter_out``, and
   ``rostered_out`` on the owner's roto rosters, marked his), from each decision's ``inputs``.
 - Who gains (``who_gains``): the who-gains map (``gains_map``) by NBA team, each regular with
@@ -513,6 +514,7 @@ class Cockpit:
     adds_cap: int
     now: datetime  # local
     today: date  # the fantasy date now: older plans can no longer happen
+    fantasy_tz: ZoneInfo = FANTASY_TZ
     source_health: tuple[
         SourceHealthView, ...
     ] = ()  # the night's post sources, as the last pass read them
@@ -564,6 +566,7 @@ class Snapshot:
     droppable: Sequence[Droppable] | None = ()
     adds_cap: int = ADDS_CAP
     on_ac: bool = True  # the Mac is on AC power now: a battery alert is over
+    started: datetime | None = None  # the daemon's latest start; None: never recorded
 
 
 def pick_show(raw: str | None) -> str:
@@ -582,8 +585,8 @@ def snapshot(
     adds_cap: int = ADDS_CAP,
     on_ac: Callable[[], bool] = lambda: power.on_ac_power(),
 ) -> Snapshot:
-    """Read the cockpit's inputs from the state DB, and whether the Mac is on AC (``on_ac``,
-    ``pmset``)."""
+    """Read the cockpit's inputs from the state DB, the daemon's latest start among them, and
+    whether the Mac is on AC (``on_ac``, ``pmset``)."""
     day = now.astimezone(tz).date()  # the page counters' day
     return Snapshot(
         events=store.events(now - WINDOW, KINDS),
@@ -597,6 +600,7 @@ def snapshot(
         droppable=droppable,
         adds_cap=adds_cap,
         on_ac=on_ac(),
+        started=health.started_at(store.value(health.STARTED)),
     )
 
 
@@ -648,7 +652,8 @@ def build(snap: Snapshot) -> Cockpit:
         adds_cap=snap.adds_cap,
         now=snap.now.astimezone(tz),
         today=today,
-        source_health=_source_health(events, night.fdate),
+        fantasy_tz=snap.fantasy_tz,
+        source_health=_source_health(events, night.fdate, snap),
         out_tonight=_out_tonight(events, night.fdate),
     )
 
@@ -713,13 +718,20 @@ def _night(events: Sequence[dict]) -> Night:
     )
 
 
-def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHealthView, ...]:
+def _source_health(
+    events: Sequence[dict], night: date | None, snap: Snapshot
+) -> tuple[SourceHealthView, ...]:
     """Each source's latest line on the later of ``night`` and the newest night a pass read
     them (tonight's passes read the sources before tonight's first decision), the most
     recently read first, with its failing lines before that; a ``not read`` line stands only
     when tonight read the source no other way. A source tonight's passes have
     not read yet (the first one stopped before it) shows its latest line of the night
-    before, marked ``carried``."""
+    before, marked ``carried``. A failure read before the daemon's latest start
+    (``snap.started``) is not read since the restart (``health.as_of``)."""
+
+    def as_of(h: SourceHealth, at: datetime) -> SourceHealth:
+        return health.as_of(h, at, snap.started, snap.now, snap.fantasy_tz)
+
     passes = [e for e in events if e["kind"] == health.EVENT]
     newest = max((e["payload"].get("fdate") or "" for e in passes), default="")
     fdate = max(night.isoformat() if night else "", newest)
@@ -740,11 +752,13 @@ def _source_health(events: Sequence[dict], night: date | None) -> tuple[SourceHe
             key=lambda f: f.last,
             reverse=True,
         )
-        views.append(SourceHealthView(latest, at, tuple(earlier), since=_since(seen, latest)))
+        stood = as_of(latest, at)
+        views.append(SourceHealthView(stood, at, tuple(earlier), since=_since(seen, stood)))
     if lines:  # tonight has begun: a source not read yet keeps the night before's line
         for source, seen in _health_lines(passes, before).items():
             if source not in lines:
                 at, h = seen[-1]
+                h = as_of(h, at)
                 since = at if h.failing else None
                 views.append(SourceHealthView(h, at, (), carried=True, since=since))
     return tuple(sorted(views, key=lambda v: v.at, reverse=True))

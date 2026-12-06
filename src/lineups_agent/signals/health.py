@@ -7,10 +7,15 @@ first line, ``not configured``, or (BBM, read only for an add call) ``not read``
 read`` line never hides an earlier real read of the same source (``supersedes``). The watch
 pass records the lines in the night's recording and as an ``adds_sources`` state event;
 ``lineups status`` and the cockpit show them. Never an alert.
+
+A ``failed`` line read before the daemon's latest start (``STARTED``) is shown as ``not read``
+since the restart (``as_of``), since the restart may have fixed it and only the next read can
+say: BBM is read only for an add call, so its last failure would otherwise stand for nights.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, tzinfo
 from typing import Any, Literal
 
 __all__ = [
@@ -20,10 +25,14 @@ __all__ = [
     "OFF",
     "NOT_READ",
     "OK",
+    "STARTED",
     "HealthStatus",
     "SourceHealth",
+    "as_of",
     "first_line",
+    "read_when",
     "report",
+    "started_at",
     "supersedes",
 ]
 
@@ -31,6 +40,8 @@ EVENT = "adds_sources"  # state event kind: one watch pass's lines
 OK, OFF, FAILED, NOT_CONFIGURED, NOT_READ = "ok", "off", "failed", "not configured", "not read"
 HealthStatus = Literal["ok", "off", "failed", "not configured", "not read"]
 _MAX_REASON = 200
+STARTED = "daemon:started"  # state value: when the daemon last started, ISO 8601
+SINCE_RESTART = "since the restart"  # a not read line's reason, after a stale failure
 
 
 def first_line(error: object) -> str:
@@ -57,14 +68,15 @@ class SourceHealth:
     @property
     def line(self) -> str:
         """``X: 35 posts``, ``Reddit: off: no API key``, ``Bluesky: not configured``,
-        ``BBM: not read: no add call``."""
+        ``BBM: not read: no add call``, ``BBM: not read since the restart (…)``."""
         posts = f"{self.count} {self.unit}{'' if self.count == 1 else 's'}"
         if self.status == OK:
             return f"{self.source}: {posts}"
         if self.status == NOT_CONFIGURED:
             return f"{self.source}: not configured"
         gave = f"{posts}, " if self.count else ""
-        return f"{self.source}: {gave}{self.status}: {self.reason}"
+        joint = " " if self.reason.startswith(SINCE_RESTART) else ": "
+        return f"{self.source}: {gave}{self.status}{joint}{self.reason}"
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -103,3 +115,30 @@ def supersedes(new: str | None, old: str | None) -> bool:
     """Whether a line of status ``new`` takes the place of an earlier one of ``old``: any
     line does, except a ``not read`` after a real read (the pass just did not need it)."""
     return new != NOT_READ or old == NOT_READ
+
+
+def started_at(value: str | None) -> datetime | None:
+    """The daemon's latest start from its state value; None before one was recorded."""
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def read_when(at: datetime, now: datetime, fantasy_tz: tzinfo) -> str:
+    """When a line was read, in ``at``'s zone: ``10:16``, or ``Sat 10:16`` when it was read on
+    an earlier fantasy night than ``now``'s."""
+    earlier = at.astimezone(fantasy_tz).date() < now.astimezone(fantasy_tz).date()
+    return f"{at:%a %H:%M}" if earlier else f"{at:%H:%M}"
+
+
+def as_of(
+    h: SourceHealth, at: datetime, started: datetime | None, now: datetime, fantasy_tz: tzinfo
+) -> SourceHealth:
+    """A source's latest real read ``h``, read at ``at``, as it stands now: a ``failed`` one
+    from before the daemon's latest start is ``not read`` since the restart, with when and why
+    it last failed. Any other line, or a failure read since the start, is ``h``."""
+    if h.status != FAILED or started is None or at >= started:
+        return h
+    why = f"{SINCE_RESTART} (last read failed at {read_when(at, now, fantasy_tz)}: {h.reason})"
+    return SourceHealth(h.source, NOT_READ, 0, why, h.unit)

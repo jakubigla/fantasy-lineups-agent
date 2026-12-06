@@ -13,6 +13,7 @@ from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.hints import Hint
 from lineups_agent.gains_map import MapRow
 from lineups_agent.models import Backup, Beneficiaries, Gain, Verdict, WhoGains
+from lineups_agent.signals import health
 from lineups_agent.state import StateStore
 
 TZ = ZoneInfo("Europe/Warsaw")
@@ -1118,6 +1119,63 @@ def test_a_source_carried_from_the_night_before_is_failing_since_its_line_or_not
     got = {v.health.source: v for v in build(store).source_health}
     assert got["Reddit"].carried and got["Reddit"].since == at(0)
     assert got["Bluesky"].carried and got["Bluesky"].since is None
+
+
+# -- a failure from before the daemon's restart (#105) ------------------------------------
+
+BBM_DOWN = {"source": "BBM", "status": "failed", "count": 0, "reason": "Playwright error"}
+
+
+def test_a_bbm_failure_before_the_daemons_start_is_not_read_since_the_restart(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [X_OK, BBM_DOWN], minutes=0)
+    health_lines(store, FD, [X_OK, BBM_IDLE], minutes=20)
+    store.set_value(health.STARTED, at(10).isoformat())
+    got = {v.health.source: v for v in build(store).source_health}
+    bbm = got["BBM"]
+    assert bbm.health.line == (
+        "BBM: not read since the restart (last read failed at 11:00: Playwright error)"
+    )
+    assert not bbm.health.failing and bbm.since is None and bbm.at == at(0)
+    assert bbm.earlier == ()  # the failure it stands for is not listed again
+    assert not any(v.health.failing for v in got.values())
+
+
+def test_a_bbm_failure_read_since_the_daemons_start_is_failing_since_it(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_OK], minutes=0)
+    health_lines(store, FD, [BBM_DOWN], minutes=20)
+    health_lines(store, FD, [BBM_IDLE], minutes=30)
+    store.set_value(health.STARTED, at(10).isoformat())
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: failed: Playwright error" and bbm.since == at(20)
+
+
+def test_a_login_needed_before_the_daemons_start_still_needs_the_owner(store):
+    log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "x"}, 0, "roto")
+    health_lines(store, FD, [BBM_LOGIN], minutes=0)
+    health_lines(store, FD, [BBM_IDLE], minutes=20)
+    store.set_value(health.STARTED, at(10).isoformat())
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: off: needs login" and bbm.since == at(0)
+
+
+def test_a_failure_carried_from_the_night_before_the_daemons_start_is_not_read(store):
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    log(store, "adds_decision", {"league": "2001", "fdate": yesterday, "reason": "x"}, 0, "roto")
+    health_lines(store, yesterday, [X_OK, BBM_DOWN, REDDIT_OFF], minutes=0)
+    health_lines(store, tonight, [X_OK], minutes=30)
+    store.set_value(health.STARTED, at(10).isoformat())
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["BBM"].carried and not got["BBM"].health.failing and got["BBM"].since is None
+    assert got["BBM"].health.status == "not read"
+    assert got["Reddit"].carried and got["Reddit"].since == at(0)  # off: unchanged
+
+
+def test_the_cockpit_carries_the_fantasy_zone_the_snapshot_read_in(store):
+    tz = ZoneInfo("Pacific/Honolulu")
+    snap = model.snapshot(store, status(), NOW, TZ, tz, on_ac=lambda: True)
+    assert model.build(snap).fantasy_tz == tz
 
 
 # -- out tonight ---------------------------------------------------------------------------

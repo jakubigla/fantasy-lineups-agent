@@ -39,6 +39,7 @@ from lineups_agent.models import KeptChoices, LeagueInfo, Move, RosterRow, TeamP
 from lineups_agent.notify import Alerts
 from lineups_agent.runner import LeagueOutcome
 from lineups_agent.scheduler import Event, Slate, fantasy_date, next_watch, plan_events
+from lineups_agent.signals import health
 from lineups_agent.state import StateStore
 
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -941,6 +942,21 @@ def test_a_step_ends_back_in_the_step_around_it_with_its_clock_restarted(make):
     d._guard("outer", outer)
     seen.append(beat())
     assert seen == [("outer", 60), ("inner", 60), ("outer", 60), (None, 60)]
+
+
+def test_the_daemon_records_its_latest_start(make):
+    """#105: status and the cockpit read a source's failure from before it as not read."""
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.store.set_value(health.STARTED, dt(2026, 11, 24, 9, 0).isoformat())  # the run before
+    h.run(dt(2026, 11, 25, 13, 5))
+    assert health.started_at(h.store.value(health.STARTED)) == dt(2026, 11, 25, 13, 0)
+
+
+def test_a_start_not_recorded_never_stops_the_daemon(make):
+    h = make(dt(2026, 11, 25, 13, 0), tips={})
+    h.store.set_value = lambda key, value: 1 / 0
+    h.run(dt(2026, 11, 25, 13, 5))
+    assert h.store.value(health.STARTED) is None and h.events("heartbeat")
 
 
 def test_a_heartbeat_never_raises(make):

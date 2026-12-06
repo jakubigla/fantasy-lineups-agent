@@ -50,6 +50,7 @@ from lineups_agent.dashboard.model import (
 )
 from lineups_agent.engine.hints import Hint
 from lineups_agent.models import Backup, Beneficiaries, Gain
+from lineups_agent.signals import health
 
 ARROWS = {"sit": "↓", "start": "↑", "shift": "↔", "il": "⇄"}
 MOVE_WORDS = {"sit": "benched", "start": "started", "shift": "moved", "il": "IL swap"}
@@ -681,7 +682,7 @@ def _needs_you(cp: Cockpit) -> str:
             cards.append(
                 '<div class="need need-src"><span class="need-k">Source down</span>'
                 f'<span class="need-t">{_e(v.health.source)} failing since '
-                f"{_e(_when(v.since or v.at, cp.now))}</span>"
+                f"{_e(health.read_when(v.since or v.at, cp.now, cp.fantasy_tz))}</span>"
                 f'<span class="need-s">{_e(_said(v))}</span></div>'
             )
     for lg in cp.leagues:
