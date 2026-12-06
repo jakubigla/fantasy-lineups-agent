@@ -676,7 +676,12 @@ def test_a_negated_play_before_a_game_word_says_he_is_out(word):
 
 
 @pytest.mark.parametrize(
-    "text", ["Alex Fakename won't play\nBen Madeup starts", "Alex Fakename won't play, Bucks say"]
+    "text",
+    [
+        "Alex Fakename won't play\nBen Madeup starts",
+        "Alex Fakename won't play, per the Bucks",
+        "Alex Fakename won't play (rest)",
+    ],
 )
 def test_a_negated_play_ending_his_part_says_he_is_out(text):
     assert said(text) == ["Alex Fakename"]
@@ -696,6 +701,8 @@ def test_a_negated_play_before_a_days_game_says_he_is_out():
         "Alex Fakename will miss Sunday's game with MCL soreness, Ben Madeup starts",
         "Ruled out Saturday, Alex Fakename (ankle) will be re-evaluated, Ben Madeup starts",
         "Sidelined with a sprained ankle, Alex Fakename will miss Saturday, Ben Madeup starts",
+        "Sidelined with MCL soreness, Alex Fakename will miss Saturday, Ben Madeup starts",
+        "RULED OUT SATURDAY, ALEX FAKENAME (ANKLE) RE-EVALUATED NEXT WEEK",
     ],
 )
 def test_his_injury_after_a_capitalised_word_that_names_nobody_raises_him(text):
@@ -715,6 +722,7 @@ def test_a_day_after_his_injury_word_names_nobody(day):
     "text",
     [
         "Ben Madeup starts, Out tonight: Fred Other",
+        "Out tonight: Fred Other, Ben Madeup starts",
         "Ben Madeup starts, Doubtful for Saturday: Fred Other",
         "Ruled out: Fred Other, Ben Madeup starts",
         "Ben Madeup starts, McLeary (knee) out",
