@@ -1665,6 +1665,7 @@ def test_a_new_team_or_the_postseason_after_yet_or_again_says_he_is_out(text):
     [
         "Alex Fakename hasn't played a game for the Heat",
         "Alex Fakename hasn't played now for the Bucks",
+        "Alex Fakename hasn't played in weeks now for the Bucks",
         "Alex Fakename hasn't played a game this season for the Heat",
         "Alex Fakename hasn't played yet for the Bucks without Bo Smithname",
         "Alex Fakename hasn't played yet for his new coach",
