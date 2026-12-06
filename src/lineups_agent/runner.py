@@ -934,10 +934,11 @@ class _Pass:
             if r.yahoo_id in idle_ids or r.yahoo_id in sits
         ]
 
-    def _detail(self, work: _Work, moves: Sequence[Move]) -> None:
-        """Log ``plan_detail``: the plan about to be shadowed or written, the roster
-        before and after, and why each move happens. It only reads; an error in it,
-        logging included, is logged if it can be and never stops the save."""
+    def _detail(self, work: _Work, moves: Sequence[Move], kind: str = "plan_detail") -> None:
+        """Log ``kind``: the plan about to be shadowed or written (``plan_detail``, or a
+        re-planned retry's ``retry_detail``), the roster before and after, and why each
+        move happens. It only reads; an error in it, logging included, is logged
+        (``<kind>_failed``) if it can be and never stops the save."""
         t, plan, page = work.target, work.plan, work.page
         try:
             pace = self._pace(t)
@@ -964,11 +965,11 @@ class _Pass:
                     "started": sorted(plan.kept.started),
                 },
             }
-            self._log("plan_detail", payload)
+            self._log(kind, payload)
         except Exception as exc:  # noqa: BLE001 - the why never costs a lineup
             with contextlib.suppress(Exception):
                 self._log(
-                    "plan_detail_failed",
+                    f"{kind}_failed",
                     {
                         "league": t.league.league_id,
                         "fdate": t.fdate.isoformat(),
@@ -1031,8 +1032,9 @@ class _Pass:
     def _write(self, work: _Work) -> _Written:
         """Submit and verify on the response page. If that doesn't show the
         lineup, re-read the page: a save that landed is confirmed there;
-        otherwise re-plan (moves that did land count as the agent's) and submit
-        once more. Every submit counts against the write cap."""
+        otherwise re-plan (moves that did land count as the agent's), log the
+        re-plan's detail (``retry_detail``, read only) and submit once more.
+        Every submit counts against the write cap."""
         t = work.target
         league, lid, fdate = t.league, t.league.league_id, t.fdate
         counter = f"writes:{lid}"
@@ -1112,10 +1114,15 @@ class _Pass:
             if problems:
                 self._invalid(t, problems)
                 return done(False, problems)
-            if not diff(fresh, fresh_plan.lineup):  # what landed is enough
+            retry = diff(fresh, fresh_plan.lineup)
+            if not retry:  # what landed is enough
                 self._save(t, _baseline(fresh_plan.lineup, fresh, saved, fresh_plan.kept))
                 self._remember(t, work.starters, fresh_plan.lineup)
                 return done(True, [])
+            # rules=None: the re-plan has no rules plan of its own page to tell Claude's
+            # choices by, so no retry move is credited to Claude
+            redo = replace(work, page=fresh, plan=fresh_plan, rules=None)
+            self._detail(redo, retry, "retry_detail")
             page, plan = fresh, fresh_plan
         self._alert(
             f"save_failed:{lid}",

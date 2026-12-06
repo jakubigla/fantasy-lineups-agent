@@ -417,6 +417,15 @@ def test_a_card_saved_after_a_retry_says_its_moves_have_no_recorded_reason():
     assert "No reason was recorded" not in league(h2h(lineup=(lineup(live=True, saved=True),)))
 
 
+def test_a_card_saved_after_a_retry_shows_the_retrys_own_reasons_when_it_logged_them():
+    # a retry logged with its detail (#120) gives its moves their reasons
+    c = lineup(live=True, saved=True, retried=(START,))
+    body = league(h2h(lineup=(c,)))
+    kept = body.split("Saved on Yahoo after a retry: Started Player B.")[1].split("first plan")[0]
+    assert kept.startswith("</p>") and '<span class="why">plays vs BBB</span>' in kept
+    assert "No reason was recorded" not in body
+
+
 def test_a_row_shows_the_lineup_changes_for_which_dates_and_the_count_to_judge():
     later = lineup(fdate=date(2026, 12, 7), key="k2")
     rate = model.Rate("h2h", "1001", "League 1", 0, 0, 2)
