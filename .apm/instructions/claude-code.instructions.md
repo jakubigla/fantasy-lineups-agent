@@ -10,7 +10,9 @@ description: Claude Code project tooling, the edit hook, and trying the plugin f
   - `/fixture <account> [L:T ...]` turns live Yahoo pages into sanitized parser fixtures.
   - The `guard-reviewer` subagent reviews a diff for anything that could make a request change
     more than an own-team lineup or the registered roto add/drop. Use it on any change under
-    `browser/`, `runner.py`, `adds_once.py` or `engine/validate.py`.
+    `browser/`, `runner.py`, `engine/validate.py`, the adds write path (`adds_writer.py`,
+    `adds_runner.py`, `adds_once.py`, `engine/droppable.py`, `engine/adds.py`) or how adds mode
+    is set (`lineups adds-mode`, `set_mode(target="adds")`).
 - A hook runs `ruff check` on each Python file you edit and reports problems back. Fix them before
   you move on.
 - To try the plugin itself from this checkout, run `claude --plugin-dir .`, then `/mcp` to

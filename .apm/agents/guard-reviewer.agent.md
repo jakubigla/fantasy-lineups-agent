@@ -1,6 +1,6 @@
 ---
 name: guard-reviewer
-description: Use after any change under src/lineups_agent/browser/, runner.py, engine/validate.py or guard_rules.toml, and before merging one. Reviews the diff only for ways fantasy-lineups-agent could send Yahoo a request that changes more than an own-team lineup, or leak personal data into the repo.
+description: Use after any change under src/lineups_agent/browser/, runner.py, engine/validate.py, guard_rules.toml, the adds write path (adds_writer.py, adds_runner.py, adds_once.py, engine/droppable.py, engine/adds.py) or how adds mode is set (lineups adds-mode, set_mode(target="adds")), and before merging one. Reviews the diff only for ways fantasy-lineups-agent could send Yahoo a request that changes more than an own-team lineup or the registered roto add/drop, or leak personal data into the repo.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
