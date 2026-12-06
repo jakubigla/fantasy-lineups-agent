@@ -404,8 +404,10 @@ shows both for the add and the drop, with the read time. Logged out of BBM is a 
 notification and the pass goes on without projections; `lineups status` shows how the last pass's
 read went. `lineups status`, the chat and the cockpit show each source the same way: its last
 read of the past week, on any night, until it is read again, so a login BBM needed on an earlier
-night stays failing through the passes that made no add call. A source whose last read failed
-before the daemon's latest start shows as not read since the restart, not as failing.
+night stays failing through the passes that made no add call, for a week after that read; the
+next add call records it again, with a `login:bbm` notification. A failing source is failing
+since the first pass of that failure, on whichever night it began. A source whose last read
+failed before the daemon's latest start shows as not read since the restart, not as failing.
 
 </details>
 

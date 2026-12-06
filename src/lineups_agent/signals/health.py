@@ -12,9 +12,12 @@ How a source stands, the one rule all three readers use (``standing``):
 - Its latest line of the last week's passes (``KEPT``), on any fantasy night, stands until a
   later line takes its place (``supersedes``). A ``not read`` line never takes the place of a
   real read (``ok``, ``off``, ``failed``), so a ``failed`` or ``off`` read on an earlier night
-  stands through the nights BBM was not read, counted failing, and a needs-login never hides.
-  It does take the place of ``not configured``: once ``bbm_league_id`` is set, BBM is not read
-  until an add call, not unconfigured.
+  stands through the nights BBM was not read, counted failing: a needs-login stays shown for
+  a week after its last real read, and the next add call records it again with a ``login:bbm``
+  alert. It does take the place of ``not configured``: once ``bbm_league_id`` is set, BBM is
+  not read until an add call, not unconfigured.
+- A failing line is failing since the first of its run of lines of that status, across nights
+  (``Standing.since``), so one failure reads the same start every night it is shown.
 - A ``failed`` line read before the daemon's latest start (``STARTED``) is shown as ``not read``
   since the restart (``as_of``), since the restart may have fixed it and only the next read can
   say. An ``off`` line (a login needed) stays: it is the owner's to fix.
@@ -167,6 +170,9 @@ class Standing[T]:
     read: SourceHealth  # the line as that pass recorded it
     health: SourceHealth  # as it stands now: ``read``, unless ``as_of`` changed it
     tag: T  # the caller's, from that pass
+    # Failing: the first of the lines of its status before it, with only ``not read`` between
+    # them; None when it is not failing.
+    since: datetime | None = None
 
 
 def standing[T](
@@ -178,14 +184,16 @@ def standing[T](
     """Each source as it stands at ``now`` (the module's rule), from its ``lines`` oldest
     first, each with when it was read and the caller's tag: the latest of the last ``KEPT``
     that takes the place of the ones before (``supersedes``), as of the daemon's latest start
-    (``as_of``). The most recently read first."""
-    latest: dict[str, tuple[datetime, SourceHealth, T]] = {}
+    (``as_of``), failing since the first of its run of lines of that status. The most
+    recently read first."""
+    latest: dict[str, tuple[datetime, SourceHealth, T, datetime]] = {}
     for at, h, tag in lines:
         old = latest.get(h.source)
         if at >= now - KEPT and (old is None or supersedes(h.status, old[1].status)):
-            latest[h.source] = (at, h, tag)
-    stands = [
-        Standing(at, h, as_of(h, at, started, now, fantasy_tz), tag)
-        for at, h, tag in latest.values()
-    ]
+            began = old[3] if old is not None and old[1].status == h.status else at
+            latest[h.source] = (at, h, tag, began)
+    stands = []
+    for at, h, tag, began in latest.values():
+        stood = as_of(h, at, started, now, fantasy_tz)
+        stands.append(Standing(at, h, stood, tag, began if stood.failing else None))
     return sorted(stands, key=lambda s: s.at, reverse=True)

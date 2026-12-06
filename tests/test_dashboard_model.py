@@ -1080,6 +1080,30 @@ def test_the_carried_line_is_the_latest_of_the_night_before_not_its_first(store)
     assert got["BBM"].at == at(10)
 
 
+def test_a_carried_failure_is_failing_since_it_began_on_every_night_it_shows(store):
+    """PR #113 F2: failing at 20:05 and 22:05 on 5 Dec; on 6 Dec BBM was not read."""
+
+    def lines(fdate: str, day: int, hour: int, minute: int, line: dict) -> None:
+        when = datetime(2026, 12, day, hour, minute, tzinfo=TZ)
+        store.log("adds_sources", {"fdate": fdate, "sources": [line]}, when)
+
+    def bbm(now: datetime) -> model.SourceHealthView:
+        cp = model.build(model.snapshot(store, status(), now, TZ, on_ac=lambda: True))
+        (v,) = cp.source_health
+        assert health.read_when(v.since, cp.now, cp.fantasy_tz) == "Sat 5 Dec, 20:05"
+        return v
+
+    lines("2026-12-05", 5, 20, 5, BBM_LOGIN)
+    lines("2026-12-05", 5, 22, 5, BBM_LOGIN)
+    lines("2026-12-05", 5, 23, 30, BBM_IDLE)
+    first = bbm(datetime(2026, 12, 6, 0, 30, tzinfo=TZ))  # still 5 Dec in Los Angeles
+    assert not first.carried and first.since == datetime(2026, 12, 5, 20, 5, tzinfo=TZ)
+    lines(FD, 6, 21, 0, BBM_IDLE)
+    second = bbm(datetime(2026, 12, 6, 22, 0, tzinfo=TZ))
+    assert second.carried and second.since == first.since
+    assert second.at == datetime(2026, 12, 5, 22, 5, tzinfo=TZ)
+
+
 @pytest.mark.parametrize(
     "nights",
     [

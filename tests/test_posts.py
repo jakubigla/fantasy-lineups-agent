@@ -342,3 +342,31 @@ def test_each_source_stands_on_its_own_the_most_recently_read_first():
     x = SourceHealth("X", "ok", 3)
     got = stands((FAILED_AT, x), (FAILED_AT, LOGIN), (STARTED, IDLE), (LATER, x))
     assert got == [(LATER, x, "pass 3"), (FAILED_AT, LOGIN, "pass 1")]
+
+
+def since(*lines: tuple[datetime, SourceHealth], started: datetime | None = None):
+    tagged = [(at, h, None) for at, h in lines]
+    return [(s.read.source, s.since) for s in standing(tagged, started, LATER, LA)]
+
+
+def hours(n: int) -> datetime:
+    return LATER - timedelta(hours=n)
+
+
+def test_a_failure_is_failing_since_the_first_of_its_run_across_nights_and_not_read_lines():
+    """PR #113 F2: one failure reads the same start every night it is shown."""
+    got = since((hours(30), LOGIN), (hours(28), IDLE), (hours(26), LOGIN), (hours(2), IDLE))
+    assert got == [("BBM", hours(30))]
+
+
+def test_a_run_of_failures_begins_again_after_an_ok_read_or_another_status():
+    ok = SourceHealth("BBM", "ok", 2)
+    assert since((hours(9), LOGIN), (hours(8), ok), (hours(7), LOGIN)) == [("BBM", hours(7))]
+    assert since((hours(9), BBM_DOWN), (hours(8), LOGIN), (hours(7), IDLE)) == [("BBM", hours(8))]
+
+
+def test_a_source_not_failing_now_has_no_since():
+    assert since((hours(9), SourceHealth("X", "ok", 1))) == [("X", None)]
+    assert since((hours(9), IDLE)) == [("BBM", None)]
+    # a failure from before the daemon's start stands as not read since the restart
+    assert since((hours(9), BBM_DOWN), (hours(8), BBM_DOWN), started=hours(1)) == [("BBM", None)]

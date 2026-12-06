@@ -456,7 +456,7 @@ class SourceHealthView:
     earlier: tuple[SourceFailure, ...]  # latest first; never the latest line itself
     # Not read yet tonight (no pass reached it, or BBM had no add call): an earlier night's line.
     carried: bool = False
-    # Failing: the pass it began failing at, after its last ok line; None when it is not.
+    # Failing: the pass it began failing at, on any night (``health.Standing.since``).
     since: datetime | None = None
 
 
@@ -724,9 +724,9 @@ def _source_health(
     """Each source as it stands (``health.standing``, the rule ``lineups status`` and the chat
     use), the most recently read first. Tonight is the later of ``night`` and the newest night
     a pass read them (tonight's passes read the sources before tonight's first decision): a
-    line tonight comes with tonight's failing lines before it and when it began failing, and
-    one from an earlier night, standing over tonight's ``not read`` lines or read on no pass
-    tonight, is marked ``carried``."""
+    line tonight comes with tonight's failing lines before it, and one from an earlier night,
+    standing over tonight's ``not read`` lines or read on no pass tonight, is marked
+    ``carried``. A failing one is failing since its run began, on any night."""
     passes = [e for e in events if e["kind"] == health.EVENT]
     newest = max((e["payload"].get("fdate") or "" for e in passes), default="")
     fdate = max(night.isoformat() if night else "", newest)
@@ -739,13 +739,9 @@ def _source_health(
     )
     views = []
     for s in health.standing(lines, snap.started, snap.now, snap.fantasy_tz):
-        if s.tag != fdate:
-            since = s.at if s.health.failing else None
-            views.append(SourceHealthView(s.health, s.at, (), carried=True, since=since))
-            continue
-        seen = tonight[s.read.source]
+        carried = s.tag != fdate
         failed: dict[str, list[datetime]] = defaultdict(list)
-        for when, h in seen:
+        for when, h in () if carried else tonight[s.read.source]:
             if h.failing and h.line != s.read.line:
                 failed[h.line].append(when)
         earlier = sorted(
@@ -753,17 +749,8 @@ def _source_health(
             key=lambda f: f.last,
             reverse=True,
         )
-        since = _since(seen, s.health)
-        views.append(SourceHealthView(s.health, s.at, tuple(earlier), since=since))
+        views.append(SourceHealthView(s.health, s.at, tuple(earlier), carried, s.since))
     return tuple(views)
-
-
-def _since(seen: Sequence[tuple[datetime, SourceHealth]], latest: SourceHealth) -> datetime | None:
-    """When a failing source began failing: its first failing line after its last ok one."""
-    if not latest.failing:
-        return None
-    ok = max((i for i, (_, h) in enumerate(seen) if h.status == health.OK), default=-1)
-    return next((when for when, h in seen[ok + 1 :] if h.failing), None)
 
 
 def _health_lines(
