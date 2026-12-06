@@ -12,9 +12,10 @@ when
   post's team makes his) and says it of him: his part of a sentence (or line) of the post
   (``_says_out``: cut at commas outside parentheses, at one inside them before a name, and
   before ``PART_WORDS``) holds one of ``INJURY_WORDS``, or a plays word negated ("not
-  available", "won't really play Saturday", "doesn't play", "won't play against the Celtics",
-  never "isn't playing well", "can't play the 5" or "can't play vs size"), and none of
-  ``PLAYS_WORDS``.
+  available", "won't really play Saturday", "doesn't play", "didn't play Saturday", "won't
+  play against the Celtics", never "isn't playing well", "can't play the 5", "can't play vs
+  size", "never played better", "didn't play down the stretch" or "shouldn't play"), and none
+  of ``PLAYS_WORDS``.
   "Starters: A, B. C out." raises only C; "A starts with B out" only B; "A (ankle sprain)
   will play Saturday.", "A not listed on injury report" and "A fouled out" (``IDIOMS``)
   nobody.
@@ -63,8 +64,16 @@ from lineups_agent.names import normalize_name
 
 __all__ = [
     "DAYS",
+    "AHEAD_WORDS",
+    "ANY_WORDS",
+    "DAY_WORDS",
     "FORM_WORDS",
     "GAP_WORDS",
+    "NOW_NEGATIONS",
+    "OPINION_AUX",
+    "OWNER_WORDS",
+    "PAST_AUX",
+    "PAST_NEGATIONS",
     "IDIOMS",
     "INJURY_WORDS",
     "LEAD_WORDS",
@@ -125,10 +134,15 @@ PLAYS_WORDS = (
 MAYBE_WORDS = ("questionable", "gtd", "game time", "game-time")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 # Words that, first or second after a negated play, make it about how he plays ("isn't playing
-# well", "can't play center", "can't play this way", "doesn't play big minutes"), not about a
-# game, as any other word does ("won't play in tonight's game", "won't play for two weeks").
+# well", "can't play center", "can't play this way", "hasn't played better"), not about a game,
+# as any other word does ("won't play in tonight's game", "won't play for two weeks"); "much"
+# only when no later time follows it ("won't play much longer", "much this week").
 FORM_WORDS = (
     "well",
+    "better",
+    "worse",
+    "best",
+    "scared",
     "like",
     "great",
     "good",
@@ -146,6 +160,21 @@ FORM_WORDS = (
     "style",
     "minutes",
 )
+# How a negation of a play reads (``_negation``). One of ``NOW_NEGATIONS`` says he will not
+# play ("won't", "is not", "hasn't played since"): he is out unless form follows. One of
+# ``PAST_NEGATIONS``, "not" after one of ``PAST_AUX``, or "never" with none of ``AHEAD_WORDS``
+# reports a game played or a habit ("didn't play down the stretch", "never played better"): he
+# is out only before a game's day ("didn't play Saturday", "doesn't play in Game 3"), or for
+# "doesn't" ("does not") alone ("A (ankle) doesn't play."). "not" after one of
+# ``OPINION_AUX`` ("should not play") says nothing.
+NOW_NEGATIONS = ("not", "never", "cannot", "won't", "can't", "isn't", "aren't", "hasn't", "haven't")
+PAST_NEGATIONS = ("didn't", "doesn't", "wasn't", "weren't", "wouldn't", "couldn't", "hadn't")
+PAST_AUX = ("did", "does", "was", "were", "would", "could", "had")
+OPINION_AUX = ("should",)
+AHEAD_WORDS = ("expected", "going", "set", "slated", "able")  # "is never expected to play again"
+# A game's day, after "in" or "on" or not, as a past negation needs ("didn't play tonight"), with
+# "Game 3".
+DAY_WORDS = ("tonight", "today", "tomorrow", *(d.lower() for d in _WEEKDAYS))
 # Words that may stand between a negation and the play it negates ("won't really play", "will
 # not be able to play", "is not expected to play"): any other word ("won't miss and will play")
 # makes the negation another word's.
@@ -214,26 +243,23 @@ _SUBORDINATE = _words(PART_WORDS)
 # Off the injury report, he plays: "(ankle) not listed on injury report for Sunday".
 _CLEARED = _whole(r"(?:not\s+(?:listed\s+)?on|off|removed\s+from)\s+(?:the\s+)?injury\s+report")
 _REPORT = _whole(r"injury\s+report")  # the report itself names no injury
-# A word that he plays, negated, says he is out: "not available", "will not be available",
-# "won't really play", "doesn't play", "has not played since", "won't suit up", "won't play in
-# tonight's game", "won't play against the Celtics" (``_NEGATED``), unless what follows makes
-# it about how he plays (``_FORM``).
-_NEGATION = r"(?:not|never|cannot|\w+n't)"
-_GAP = rf"(?:{_words(GAP_WORDS)}|(?!only)\w+ly)"  # and an adverb, never "not only"
-_PLAY = rf"(?:play|playing|played|suit(?:s|ing)?\s+up|{_words(PLAYS_WORDS)})"
-# What makes a negated play about form: one of ``FORM_WORDS``, first or second ("well", "very
-# well", "this way", "today's style"); a position by number ("the 5", "the four"); or
-# "against", "vs" or "versus" before a word in lower case ("vs size", "against bigger
-# centers"), where a game has a capitalised team ("vs Boston", "against the Celtics").
-_FORM = (
-    rf"(?:[\w'-]+\s+)?(?:{_words(FORM_WORDS)})(?![\w'-])"
-    r"|the\s+(?:[1-5]|one|two|three|four|five)(?![\w'-])"
-    r"|(?:against|vs\.?|versus)\s+(?!the\s+(?-i:[A-Z]))(?-i:[a-z])"
+# A negation of a play: the word before it (for "not"), the negation, at most five of
+# ``GAP_WORDS`` or adverbs ("won't really play", never "not only"), and play, playing, played,
+# suit up or one of ``PLAYS_WORDS`` ("not available"). ``_negation`` reads it.
+_NEGATED = _whole(
+    rf"(?:(?P<aux>[\w']+)\s+)?(?P<neg>{_words(NOW_NEGATIONS + PAST_NEGATIONS)})"
+    rf"(?P<gap>(?:\s+(?:{_words(GAP_WORDS)}|(?!only)\w+ly)){{0,5}})"
+    rf"\s+(?:play|playing|played|suit(?:ing)?\s+up|{_words(PLAYS_WORDS)})"
 )
-# ponytail: a team in lower case reads as form ("won't play vs boston"), a capitalised player
-# as a game ("can't play against Wembanyama"), and a form word second after a game word as form
-# ("won't play tonight like…"); a team vocabulary after "vs" if a recorded post needs one.
-_NEGATED = _whole(rf"{_NEGATION}(?:\s+{_GAP}){{0,5}}\s+{_PLAY}(?!\s+(?:{_FORM}))")
+_STOP = re.compile(r"[,;:!?()\n]")  # the words after it count up to one of these
+# Words that, opening what follows, keep it about games ("won't play any minutes Saturday",
+# "won't play either way") unless "better" or "worse" follows ("can't play any better"); after
+# against or vs, "against his former team".
+ANY_WORDS = ("any", "either")
+OWNER_WORDS = ("his", "her", "their", "either", "any")
+_VERSUS = ("against", "vs", "versus")
+_POSITIONS = ("1", "2", "3", "4", "5", "one", "two", "three", "four", "five")  # "the 5"
+_LATER_WORDS = ("longer", "this", "next", *DAY_WORDS)  # "much longer", "much this week"
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
 _PART_WORD_START = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
 _NOT_NAME = rf"(?:{_words(NOT_NAMES)})(?![\w'-])"
@@ -274,12 +300,67 @@ _FULL_NAME = re.compile(rf"\s*(?!{_NOT_NAME})[A-Z][a-z][\w'.-]*\s+[A-Z][a-z]")
 _SENTENCE = re.compile(r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
 
 
+# ponytail: a team in lower case reads as form ("won't play vs boston"), a capitalised player
+# as a game ("can't play against Wembanyama"), a form word second after a game word as form
+# ("won't play tonight like…"), and a manner after "with" as a game ("isn't playing with
+# confidence", as on main); a team vocabulary after "vs" if a recorded post needs one.
+def _about_form(words: Sequence[str]) -> bool:
+    """Whether ``words``, those after a negated play, make it about how he plays: one of
+    ``FORM_WORDS`` first or second ("well", "very well", "this way"), "the" before a position
+    ("the 5"), or against, vs or versus before a word in lower case ("vs size", "against the
+    bigger teams"), where a game has a capitalised team ("vs Boston", "against the Celtics")
+    or one of ``OWNER_WORDS`` ("against his former team")."""
+    low = [w.lower() for w in words]
+    if not low or low[0] in ANY_WORDS:
+        return low[1:2] in (["better"], ["worse"])
+    if low[0] in _VERSUS:
+        team = words[2:3] if low[1:2] == ["the"] else words[1:2]
+        return bool(team) and low[1] not in OWNER_WORDS and team[0][0].islower()
+    if low[0] == "the" and low[1:2] and low[1] in _POSITIONS:
+        return True
+    for i, w in enumerate(low[:2]):
+        if w in FORM_WORDS:
+            return not (w == "much" and low[i + 1 : i + 2] and low[i + 1] in _LATER_WORDS)
+    return False
+
+
+def _game_day(words: Sequence[str]) -> bool:
+    """Whether ``words`` open with a game's day, after "in" or "on" or not: one of
+    ``DAY_WORDS`` ("tonight", "Saturday's"), or "Game 3"."""
+    low = [w.lower().removesuffix("'s") for w in words]
+    if low[:1] in (["in"], ["on"]):
+        low = low[1:]
+    return bool(low) and (
+        low[0] in DAY_WORDS or (low[0] == "game" and len(low) > 1 and low[1].isdigit())
+    )
+
+
+def _negation(m: re.Match[str]) -> str:
+    """The negated play ``m`` (``_NEGATED``) as " out " when it says he will miss a game (see
+    ``NOW_NEGATIONS``), else as it was."""
+    neg, aux = m["neg"].lower(), (m["aux"] or "").lower()
+    words = [w.rstrip(".") for w in _STOP.split(m.string[m.end() :], 1)[0].split()[:3]]
+    if neg == "not" and aux in OPINION_AUX:
+        return m.group()
+    ahead = neg == "never" and any(w.lower() in AHEAD_WORDS for w in m["gap"].split())
+    if (
+        neg in PAST_NEGATIONS
+        or (neg == "not" and aux in PAST_AUX)
+        or (neg == "never" and not ahead)
+    ):
+        habit = neg == "doesn't" or (neg == "not" and aux == "does")
+        out = _game_day(words) or (habit and not words)
+    else:
+        out = not _about_form(words)
+    return f"{m.group()[: m.start('neg') - m.start()]} out " if out else m.group()
+
+
 def _status(text: str) -> str:
     """``text`` with its phrases read as the words they mean: a clearance as "cleared to play",
-    the report's name as "report", a negated plays word as "out", an idiom as nothing."""
+    the report's name as "report", an idiom as nothing (a negated play is read before,
+    ``_negation``)."""
     text = _CLEARED.sub(" cleared to play ", text)
     text = _REPORT.sub(" report ", text)
-    text = _NEGATED.sub(" out ", text)
     return _IDIOM.sub(" ", text)
 
 
@@ -374,6 +455,7 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     play" says nobody."""
     out: set[str] = set()
     for sentence in _SENTENCE.split(post.text.replace("’", "'")):
+        sentence = _NEGATED.sub(_negation, sentence)
         parts = _parts(sentence, lambda text: bool(_named(post, text, players)))
         named = [_named(post, p, players) for p in parts]
         who = next((n for n in named if n), ())

@@ -306,7 +306,8 @@ parentheses, at one inside them before another player's name, and before with, w
 holds an injury word (out, sprain, contusion, left the game, won't play Saturday, won't really
 play, doesn't play, not available, …) and no word that he plays (will play, available, probable,
 not listed on the injury report, …); "fouled out", "isn't playing well", "can't play the 5",
-"can't play vs size" and the like say nothing, and a teammate listed Questionable or GTD in the
+"can't play vs size", "never played better", "didn't play down the stretch" (a past or habitual
+negation says out only before a game's day: "didn't play Saturday") and the like say nothing, and a teammate listed Questionable or GTD in the
 same line is not raised. Each stands
 across nights until he plays, a later report lists him Available or Probable (or drops him after
 listing him), or 14 days pass with no source naming him again; one a report ended stays ended for
