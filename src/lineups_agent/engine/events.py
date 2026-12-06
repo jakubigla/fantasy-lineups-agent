@@ -859,7 +859,8 @@ def link_posts(
     ("P. Washington", or his full name). Alone it is ambiguous: it names neither him nor the
     team, and a surname held by players of both a team the post names and the team it may
     name links nobody. When the post names no team, the team it may name is its only team,
-    so a surname only one player has links him only if he plays for it. With P.J.
+    so a surname only one player has links him only if he plays for it, an everyday word
+    too ("Washington: Young (ankle) out" names Trae Young). With P.J.
     Washington listed, "Washington: Johnson is out" and "Mavericks at Washington: Johnson is
     out" link no Washington, and no Johnson unless the only one listed plays for the Wizards.
 
@@ -899,8 +900,10 @@ def link_posts(
                 if any(h.team in maybe for h in said):
                     pick = []  # a namesake on the team the post may name
             else:
-                # Alone, an everyday word as his surname may be the word.
-                pick = [h for h in said if not _common_surname(h)] if len(same) == 1 else []
+                # Alone, an everyday word as his surname may be the word, unless the team
+                # the post may name is his.
+                pick = [h for h in said if not _common_surname(h) or h.team in maybe]
+                pick = pick if len(same) == 1 else []
                 if maybe and any(h.team not in maybe for h in pick):
                     pick = []  # the post may be about the team, not about his
             if len(pick) == 1:

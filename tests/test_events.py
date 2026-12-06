@@ -710,6 +710,28 @@ def test_an_everyday_word_alone_never_names_its_lone_holder(text, linked):
 
 
 @pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        # With P.J. Washington listed, a lone "Washington" may name the Wizards: an everyday
+        # word as a surname then names a Wizard, and nobody else.
+        (
+            "Washington: Young (ankle) out tonight",
+            {"P.J. Washington": "DAL", "Trae Young": "WAS"},
+            ("Trae Young",),
+        ),
+        (
+            "Washington: Young (ankle) out tonight",
+            {"P.J. Washington": "DAL", "Trae Young": "ATL"},
+            (),
+        ),
+        ("Young (ankle) out tonight", {"P.J. Washington": "DAL", "Trae Young": "WAS"}, ()),
+    ],
+)
+def test_an_everyday_word_names_its_holder_on_the_team_the_post_may_name(text, players, linked):
+    assert linked_players(text, players) == linked
+
+
+@pytest.mark.parametrize(
     ("text", "linked"),
     [
         ("da Silva starts", True),
