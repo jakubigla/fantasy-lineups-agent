@@ -20,6 +20,7 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import Config
+from lineups_agent.dashboard.model import lineup_key
 from lineups_agent.engine.h2h import plan_h2h
 from lineups_agent.engine.notes import NotesStore
 from lineups_agent.models import (
@@ -1886,6 +1887,35 @@ def test_live_pass_logs_plan_detail_and_writes_as_before(
     finally:
         bare_store.close()
     assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
+
+
+@pytest.mark.parametrize(
+    ("served", "respond", "kinds"),
+    [
+        ("verified", "apply", ["plan_detail", "lineup_write"]),
+        ("confirmed", "ignore", ["plan_detail", "lineup_write", "lineup_write_confirmed"]),
+        ("rejected", "ignore", ["plan_detail", "lineup_write", "lineup_write"]),
+    ],
+)
+def test_a_live_pass_logs_its_plan_and_its_writes_at_one_time_with_the_same_moves(
+    store, notes, alerts, synthetic, served, respond, kinds
+):
+    # The cockpit ties a lineup card to its pass's saves by this `at` and these moves (#66, #71).
+    league = syn_league()
+    before = synthetic.add(out_sub_page())
+    after = synthetic.add(out_sub_page(og="BN", sg="PG"))
+    pages = {"verified": [before, after], "confirmed": [before, before, after]}
+    session = FakeSession({url(league): pages.get(served, [before])}, respond=respond)
+    later = NOW + timedelta(minutes=7)
+    run(session, [league], store, notes, alerts, now=later)
+    logged = store.events(SINCE, kinds=["plan_detail", "lineup_write", "lineup_write_confirmed"])
+    assert [e["kind"] for e in logged] == kinds
+    assert {e["at"] for e in logged} == {later}
+    plan, first = logged[0]["payload"], logged[1]["payload"]
+    assert first["attempt"] == 1
+    assert lineup_key("h2h", "L1", plan["fdate"], plan["moves"]) == lineup_key(
+        "h2h", "L1", first["fdate"], first["moves"]
+    )
 
 
 def test_detail_carries_the_notes_applied_and_the_kept_choices(store, notes, alerts, synthetic):
