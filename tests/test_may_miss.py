@@ -1579,7 +1579,10 @@ def test_a_perfect_negation_with_how_he_played_after_yet_again_or_now_says_nothi
     ["without Bo Smithname", "off the bench", "at the 5", "in which he shot well",
      "where he shot well", "that he enjoyed", "as a starter", "as an All-Star",
      "like himself", "together", "alongside Bo Smithname", "behind Bo Smithname",
-     "outside the starting lineup", "with fewer than 10 rebounds", "next to Bo Smithname"],
+     "outside the starting lineup", "with fewer than 10 rebounds", "next to Bo Smithname",
+     "with more than 20 points", "under 30 minutes", "above 40 percent", "below 30 percent",
+     "with 20 points", "with 30 minutes", "shooting 40 percent", "in the clutch",
+     "at the rim", "at the end that he enjoyed", "that was a win"],
 )  # fmt: skip
 def test_a_perfect_negation_with_how_he_played_after_since_its_object_says_nothing(lead):
     assert said(f"Alex Fakename hasn't played a single game since the trade {lead}") == []
@@ -1613,3 +1616,86 @@ def test_a_long_run_of_spans_is_read_to_its_end():
     assert said(f"Alex Fakename hasn't played {spans}off the bench") == []
     assert said(f"Alex Fakename hasn't played {'games ' * 5000}") == ["Alex Fakename"]
     assert said(f"Alex Fakename hasn't played {'yet ' * 5000}at the 5") == []
+
+
+def test_how_he_played_anywhere_after_since_says_nothing():
+    text = "Alex Fakename hasn't played a single game since the trade to Boston last month"
+    assert said(text) == ["Alex Fakename"]
+    assert said(f"{text} without Bo Smithname") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played since spraining his ankle at the end of November",
+        "Alex Fakename hasn't played since the trade at the deadline",
+        "Alex Fakename hasn't played since the birth of his child at the start of the week",
+        "Alex Fakename hasn't played since the beginning of the month at the beginning",
+        "Alex Fakename hasn't played since the trade that sent him to Milwaukee",
+        "Alex Fakename hasn't played a game since the deal that brought him to Milwaukee",
+        "Alex Fakename hasn't played since the trade that shipped him out of Boston",
+        "Alex Fakename hasn't played since the deal that landed him in Milwaukee",
+        "Alex Fakename hasn't played since the trade that moved him to Milwaukee",
+        "Alex Fakename hasn't played since the illness that kept him home",
+    ],
+)
+def test_a_cause_after_since_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played yet for the Bucks",
+        "Alex Fakename hasn't played a game yet for his new team",
+        "Alex Fakename hasn't played again for Milwaukee",
+        "Alex Fakename hasn't played again after the trade",
+        "Alex Fakename hasn't played yet following the trade to the Bucks",
+        "Alex Fakename hasn't played yet for the Bucks this season",
+        "Alex Fakename hasn't played yet this postseason",
+    ],
+)
+def test_a_new_team_or_the_postseason_after_yet_or_again_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played a game for the Heat",
+        "Alex Fakename hasn't played now for the Bucks",
+        "Alex Fakename hasn't played a game this season for the Heat",
+        "Alex Fakename hasn't played yet for the Bucks without Bo Smithname",
+        "Alex Fakename hasn't played yet for his new coach",
+        "Alex Fakename hasn't played yet for his team",
+        "Alex Fakename hasn't played yet for",
+        "Alex Fakename hasn't played again after the trade off the bench",
+        "Alex Fakename hasn't played again after the break",
+        "Alex Fakename hasn't played again after",
+        "Alex Fakename hasn't played yet following the trade without Bo Smithname",
+        "Alex Fakename hasn't played well this postseason",
+    ],
+)
+def test_a_team_or_the_trade_after_anything_but_yet_or_again_says_nothing(text):
+    assert said(text) == []
+
+
+@pytest.mark.parametrize("month", ["Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep",
+                                   "Sept", "Oct", "Nov", "Dec", "nov", "NOV"])  # fmt: skip
+def test_a_month_before_a_day_does_not_end_his_sentence(month):
+    assert said(f"Alex Fakename hasn't played since {month}. 20") == ["Alex Fakename"]
+    assert said(f"Alex Fakename hasn't played since {month}. 20 without Bo Smithname") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename hasn't played since Nov. Without Bo Smithname the Bucks are 2-5",
+        "Alex Fakename hasn't played since Nov. 20? Without Bo Smithname the Bucks are 2-5",
+        "Alex Fakename hasn't played since the trade. Nov. 20 without Bo Smithname was a win",
+        "Alex Fakename hasn't played since Nov.\n20 without Bo Smithname",
+        "Alex Fakename hasn't played since Denov. 20 without Bo Smithname",
+    ],
+)
+def test_a_month_before_anything_but_a_day_still_ends_his_sentence(text):
+    assert said(text) == ["Alex Fakename"]

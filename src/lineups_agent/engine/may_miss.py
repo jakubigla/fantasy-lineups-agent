@@ -90,6 +90,7 @@ __all__ = [
     "PLAYS_WORDS",
     "REASON_WORDS",
     "REST_WORDS",
+    "SINCE_CAUSES",
     "SINCE_FORM_LEADS",
     "SINCE_WORDS",
     "SPAN_SLOTS",
@@ -204,9 +205,10 @@ SINCE_WORDS = ("since", "again", "yet")  # "hasn't played since"
 # couple of weeks", "in 10 straight games"); "while" and "time" only after "a" or "long" ("for a
 # while", "in a long time"), never "while Smith was on the floor". After the span word only
 # nothing, "in a row", "again", "yet" or "now", another span ("a game this season"), "since" with
-# none of ``SINCE_FORM_LEADS`` after it, or a rest reason (``_rest_reason``) leave it games he
-# missed (``_span_tail``): "a single game together this season", "off the bench", "without
-# Smith", "yet at the 5" and "since the trade without Smith" are how he played.
+# none of ``SINCE_FORM_LEADS`` after it, right after "yet" or "again" a new team ("for the Bucks",
+# "for his new team", "after the trade", ``_new_team``), or a rest reason (``_rest_reason``) leave
+# it games he missed (``_span_tail``): "a single game together this season", "off the bench",
+# "without Smith", "yet at the 5" and "since the trade without Smith" are how he played.
 SPAN_SLOTS = (
     ("in", "for", "at", "over"),
     ("all",),
@@ -218,8 +220,10 @@ SPAN_SLOTS = (
     ("of",),
 )
 # Words that, anywhere after a span's "since", make it how he played since then ("a single game
-# since the trade without Smith", "since November off the bench", "in which he shot well"), not
-# games he missed; a pair is two words in a row.
+# since the trade without Smith", "since November off the bench", "in which he shot well", "with
+# more than 20 points", "under 30 minutes"), not games he missed; one of two words is those two
+# in a row. Before one of its ``SINCE_CAUSES`` one is a cause of his absence instead ("since
+# spraining his ankle at the end of November", "since the trade that sent him to Boston").
 SINCE_FORM_LEADS = (
     "without",
     "off",
@@ -231,12 +235,24 @@ SINCE_FORM_LEADS = (
     "behind",
     "outside",
     "fewer",
-    ("next", "to"),
-    ("at", "the"),
-    ("in", "which"),
-    ("as", "a"),
-    ("as", "an"),
+    "than",
+    "under",
+    "above",
+    "below",
+    "percent",
+    "points",
+    "minutes",
+    "clutch",
+    "next to",
+    "at the",
+    "in which",
+    "as a",
+    "as an",
 )
+SINCE_CAUSES = {
+    "at the": ("end", "start", "beginning", "deadline"),
+    "that": ("sent", "shipped", "brought", "landed", "moved", "kept"),
+}
 COUNT_WORDS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "few")
 STREAK_WORDS = ("straight", "consecutive")
 SPAN_WORDS = (
@@ -249,6 +265,7 @@ SPAN_WORDS = (
     "month",
     "months",
     "season",
+    "postseason",
     "year",
     "series",
     "while",
@@ -401,8 +418,14 @@ _INNER_COMMA = re.compile(r",([^,]*)")  # a comma inside one, and what follows u
 # "Achilles Tendon", "MRI pending" or "Grade 2".
 _FULL_NAME = re.compile(rf"\s*(?!{_NOT_NAME})[A-Z][a-z][\w'.-]*\s+[A-Z][a-z]")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
-# case), "vs." or a capital initial ("P.J. Washington").
-_SENTENCE = re.compile(r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
+# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation before a digit
+# ("since Nov. 20", "Sept. 30"; "out in Nov. Next…" ends one).
+_MONTHS = ("jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_SENTENCE = re.compile(
+    r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])"
+    rf"(?!(?:(?<=\b(?i:{_words(_MONTHS)}))|(?<=\b(?i:sept)))\.\s+\d)"
+    r"[.!?;]\s+|\n+"
+)
 
 
 # ponytail: a team in lower case reads as form ("won't play vs boston"), a capitalised player
@@ -432,12 +455,12 @@ def _about_form(words: Sequence[str], *, future: bool) -> bool:
     return False
 
 
-def _team(low: Sequence[str]) -> int:
-    """How many of ``low`` (words in lower case) open with one of ``_TEAM_LEADS`` and a team: "the"
+def _team(low: Sequence[str], leads: Collection[str] = _TEAM_LEADS) -> int:
+    """How many of ``low`` (words in lower case) open with one of ``leads`` and a team: "the"
     or not, then words of a team's names or its tricode (``events.TEAM_WORDS``: "vs Boston",
     "against the Boston Celtics", "vs 76ers", "vs BOS", "loss to the Celtics"); 0 when they don't
     ("vs size", "against his former team", "vs LeBron", "to Kerr's liking")."""
-    if low[:1] == [] or low[0] not in _TEAM_LEADS:
+    if low[:1] == [] or low[0] not in leads:
         return 0
     i = 2 if low[1:2] == ["the"] else 1
     n = i
@@ -509,23 +532,48 @@ def _game_day(low: Sequence[str]) -> bool:
     return ok and _reason(low[i + 1 + len(after) :])
 
 
-# ponytail: a how-he-played lead anywhere after "since" refuses it, so "since spraining his ankle
-# at the end of November", "since the trade at the deadline" and "since the injury that kept him
-# out" say nothing; the injury report still does.
+# ponytail: a how-he-played lead anywhere after "since" refuses it unless one of its
+# ``SINCE_CAUSES`` follows, so "since the game where he hurt his knee", "since the injury that
+# ended his streak", "since going under the knife" and "since the trade at the time" say nothing;
+# the injury report still does.
 def _form_since(low: Sequence[str]) -> bool:
-    """Whether ``low``, the words after a span's "since", hold one of ``SINCE_FORM_LEADS``
-    ("the trade without Smith", "November at the 5"): how he played since then."""
-    pairs = pairwise([*low, ""])
-    return any(w in SINCE_FORM_LEADS or (w, nxt) in SINCE_FORM_LEADS for w, nxt in pairs)
+    """Whether ``low``, the words after a span's "since", hold one of ``SINCE_FORM_LEADS`` before
+    none of its ``SINCE_CAUSES`` ("the trade without Smith", "November at the 5", never "the trade
+    at the deadline"): how he played since then."""
+    for i in range(len(low)):
+        for lead in SINCE_FORM_LEADS:
+            n = len(lead.split())
+            nxt = low[i + n : i + n + 1]
+            if " ".join(low[i : i + n]) == lead and not (
+                nxt and nxt[0] in SINCE_CAUSES.get(lead, ())
+            ):
+                return True
+    return False
+
+
+# ponytail: only right after "yet" or "again", and only a team's names, a tricode or "his new
+# team", so "hasn't played a game for the Heat" (how he played, or a former team), "yet in a
+# Bucks uniform", "yet with his new team" and "again in December" say nothing.
+def _new_team(low: Sequence[str]) -> int:
+    """How many of ``low`` (words in lower case, at least one) open with a new team: "for" and a
+    team (``_team``: "for the Bucks", "for Milwaukee") or "for his new team", or "after" or
+    "following" "the trade", with "to" a team or not ("after the trade to the Bucks"); 0 when
+    they don't."""
+    if low[:4] == ["for", "his", "new", "team"]:
+        return 4
+    if low[0] in ("after", "following") and low[1:3] == ["the", "trade"]:
+        return 3 + _team(low[3:])
+    return _team(low, ("for",))
 
 
 def _span_tail(low: Sequence[str]) -> bool:
     """Whether ``low``, the words after a span of games (or after a perfect negated play's
     "since", "again" or "yet"), leave it games he missed: in turn, any of "in a row", "again",
-    "yet", "now" and another span ("a game this season", ``_span``), then nothing, "since" with
-    none of ``SINCE_FORM_LEADS`` after it ("in a game since Nov. 20", never "since the trade
-    without Smith"), or a rest reason ("in two weeks with a sore knee"); never "yet at the 5" or
-    "now like he did in November". Read in a loop, so a run of any length ends."""
+    "yet", "now", another span ("a game this season", ``_span``) and, right after "yet" or
+    "again", a new team ("yet for the Bucks", ``_new_team``), then nothing, "since" with none of
+    ``SINCE_FORM_LEADS`` after it ("in a game since Nov. 20", never "since the trade without
+    Smith"), or a rest reason ("in two weeks with a sore knee"); never "yet at the 5", "now for
+    the Bucks" or "now like he did in November". Read in a loop, so a run of any length ends."""
     i = 0
     while True:
         i += 3 if low[i : i + 3] == ["in", "a", "row"] else 0
@@ -534,6 +582,8 @@ def _span_tail(low: Sequence[str]) -> bool:
         if low[i] == "since":
             return not _form_since(low[i + 1 :])
         step = 1 if low[i] in ("again", "yet", "now") else _span(low, i)
+        if not step and low[i - 1 : i] in (["yet"], ["again"]):
+            step = _new_team(low[i:])
         if not step:
             return _rest_reason(low[i:])
         i += step

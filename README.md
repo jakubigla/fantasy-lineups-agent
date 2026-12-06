@@ -310,11 +310,14 @@ available, probable, not listed on the injury report, …). "fouled out", "isn't
 "can't play the 5", "can't play vs size", "hasn't played up to his contract", "never played
 better", "hasn't played in a back-to-back this season", "didn't play down the stretch" and the
 like say nothing. A perfect negation says out before a span of games ("hasn't played since", "in
-weeks", "all season", "in the last five games") with nothing after it but another span, yet,
-again or now (each held to the same), since, or a rest or illness reason; never before a count of
-something else ("in the 4th in three straight games", "30 all season") or with how he played
-after it ("a single game together this season", "off the bench", "yet at the 5", "since the trade
-without Smith"). "fouling out" says nothing either. A past or habitual one says out only when a
+weeks", "all season", "in the last five games", "this postseason") with nothing after it but
+another span, yet, again or now (each held to the same), since, a new team right after yet or
+again ("yet for the Bucks", "again after the trade"), or a rest or illness reason; never before a
+count of something else ("in the 4th in three straight games", "30 all season") or with how he
+played after it ("a single game together this season", "off the bench", "yet at the 5", "since the
+trade without Smith", "since November under 30 minutes"), though a cause after since still counts
+("since spraining his ankle at the end of November", "since the trade that sent him to Boston").
+"fouling out" says nothing either. "Nov. 20" and the like don't end a sentence. A past or habitual one says out only when a
 game's day follows it, directly or after "again", "at all" or a team ("didn't play Saturday",
 "doesn't play this weekend", "didn't play in Saturday's loss", "against Boston tonight"), with
 nothing after the day but a team, "either" or a rest or illness reason ("because of rest", "with
