@@ -414,30 +414,31 @@ def _last_season(record: str | None) -> dict | None:
 def _sources(
     store: StateStore, now: datetime, local: ZoneInfo, fantasy_tz: ZoneInfo
 ) -> dict | None:
-    """Each post source's latest line over the last week's watch passes (``adds_sources``),
-    the most recently read first, each with when it was read: a pass that stopped before a
-    source keeps that source's earlier line, and a ``not read`` (BBM, no add call) keeps the
-    last real read, unless it failed before the daemon's latest start (``health.as_of``)."""
-    events = store.events(now - timedelta(days=7), [health.EVENT])
+    """Each source as it stands over the last week's watch passes (``adds_sources``,
+    ``health.standing``), the most recently read first, each with when it was read: a pass
+    that stopped before a source keeps its earlier line, a ``not read`` (BBM, no add call)
+    keeps the last real read, and a failure read before the daemon's latest start is not read
+    since the restart."""
+    events = store.events(now - health.KEPT, [health.EVENT])
     if not events:
         return None
-    latest: dict[str, tuple[datetime, dict]] = {}  # in the order a pass reads them
-    for e in events:
-        for raw in e["payload"].get("sources") or []:
-            if isinstance(raw, dict) and "source" in raw:
-                old = latest.get(str(raw["source"]))
-                if old is None or health.supersedes(raw.get("status"), old[1].get("status")):
-                    latest[str(raw["source"])] = (e["at"], raw)
-    newest = sorted(latest.values(), key=lambda line: line[0], reverse=True)
+    lines = (
+        (e["at"].astimezone(local), h, raw)
+        for e in events
+        for raw in e["payload"].get("sources") or []
+        if (h := health.SourceHealth.from_json(raw)) is not None
+    )
     started = health.started_at(store.value(health.STARTED))
-    lines = []
-    for at, raw in newest:
-        h = health.SourceHealth.from_json(raw)
-        stood = health.as_of(h, at.astimezone(local), started, now, fantasy_tz) if h else None
-        if stood is not None and stood is not h:
-            raw = stood.to_json()  # a failure from before the restart: not read since
-        lines.append({**raw, "at": at.astimezone(local).isoformat()})
-    return {"at": events[-1]["at"].astimezone(local).isoformat(), "lines": lines}
+    return {
+        "at": events[-1]["at"].astimezone(local).isoformat(),
+        "lines": [
+            {  # the recorded line, unless it failed before the restart: not read since
+                **(s.tag if s.health is s.read else s.health.to_json()),
+                "at": s.at.isoformat(),
+            }
+            for s in health.standing(lines, started, now, fantasy_tz)
+        ],
+    }
 
 
 @mcp.tool()

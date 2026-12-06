@@ -3,19 +3,27 @@
 A post source (``signals/posts.py``) and Basketball Monster (``bbm/reader.health``) report
 one ``SourceHealth`` a pass: ``ok`` with what it gave, ``off`` with why it read nothing on
 purpose (no key, a daily cap, the budget spent, a login needed), ``failed`` with the error's
-first line, ``not configured``, or (BBM, read only for an add call) ``not read``. A ``not
-read`` line never hides an earlier real read of the same source (``supersedes``). The watch
+first line, ``not configured``, or (BBM, read only for an add call) ``not read``. The watch
 pass records the lines in the night's recording and as an ``adds_sources`` state event;
-``lineups status`` and the cockpit show them. Never an alert.
+``lineups status``, the chat's ``status`` and the cockpit show them. Never an alert.
 
-A ``failed`` line read before the daemon's latest start (``STARTED``) is shown as ``not read``
-since the restart (``as_of``), since the restart may have fixed it and only the next read can
-say: BBM is read only for an add call, so its last failure would otherwise stand for nights.
+How a source stands, the one rule all three readers use (``standing``):
+
+- Its latest line of the last week's passes (``KEPT``), on any fantasy night, stands until a
+  later line takes its place (``supersedes``). A ``not read`` line never takes the place of a
+  real read (``ok``, ``off``, ``failed``), so a ``failed`` or ``off`` read on an earlier night
+  stands through the nights BBM was not read, counted failing, and a needs-login never hides.
+  It does take the place of ``not configured``: once ``bbm_league_id`` is set, BBM is not read
+  until an add call, not unconfigured.
+- A ``failed`` line read before the daemon's latest start (``STARTED``) is shown as ``not read``
+  since the restart (``as_of``), since the restart may have fixed it and only the next read can
+  say. An ``off`` line (a login needed) stays: it is the owner's to fix.
+- A time read on an earlier day or fantasy night names its day and date (``read_when``).
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from datetime import datetime, timedelta, tzinfo
 from typing import Any, Literal
 
 __all__ = [
@@ -27,11 +35,14 @@ __all__ = [
     "OK",
     "STARTED",
     "HealthStatus",
+    "KEPT",
     "SourceHealth",
+    "Standing",
     "as_of",
     "first_line",
     "read_when",
     "report",
+    "standing",
     "started_at",
     "supersedes",
 ]
@@ -42,6 +53,7 @@ HealthStatus = Literal["ok", "off", "failed", "not configured", "not read"]
 _MAX_REASON = 200
 STARTED = "daemon:started"  # state value: when the daemon last started, ISO 8601
 SINCE_RESTART = "since the restart"  # a not read line's reason, after a stale failure
+KEPT = timedelta(days=7)  # a source's line stands this long after its read, at most
 
 
 def first_line(error: object) -> str:
@@ -113,8 +125,9 @@ def report(source: str, count: int, problems: Sequence[tuple[HealthStatus, str]]
 
 def supersedes(new: str | None, old: str | None) -> bool:
     """Whether a line of status ``new`` takes the place of an earlier one of ``old``: any
-    line does, except a ``not read`` after a real read (the pass just did not need it)."""
-    return new != NOT_READ or old == NOT_READ
+    line does, except a ``not read`` after a real read (the pass just did not need it). A
+    ``not read`` after ``not configured`` does: the source is configured now."""
+    return new != NOT_READ or old in (NOT_READ, NOT_CONFIGURED)
 
 
 def started_at(value: str | None) -> datetime | None:
@@ -126,11 +139,12 @@ def started_at(value: str | None) -> datetime | None:
 
 
 def read_when(at: datetime, now: datetime, fantasy_tz: tzinfo) -> str:
-    """When a line was read, in ``at``'s zone: ``10:16``, or ``Sat 10:16`` when it was read on
-    an earlier day there or an earlier fantasy night than ``now``'s."""
+    """When a line was read, in ``at``'s zone: ``10:16``, or ``Sat 5 Dec, 10:16`` when it was
+    read on an earlier day there or an earlier fantasy night than ``now``'s: a weekday alone
+    reads as this week's, and a line can stand for a week (``KEPT``) or more."""
     earlier_day = at.date() < now.astimezone(at.tzinfo).date()
     earlier = earlier_day or at.astimezone(fantasy_tz).date() < now.astimezone(fantasy_tz).date()
-    return f"{at:%a %H:%M}" if earlier else f"{at:%H:%M}"
+    return f"{at:%a} {at.day} {at:%b, %H:%M}" if earlier else f"{at:%H:%M}"
 
 
 def as_of(
@@ -143,3 +157,35 @@ def as_of(
         return h
     why = f"{SINCE_RESTART} (last read failed at {read_when(at, now, fantasy_tz)}: {h.reason})"
     return SourceHealth(h.source, NOT_READ, 0, why, h.unit)
+
+
+@dataclass(frozen=True)
+class Standing[T]:
+    """One source as it stands now: the line that stands, as read and as shown."""
+
+    at: datetime  # when its pass read the line
+    read: SourceHealth  # the line as that pass recorded it
+    health: SourceHealth  # as it stands now: ``read``, unless ``as_of`` changed it
+    tag: T  # the caller's, from that pass
+
+
+def standing[T](
+    lines: Iterable[tuple[datetime, SourceHealth, T]],
+    started: datetime | None,
+    now: datetime,
+    fantasy_tz: tzinfo,
+) -> list[Standing[T]]:
+    """Each source as it stands at ``now`` (the module's rule), from its ``lines`` oldest
+    first, each with when it was read and the caller's tag: the latest of the last ``KEPT``
+    that takes the place of the ones before (``supersedes``), as of the daemon's latest start
+    (``as_of``). The most recently read first."""
+    latest: dict[str, tuple[datetime, SourceHealth, T]] = {}
+    for at, h, tag in lines:
+        old = latest.get(h.source)
+        if at >= now - KEPT and (old is None or supersedes(h.status, old[1].status)):
+            latest[h.source] = (at, h, tag)
+    stands = [
+        Standing(at, h, as_of(h, at, started, now, fantasy_tz), tag)
+        for at, h, tag in latest.values()
+    ]
+    return sorted(stands, key=lambda s: s.at, reverse=True)

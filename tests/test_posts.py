@@ -1,7 +1,7 @@
 """The post-source seam: X readers swap by config, and every source feeds link_posts alike."""
 
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,6 +17,7 @@ from lineups_agent.signals.health import (
     first_line,
     read_when,
     report,
+    standing,
     started_at,
     supersedes,
 )
@@ -213,6 +214,8 @@ def test_a_line_recorded_before_units_counts_posts():
         ("not read", "not read", True),
         ("ok", "not read", True),
         ("not read", None, False),
+        ("not read", "not configured", True),  # #86: configured since, just not read yet
+        ("not configured", "ok", True),
     ],
 )
 def test_a_not_read_line_never_takes_the_place_of_a_real_read(new, old, takes_its_place):
@@ -234,12 +237,12 @@ def test_a_failure_read_before_the_daemons_latest_start_is_not_read_since_the_re
         "BBM",
         "not read",
         0,
-        "since the restart (last read failed at Sat 10:16: Playwright Sync API inside the "
+        "since the restart (last read failed at Sat 5 Dec, 10:16: Playwright Sync API inside the "
         "asyncio loop)",
         "player",
     )
     assert stood.line == (
-        "BBM: not read since the restart (last read failed at Sat 10:16: Playwright Sync API "
+        "BBM: not read since the restart (last read failed at Sat 5 Dec, 10:16: Playwright Sync API "
         "inside the asyncio loop)"
     )
     assert not stood.failing
@@ -265,17 +268,25 @@ def test_only_a_failed_line_from_before_the_start_changes(h):
     assert as_of(h, FAILED_AT, STARTED, LATER, LA) is h
 
 
-def test_a_line_read_on_an_earlier_local_day_or_fantasy_night_names_its_day():
+def test_a_line_read_on_an_earlier_local_day_or_fantasy_night_names_its_day_and_date():
     assert read_when(FAILED_AT, STARTED, LA) == "10:16"  # the same day and night
     # Sun 01:17 in Warsaw is still 5 Dec in LA: the local day alone names it (verifier, F1)
-    assert read_when(FAILED_AT, datetime(2026, 12, 6, 1, 17, tzinfo=WARSAW), LA) == "Sat 10:16"
+    assert (
+        read_when(FAILED_AT, datetime(2026, 12, 6, 1, 17, tzinfo=WARSAW), LA) == "Sat 5 Dec, 10:16"
+    )
     # the chat's now is UTC: 23:30 on Sat in UTC is already Sun 00:30 in Warsaw
-    assert read_when(FAILED_AT, datetime(2026, 12, 5, 23, 30, tzinfo=UTC), LA) == "Sat 10:16"
+    assert read_when(FAILED_AT, datetime(2026, 12, 5, 23, 30, tzinfo=UTC), LA) == "Sat 5 Dec, 10:16"
     # Sat 08:30 in Warsaw is 4 Dec in LA, seen Sat 10:00 (5 Dec there): the night alone names it
     early = datetime(2026, 12, 5, 8, 30, tzinfo=WARSAW)
-    assert read_when(early, datetime(2026, 12, 5, 10, 0, tzinfo=WARSAW), LA) == "Sat 08:30"
+    assert read_when(early, datetime(2026, 12, 5, 10, 0, tzinfo=WARSAW), LA) == "Sat 5 Dec, 08:30"
     stood = as_of(BBM_DOWN, FAILED_AT, STARTED, datetime(2026, 12, 5, 22, 0, tzinfo=WARSAW), LA)
     assert stood.reason.startswith("since the restart (last read failed at 10:16: ")
+
+
+def test_a_line_read_a_week_ago_names_its_date_not_only_a_weekday_that_reads_as_this_weeks():
+    """#108: the last night before the All-Star break, seen a week later."""
+    thu = datetime(2027, 2, 11, 22, 10, tzinfo=WARSAW)
+    assert read_when(thu, datetime(2027, 2, 18, 23, 0, tzinfo=WARSAW), LA) == "Thu 11 Feb, 22:10"
 
 
 @pytest.mark.parametrize(
@@ -284,3 +295,50 @@ def test_a_line_read_on_an_earlier_local_day_or_fantasy_night_names_its_day():
 )
 def test_the_daemons_start_reads_back_from_its_state_value(value, start):
     assert started_at(value) == start
+
+
+# -- how a source stands: one rule for status, the chat and the cockpit (#86, #107) --------
+
+IDLE = SourceHealth("BBM", "not read", 0, "no add call")
+LOGIN = SourceHealth("BBM", "off", 0, "needs login")
+
+
+def stands(*lines: tuple[datetime, SourceHealth], started: datetime | None = None) -> list:
+    tagged = [(at, h, f"pass {i}") for i, (at, h) in enumerate(lines)]
+    return [(s.at, s.health, s.tag) for s in standing(tagged, started, LATER, LA)]
+
+
+def test_a_real_read_on_an_earlier_night_stands_over_later_not_read_lines():
+    nights_ago = LATER - timedelta(days=3)
+    got = stands((nights_ago, LOGIN), (LATER - timedelta(days=1), IDLE), (LATER, IDLE))
+    assert got == [(nights_ago, LOGIN, "pass 0")] and got[0][1].failing
+
+
+def test_the_latest_real_read_stands_not_the_first():
+    got = stands((FAILED_AT, BBM_DOWN), (STARTED, LOGIN), (LATER, IDLE))
+    assert got == [(STARTED, LOGIN, "pass 1")]
+
+
+def test_not_read_takes_the_place_of_not_configured():
+    got = stands((FAILED_AT, SourceHealth("BBM", "not configured")), (LATER, IDLE))
+    assert got == [(LATER, IDLE, "pass 1")]
+
+
+def test_a_line_older_than_a_week_no_longer_stands():
+    week_ago = LATER - timedelta(days=7)
+    assert stands((week_ago - timedelta(seconds=1), LOGIN), (LATER, IDLE)) == [
+        (LATER, IDLE, "pass 1")
+    ]
+    assert stands((week_ago, LOGIN), (LATER, IDLE)) == [(week_ago, LOGIN, "pass 0")]
+
+
+def test_a_failure_before_the_daemons_start_stands_as_not_read_and_keeps_its_read_line():
+    (s,) = standing([(FAILED_AT, BBM_DOWN, None), (LATER, IDLE, None)], STARTED, LATER, LA)
+    assert s.read is BBM_DOWN and s.at == FAILED_AT
+    assert s.health == as_of(BBM_DOWN, FAILED_AT, STARTED, LATER, LA) and not s.health.failing
+
+
+def test_each_source_stands_on_its_own_the_most_recently_read_first():
+    x = SourceHealth("X", "ok", 3)
+    got = stands((FAILED_AT, x), (FAILED_AT, LOGIN), (STARTED, IDLE), (LATER, x))
+    assert got == [(LATER, x, "pass 3"), (FAILED_AT, LOGIN, "pass 1")]

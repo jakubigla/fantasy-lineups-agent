@@ -963,23 +963,27 @@ def test_cockpit_shows_tonights_sources_before_tonights_first_decision(store):
     assert [v.health.line for v in cp.source_health] == ["Reddit: off: no API key"]
 
 
-def test_a_decided_night_newer_than_every_source_read_shows_no_older_sources(store):
+def test_a_decided_night_newer_than_every_source_read_carries_their_lines_as_status_does(store):
+    """#107: the cockpit shows what ``lineups status`` shows, marked from an earlier night."""
     log(store, "adds_decision", {"league": "2001", "fdate": FD, "reason": "no add"}, 0, "roto")
     health_lines(store, "2026-12-05", [X_OK], minutes=0)
-    assert build(store).source_health == ()
+    assert [(v.health.line, v.carried) for v in build(store).source_health] == [
+        ("X: 35 posts", True)
+    ]
 
 
 def test_a_source_tonights_first_pass_did_not_read_keeps_last_nights_line(store):
     """V2-2: last night every pass read Reddit as off; tonight's first pass stopped after X."""
     yesterday, tonight = "2026-12-05", "2026-12-06"
     log(store, "adds_decision", {"league": "2001", "fdate": yesterday, "reason": "x"}, 0, "roto")
-    health_lines(store, "2026-12-04", [BLUESKY_NONE], minutes=-60)  # two nights ago: never carried
+    health_lines(store, "2026-12-04", [BLUESKY_NONE], minutes=-60)  # two nights ago: still kept
     health_lines(store, yesterday, [X_DOWN, REDDIT_OFF], minutes=0)
     health_lines(store, tonight, [X_OK], minutes=30)  # stopped after X
     cp = build(store)
     assert [(v.health.line, v.carried) for v in cp.source_health] == [
         ("X: 35 posts", False),  # read tonight: last night's failure is not carried
         ("Reddit: off: no API key", True),
+        ("Bluesky: not configured", True),  # #107: read within the week, as status keeps it
     ]
     reddit = cp.source_health[1]
     assert reddit.at == (NOW - timedelta(hours=2)).astimezone(TZ) and reddit.earlier == ()
@@ -1015,6 +1019,91 @@ def test_bbm_not_read_all_night_says_so(store):
     health_lines(store, FD, [BBM_IDLE], minutes=10)
     (bbm,) = build(store).source_health
     assert bbm.health.line == "BBM: not read: no add call" and not bbm.health.failing
+
+
+# -- one rule for status, the chat and the cockpit (#86, #107) ----------------------------
+
+BBM_NONE = {"source": "BBM", "status": "not configured", "count": 0, "reason": ""}
+BBM_FAILED = {"source": "BBM", "status": "failed", "count": 0, "reason": "HTTP 500"}
+
+
+@pytest.mark.parametrize("last_night", [BBM_LOGIN, BBM_FAILED])
+def test_tonights_not_read_bbm_never_hides_last_nights_failure_in_the_cockpit(store, last_night):
+    """#86 V3-1: last night an add call found BBM logged out (or failing); tonight's passes
+    made no add call yet. The cockpit carries last night's line, failing, as status does."""
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    health_lines(store, yesterday, [X_OK, last_night], minutes=0)
+    health_lines(store, tonight, [X_OK, BBM_IDLE], minutes=30)
+    health_lines(store, tonight, [X_OK, BBM_IDLE], minutes=40)
+    got = {v.health.source: v for v in build(store).source_health}
+    bbm = got["BBM"]
+    assert bbm.carried and bbm.health.failing and bbm.at == at(0) and bbm.since == at(0)
+    assert bbm.health == health.SourceHealth.from_json(last_night) and bbm.earlier == ()
+    assert not got["X"].carried
+
+
+def test_a_failure_nights_ago_stays_failing_through_nights_bbm_was_not_read(store):
+    """#107: failed on one night, then two nights of passes without an add call."""
+    health_lines(store, "2026-12-03", [BBM_LOGIN], minutes=-3 * 24 * 60)
+    health_lines(store, "2026-12-04", [BBM_IDLE], minutes=-2 * 24 * 60)
+    health_lines(store, "2026-12-05", [BBM_IDLE], minutes=-24 * 60)
+    health_lines(store, "2026-12-06", [BBM_IDLE], minutes=0)
+    (bbm,) = build(store).source_health
+    assert bbm.carried and bbm.health.line == "BBM: off: needs login"
+    assert bbm.at == at(-3 * 24 * 60)
+
+
+def test_a_line_older_than_a_week_no_longer_stands(store):
+    health_lines(store, "2026-11-26", [BBM_LOGIN], minutes=-8 * 24 * 60)
+    health_lines(store, "2026-12-06", [BBM_IDLE], minutes=0)
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: not read: no add call" and not bbm.carried
+
+
+def test_not_configured_then_not_read_says_not_read(store):
+    """#86 V3-2: the owner set bbm_league_id; no add call since."""
+    health_lines(store, "2026-12-05", [BBM_NONE], minutes=0)
+    health_lines(store, "2026-12-06", [BBM_IDLE], minutes=30)
+    (bbm,) = build(store).source_health
+    assert bbm.health.line == "BBM: not read: no add call" and not bbm.carried
+
+
+def test_the_carried_line_is_the_latest_of_the_night_before_not_its_first(store):
+    """#86 V3-3: kills the mutant that carries the night before's first line."""
+    yesterday, tonight = "2026-12-05", "2026-12-06"
+    health_lines(store, yesterday, [X_OK, BBM_OK], minutes=0)
+    health_lines(store, yesterday, [X_OK, BBM_LOGIN], minutes=10)
+    health_lines(store, yesterday, [X_OK, BBM_IDLE], minutes=20)
+    health_lines(store, tonight, [X_OK], minutes=30)
+    got = {v.health.source: v for v in build(store).source_health}
+    assert got["BBM"].carried and got["BBM"].health.line == "BBM: off: needs login"
+    assert got["BBM"].at == at(10)
+
+
+@pytest.mark.parametrize(
+    "nights",
+    [
+        [("2026-12-05", [BBM_LOGIN]), ("2026-12-06", [BBM_IDLE])],
+        [("2026-12-05", [X_DOWN, BBM_FAILED]), ("2026-12-06", [BBM_IDLE, X_OK])],
+        [("2026-12-05", [BBM_NONE, REDDIT_OFF]), ("2026-12-06", [BBM_IDLE])],
+        [("2026-12-04", [BBM_OK]), ("2026-12-05", [BBM_IDLE]), ("2026-12-06", [X_DOWN])],
+    ],
+)
+def test_status_and_the_cockpit_show_each_source_the_same(store, nights):
+    """#107: one rule (``health.standing``) for ``lineups status``, the chat and the cockpit."""
+    from lineups_agent import chat_server
+
+    for i, (fdate, lines) in enumerate(nights):
+        health_lines(store, fdate, lines, minutes=(i - len(nights) + 1) * 60)
+    store.set_value(health.STARTED, at(-30).isoformat())  # between the last two nights
+    cockpit = [(v.health.line, v.at) for v in build(store).source_health]
+    said = chat_server._sources(store, NOW, TZ, model.FANTASY_TZ)
+    assert said is not None
+    chat = [
+        (health.SourceHealth.from_json(raw).line, datetime.fromisoformat(raw["at"]))
+        for raw in said["lines"]
+    ]
+    assert chat == cockpit
 
 
 # -- who gains -----------------------------------------------------------------------------
@@ -1180,7 +1269,7 @@ def test_the_fantasy_zone_the_snapshot_read_in_decides_an_earlier_night(store):
     cp = model.build(model.snapshot(store, status(), NOW, TZ, tz, on_ac=lambda: True))
     assert cp.fantasy_tz == tz
     assert cp.source_health[0].health.reason.startswith(
-        "since the restart (last read failed at Fri "
+        "since the restart (last read failed at Fri 4 Dec, 11:00: "
     )
 
 

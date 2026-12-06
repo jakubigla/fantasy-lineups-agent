@@ -402,8 +402,10 @@ candidate and droppable player BBM lists then carries `bbm_today` and `bbm_ros` 
 minutes, games, status, analysts' tags), which Claude may cite as a source; the cockpit's add card
 shows both for the add and the drop, with the read time. Logged out of BBM is a `login:bbm`
 notification and the pass goes on without projections; `lineups status` shows how the last pass's
-read went. A source whose last read failed before the daemon's latest start shows in `lineups
-status` and the cockpit as not read since the restart, not as failing, until it is read again.
+read went. `lineups status`, the chat and the cockpit show each source the same way: its last
+read of the past week, on any night, until it is read again, so a login BBM needed on an earlier
+night stays failing through the passes that made no add call. A source whose last read failed
+before the daemon's latest start shows as not read since the restart, not as failing.
 
 </details>
 

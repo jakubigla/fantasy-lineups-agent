@@ -634,7 +634,7 @@ def test_status_counts_a_failure_from_before_the_daemons_start_as_not_read(capsy
     assert cli.main(["status"]) == 0
     assert (  # now 6 Dec in Los Angeles too: 10:16 was an earlier fantasy night
         f"adds sources: last read {last.isoformat()}: X: 1 post; BBM: not read since the "
-        f"restart (last read failed at Sat 10:16: Playwright error) (read {failed.isoformat()})\n"
+        f"restart (last read failed at Sat 5 Dec, 10:16: Playwright error) (read {failed.isoformat()})\n"
     ) in capsys.readouterr().out
 
 
