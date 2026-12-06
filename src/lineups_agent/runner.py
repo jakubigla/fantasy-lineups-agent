@@ -63,7 +63,7 @@ from lineups_agent.models import (
     Plan,
     TeamPage,
 )
-from lineups_agent.state import SETTINGS_KEY, StateStore
+from lineups_agent.state import ADDS_DECISION, SETTINGS_KEY, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
@@ -74,7 +74,7 @@ from lineups_agent.yahoo.parsers import (
     parse_team_page,
 )
 
-__all__ = ["LeagueOutcome", "load_leagues", "run_pass"]
+__all__ = ["LeagueOutcome", "agent_added", "load_leagues", "run_pass"]
 
 # Settings are cached in StateStore's answer cache under this input key (plus
 # the team id): one row per league and local day, no extra table.
@@ -123,6 +123,19 @@ class LeagueOutcome:
     names: Mapping[str, str] = field(default_factory=dict)
     # Kept manual benches the plan started anyway (nobody else could fill the slot).
     overridden: frozenset[str] = frozenset()
+
+
+def agent_added(store: StateStore, league_id: str, fdate: date, now: datetime) -> frozenset[str]:
+    """Yahoo ids a live adds watch pass added in ``league_id`` on fantasy date ``fdate`` and
+    saw kept (the re-read team page shows him): the roto rank floor lets each fill an open
+    slot that day (``plan_roto``'s ``added``, #133)."""
+    return frozenset(
+        p["add"]["id"]
+        for e in store.events(now - _EVENT_WINDOW, [ADDS_DECISION])
+        if (p := e["payload"]).get("saved")
+        and p.get("league") == league_id
+        and p.get("fdate") == fdate.isoformat()
+    )
 
 
 def _tips(page: TeamPage) -> tuple[datetime, ...]:
@@ -684,6 +697,7 @@ class _Pass:
                 claude_bench=bench,
                 pregame=t.pregame,
                 starters=starters,
+                added=agent_added(self.store, league.league_id, t.fdate, self.now),
             )
         except MissingRanks as exc:
             self._alert(

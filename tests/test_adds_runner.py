@@ -74,6 +74,7 @@ from lineups_agent.models import (
     WebRead,
     WhoGains,
 )
+from lineups_agent.runner import agent_added
 from lineups_agent.scheduler import Slate
 from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore, PastSeasonResult
@@ -1602,6 +1603,9 @@ def test_a_live_pass_saves_the_validated_add_and_counts_lists_and_names_it(home)
     (d,) = result.decisions
     assert (d.outcome, d.sent, d.saved) == ("saved", True, True)
     assert result.added == (LID,)  # the daemon runs this league's lineup pass next
+    # ...whose roto floor lets him fill an open slot today (#133), and only today.
+    assert agent_added(w.store, LID, FDATE, NOW) == {KUZMA}
+    assert agent_added(w.store, LID, FDATE + timedelta(days=1), NOW) == frozenset()
     # Registered with the validated pair, saved on the own team for the day it shows.
     assert yahoo.log[-2:] == [
         ("EXPECT", f"{LID} {KUZMA} {NESMITH}"),
@@ -1663,6 +1667,7 @@ def test_a_live_save_that_did_not_hold_says_why_and_counts_only_if_it_left(
     (d,) = result.decisions
     assert (d.outcome, d.sent, d.saved) == (outcome, sent, False)
     assert result.added == ()
+    assert agent_added(w.store, LID, FDATE, NOW) == frozenset()  # the floor stands
     assert w.store.count(f"adds:{LID}", FDATE) == int(sent)
     assert not [e for e in w.droppable.droppable(LID, FDATE) if e.player == "Kyle Kuzma"]
     lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)

@@ -133,7 +133,7 @@ from lineups_agent.signals.nba_history import (
 )
 from lineups_agent.signals.nba_live import NbaLive
 from lineups_agent.signals.posts import X_SOURCES, XFactory, collect, post_sources
-from lineups_agent.state import StateStore, watch_pages
+from lineups_agent.state import ADDS_DECISION, StateStore, watch_pages
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
@@ -179,7 +179,7 @@ TREND_STATE = "adds:trends"  # state DB key: the night's trend reads and what wa
 TREND_CALLS = "adds:trend_calls"  # state DB counter: trend-only add calls, per fantasy date
 TREND_CALLS_SPENT = "no add: today's add calls for trends alone are spent"
 PAGE_RESERVE = "page_reserve"  # a pass's result when the day's last pages are the lineups'
-DECISION = "adds_decision"  # event kind: one league's decision in one pass
+DECISION = ADDS_DECISION  # event kind: one league's decision in one pass
 INPUT_KEYS = ("events", "candidates", "droppable", "open_spot", "posts")  # its ``inputs``
 PASS = "adds_pass"  # event kind: one watch pass
 CRASH = "adds_crash"  # event kind: a watch pass that raised

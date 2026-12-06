@@ -35,7 +35,7 @@ from lineups_agent.models import (
 )
 from lineups_agent.notify import Alerts
 from lineups_agent.runner import LeagueOutcome, load_leagues, run_pass
-from lineups_agent.state import StateStore
+from lineups_agent.state import ADDS_DECISION, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import lineup_of, parse_settings, parse_team_page
 
@@ -680,6 +680,78 @@ def test_packet_carries_slot_types_and_pace(store, notes, alerts, synthetic):
     }
     assert o.used_claude
     json.dumps(adviser.calls[0][0])
+
+
+# --- after a live add (#133) ------------------------------------------------------
+
+
+def log_add(store, league="R1", fdate=FDATE, add="streamer", saved=True):
+    """One watch pass's decision for ``league``, as ``adds_runner`` logs it."""
+    payload = {
+        "account": "roto",
+        "fdate": fdate.isoformat(),
+        "league": league,
+        "add": {"id": add, "name": add},
+        "drop": None,
+        "outcome": "saved" if saved else "shadow",
+        "sent": saved,
+        "saved": saved,
+    }
+    store.log(ADDS_DECISION, payload, NOW - timedelta(hours=1))
+
+
+def added_page(gp_util: int) -> tuple[TeamPage, dict]:
+    """The user's starter holds one of two Util slots; the streamer the agent just
+    added (rank 266, below the floor of 150) sits on BN with a game tonight."""
+    rows = [
+        make_row("star", ("Util", "BN"), slot="Util", tip="20:00", rank=40),
+        make_row("streamer", ("Util", "BN"), tip="20:00", rank=266),
+    ]
+    return form_page(rows, {"Util": 2, "BN": 2}, league_id="R1"), {"Util": (gp_util, 82)}
+
+
+def moved(o: LeagueOutcome) -> dict[str, str]:
+    return {m.yahoo_id: m.to_slot for m in o.moves}
+
+
+def test_the_lineup_pass_after_a_live_add_starts_the_added_player(store, notes, alerts, synthetic):
+    league = roto_league()
+    log_add(store)
+    page, gp = added_page(40)  # Util on pace: 40 of 82 at fraction 0.5
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW, only_leagues={"R1"}), "R1")
+    assert moved(o) == {"streamer": "Util"}  # the starter stays
+    assert not any(p.startswith("sat below") for p in o.problems)
+
+
+def test_the_added_player_waits_when_pace_forbids_the_slot(store, notes, alerts, synthetic):
+    league = roto_league()
+    log_add(store)
+    page, gp = added_page(60)  # Util ahead: 60 of 82 > 0.5 + 0.03
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    assert moved(o) == {}
+
+
+@pytest.mark.parametrize(
+    "logged",
+    [
+        {"saved": False},  # shadow, or a save Yahoo did not keep
+        {"fdate": FDATE - timedelta(days=1)},  # yesterday's add
+        {"league": "R2"},  # another league's
+        {"add": "someone"},  # another player
+    ],
+)
+def test_only_an_add_kept_today_in_this_league_lifts_the_floor(
+    store, notes, alerts, synthetic, logged
+):
+    league = roto_league()
+    log_add(store, **logged)
+    page, gp = added_page(40)
+    session = FakeSession({url(league): synthetic.add(page, gp)})
+    o = only(run(session, [league], store, notes, alerts, SHADOW), "R1")
+    assert moved(o) == {}
+    assert any(p.startswith("sat below the top-150 floor") for p in o.problems)
 
 
 def test_timeout_follows_pregame(store, notes, alerts, synthetic):
