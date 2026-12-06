@@ -930,7 +930,7 @@ def test_a_card_whose_rejected_plan_was_replanned_and_saved_is_on_yahoo_with_the
     assert v.saves == ()
 
 
-def test_a_retry_cards_roster_is_the_one_yahoo_kept_with_the_plans_reasons_for_its_moves(store):
+def test_a_retry_cards_roster_is_the_one_yahoo_kept(store):
     # the plan's rows are the rejected plan's lineup; the retry logs only its moves, so the
     # card's roster is the one the pass read with them applied (#114)
     idle = {"id": "104", "name": "Player D", "from": "SG", "to": "SG"}
@@ -948,22 +948,20 @@ def test_a_retry_cards_roster_is_the_one_yahoo_kept_with_the_plans_reasons_for_i
         ("Player D", "SG", "SG"),
     ]
     assert [r.name for r in card.rows if r.changed] == ["Player B"]
-    assert [(m.name, m.reason) for m in card.retried] == [("Player B", "reason for Player B")]
-    assert [m.reason for m in card.moves] == ["reason for Player A", "reason for Player B"]
 
 
-@pytest.mark.parametrize("other", [{"to": "Util"}, {"from": "Util"}])
-def test_a_retry_move_the_plan_made_between_other_slots_has_no_reason(store, other):
+def test_a_retry_move_the_plan_also_made_has_no_plan_reason_since_it_may_name_a_move_not_kept(
+    store,
+):
+    # the plan benched A for B; the retry kept A's sit with C taking PG, so A's plan reason
+    # (which can name B) would state a pairing Yahoo didn't keep (#119 C1)
+    take = {"id": "103", "name": "Player C", "from": "BN", "to": "PG"}
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     write(store, 0, verified=False)
-    write(store, 0, attempt=2, moves=[{**START, **other}, SIT])
+    write(store, 0, attempt=2, moves=[SIT, take])
     (card,) = build(store).leagues[0].lineup
-    b = {**START, **other}
-    assert [(m.name, m.from_slot, m.to_slot, m.reason) for m in card.retried] == [
-        ("Player A", "PG", "BN", "reason for Player A"),
-        ("Player B", b["from"], b["to"], None),
-    ]
-    assert {r.name: r.after for r in card.rows} == {"Player A": "BN", "Player B": b["to"]}
+    assert [(m.name, m.reason) for m in card.retried] == [("Player A", None), ("Player C", None)]
+    assert [m.reason for m in card.moves] == ["reason for Player A", "reason for Player B"]
 
 
 def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):

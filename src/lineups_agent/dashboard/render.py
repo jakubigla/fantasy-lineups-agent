@@ -357,12 +357,15 @@ def _card_head(kind: str, outcome: Outcome, extra: str, meta: str, title: str) -
 
 
 def _lineup_moves(c: LineupCard) -> str:
-    """A card's moves; after a re-planned retry, what Yahoo kept, then the plan it rejected."""
+    """A card's moves; after a re-planned retry, what Yahoo kept (a retry logs no reasons),
+    then the plan it rejected."""
     if not c.retried:
         return _moves(c.moves)
     words = lineup_words(c.retried, most=len(c.retried))
     return (
-        f'<p class="flag">Saved on Yahoo after a retry: {_e(words)}.</p>{_moves(c.retried)}'
+        f'<p class="flag">Saved on Yahoo after a retry: {_e(words)}. '
+        "No reason was recorded for the retry's moves.</p>"
+        f"{_moves(c.retried)}"
         f'<p class="aside">Yahoo rejected the first plan:</p>{_moves(c.moves)}'
     )
 

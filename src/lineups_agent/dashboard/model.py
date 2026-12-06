@@ -16,9 +16,9 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   Yahoo, rejected by Yahoo, unconfirmed (an add Yahoo may have kept) or not sent, as the
   writer logged it. A lineup card is on Yahoo only by a verified save of its own pass (one
   ``at``); when that save is a re-planned retry with other moves, the card shows the moves
-  Yahoo kept, each with the plan's reason only where the plan made the same move, beside the
-  plan it rejected, and its whole roster as saved: the roster the pass read with the retry's
-  moves applied (a retry logs no rows or reasons of its own). A verified lineup save no plan
+  Yahoo kept, without reasons, beside the plan it rejected, and its whole roster as saved: the
+  roster the pass read with the retry's moves applied. A retry logs no rows or reasons of its
+  own, and a plan's reason often names the other half of a pair the retry changed. A verified lineup save no plan
   card covers (``lineup_write`` before ``plan_detail`` existed, or one whose detail failed)
   and the owner's supervised add/drops (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
@@ -38,7 +38,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -917,15 +917,6 @@ def _moves(moves: Sequence[dict], reasons: dict[str, str]) -> tuple[MoveView, ..
     )
 
 
-def _retried(kept: Sequence[dict], plan: Sequence[MoveView]) -> tuple[MoveView, ...]:
-    """The moves a re-planned retry saved, each with the plan's reason where the plan made the
-    same move (the same player, from and to the same slots): a retry logs no reasons."""
-    why = {(m.id, m.from_slot, m.to_slot): m.reason for m in plan}
-    return tuple(
-        replace(m, reason=why.get((m.id, m.from_slot, m.to_slot))) for m in _moves(kept, {})
-    )
-
-
 def _slot_rank(slot: str) -> float:
     """Where a slot sits in a lineup: active slots in Yahoo's order, an unknown active slot
     just before the bench, then the bench and IL."""
@@ -938,7 +929,7 @@ def _rows(
     """The plan's roster rows, or with a re-planned ``retry``'s moves the roster as that
     retry saved it: each player where it moved him, else where the pass read him.
     ponytail: a move of the rejected first save that landed and that the retry did not
-    repeat is logged nowhere, so it doesn't show; log the retry's own rows if it matters."""
+    repeat is logged nowhere, so it doesn't show; #120 logs the retry's own rows."""
     saved = None if retry is None else {m["id"]: m["to"] for m in retry}
     rows = [
         RowView(
@@ -995,7 +986,7 @@ def _lineup_cards(
             if kept_moves is not None and lineup_key(account, league, fdate, kept_moves) != key
             else None
         )
-        retried = () if redo is None else _retried(redo, moves)
+        retried = () if redo is None else _moves(redo, {})
         rows = _rows(p.get("rows") or (), tz, redo) if detail else ()
         by_id = {r.id: r.name for r in rows}
         kept = p.get("kept") or {}
