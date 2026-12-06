@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from lineups_agent.models import RosterRow, TeamPage
-from lineups_agent.yahoo import urls
+from lineups_agent.yahoo import parsers, urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
     is_broken_team_page,
@@ -881,3 +881,24 @@ def test_a_team_listed_twice_in_a_standings_table_raises():
     html = standings_html().replace('/nba/2902/12">', '/nba/2902/5">', 1)
     with pytest.raises(ParseError, match="without one team"):
         parse_standings(html, "2902", "5")
+
+
+def test_a_category_named_twice_raises():
+    html = standings_html()
+    old = '&quot;BLK&quot;,&quot;yLinkElement&quot;:&quot;sort&quot;}">BLK<'
+    with pytest.raises(ParseError, match="bad categories"):
+        parse_standings(html.replace(old, old.replace(">BLK<", ">ST<"), 1), "2902", "5")
+
+
+def test_a_heading_not_followed_by_the_standings_table_raises():
+    html = standings_html().replace(
+        "Overall Points</h4>", 'Overall Points</h4><div class="Tst-table">x</div>', 1
+    )
+    with pytest.raises(ParseError, match="no table after 'Overall Points'"):
+        parse_standings(html, "2902", "5")
+
+
+def test_the_gap_is_to_the_nearest_total_of_the_next_points_level():
+    """Teams sharing a points level share their total on Yahoo's pages, so the fixture can't
+    show it: of two teams on 8 points, the gap is to the nearer total."""
+    assert parsers._gap([(8.0, 3513.0), (8.0, 3049.0), (9.0, 3260.0)], 8.0, 3256.0) == 207.0
