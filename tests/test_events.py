@@ -328,6 +328,14 @@ def test_names_match_across_case_accents_and_possessives(text):
     assert "Kel'el Ware" in lp.players
 
 
+@pytest.mark.parametrize(
+    "tricode, city",
+    [("MIL", "Milwaukee"), ("lal", "Los Angeles"), ("GS", "Golden State"), ("XYZ", "")],
+)
+def test_a_teams_city_as_a_post_writes_it(tricode, city):
+    assert events.team_city(tricode) == city
+
+
 def test_a_name_or_surname_inside_another_word_or_a_first_name_alone_does_not_link():
     texts = ["Tyler Herrod starts", "Herrod is out", "Herros are out", "Tyler is out"]
     assert link_posts([post(t) for t in texts], {"Tyler Herro": "MIA"}) == ()

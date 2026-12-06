@@ -1,6 +1,7 @@
 """The cockpit's pages from view models: what each bar, row, card and page says (synthetic
 data)."""
 
+import html
 from dataclasses import replace
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -1418,7 +1419,7 @@ def test_who_gains_escapes_every_name_and_note():
     mine = Hint(1, BAD + "out", BAD + "gains", note=BAD + "note", team=BAD)
     loose = Hint(2, BAD + "far", BAD + "away", team=None)
     r = model.RegularView(regular(BAD + "player", gains=(gain(BAD + "mate"),)), (mine,))
-    absent = model.OutCard(model.Absence(BAD + "absent", BAD, True, BAD), r)
+    absent = model.OutCard(model.Absence(BAD + "absent", BAD, True, BAD + "why", may_miss=True), r)
     body = gains_page(
         gains_view(
             [team(BAD, [r], [replace(mine, id=3)])], unplaced=(loose,), out_tonight=(absent,)
@@ -1426,7 +1427,7 @@ def test_who_gains_escapes_every_name_and_note():
         q="",
     )
     assert "<script>x" not in body
-    for text in ("player", "mate", "gains", "note", "out", "far", "away", "absent"):
+    for text in ("player", "mate", "gains", "note", "out", "far", "away", "absent", "why"):
         assert f"&lt;script&gt;x&lt;/script&gt;{text}" in body
     assert 'href="/gains?team=%3Cscript%3Ex%3C/script%3E"' in body
     searched = gains_page(gains_view([team(BAD, [r])]), q=BAD)
@@ -1636,6 +1637,24 @@ def test_out_tonight_shows_a_card_per_absence_with_his_top_three_gainers_as_bars
     assert third.startswith(' href="/gains?team=BOS">') and "Not in the who-gains map" in third
     assert '<span class="dim">BOS</span>' in third
     assert '<section class="outs"' not in gains_page(gains_view([team()]))
+
+
+def test_a_may_miss_card_is_tagged_and_says_its_source_and_games_missed():
+    entry = model.RegularView(regular(gains=(gain("Mate 0"),), person_id=9), ())
+    reason = "may miss his team's next games, 1 game missed; NBA injury report of 06 Dec"
+    cards = (
+        model.OutCard(model.Absence("Regular R", "ORL", False, reason, may_miss=True), entry),
+        model.OutCard(model.Absence("Other O", "ORL", False, "left early"), None),
+    )
+    part = outs(gains_page(gains_view([team(regulars=[entry])], out_tonight=cards)))
+    first, second = part.split('<a class="out"')[1:]
+    assert '<strong>Regular R</strong><span class="tag t-live">may miss</span>' in first
+    assert f'<span class="out-why dim">{html.escape(reason)}</span>' in first
+    assert "may miss" not in second and "left early" not in second  # only a may_miss says why
+    bare = model.OutCard(model.Absence("Regular R", "ORL", False, "", may_miss=True), entry)
+    assert "out-why" not in outs(
+        gains_page(gains_view([team(regulars=[entry])], out_tonight=(bare,)))
+    )
 
 
 def test_out_tonight_bars_hold_when_no_gain_is_above_zero():

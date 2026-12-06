@@ -65,6 +65,10 @@ pass (``signals/health.py``) goes in the recording (``source_health``) and in an
 ``adds_sources`` state event, for ``lineups status`` and the cockpit. After the posts a pass
 reads the NBA's official injury report (``signals/nba_injuries``, at most once an hour, kept in
 the state DB): its rows go in the recording (``injuries``) and its line in the source health.
+The report and the night's posts raise and end the ``may_miss``es (``engine.may_miss``), kept in
+the state DB across nights (``STANDING``): the pass's result and recording carry them, and a
+``MAY_MISS`` state event, logged when they change, gives them to the summary and the cockpit.
+They are shown only: no add decision is handed one, and none makes the pass read Yahoo.
 """
 
 import contextlib
@@ -98,6 +102,7 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import AddsConfig, Config
+from lineups_agent.engine import may_miss
 from lineups_agent.engine.adds import (
     Candidate,
     Claim,
@@ -109,7 +114,14 @@ from lineups_agent.engine.adds import (
 )
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.eligibility import OUT_STATUSES
-from lineups_agent.engine.events import detect, night_key, rostered_out, with_hints
+from lineups_agent.engine.events import (
+    ABSENCES,
+    detect,
+    may_miss_events,
+    night_key,
+    rostered_out,
+    with_hints,
+)
 from lineups_agent.engine.hints import Hint, HintStore
 from lineups_agent.engine.impact import ImpactSettings
 from lineups_agent.engine.trends import Trend, TrendRule
@@ -123,6 +135,7 @@ from lineups_agent.models import (
     FreeAgent,
     InjuryReport,
     LeagueInfo,
+    MayMiss,
     NbaBoxScore,
     NbaGame,
     NbaPlayerLine,
@@ -201,6 +214,11 @@ CRASH = "adds_crash"  # event kind: a watch pass that raised
 CRASH_ALERT = "adds:crash"  # its alert key: quiet (status), never the lineups' ``crash``
 SKIP = "adds_skip"  # event kind: a league not read again tonight, its team page failing
 SKIP_AFTER = 2  # the same parse failure of a team page this many passes in a row: skipped
+MAY_MISS = "adds_may_miss"  # event kind: the may_misses standing, when they change
+# State DB key: what the last pass's ``may_miss.update`` gave, the may_misses standing and
+# those a report ended (kept ``DAYS``, marked ``ended``).
+STANDING = "adds:may_miss"
+MAY_MISS_LOGGED = "adds:may_miss_logged"  # state DB key: the last ``MAY_MISS`` event logged
 TEAM_EVERY = 2  # a kept team page is read again after this many ``[adds] reread_minutes``
 _IN = "inputs.json.gz"
 # A replay line whose answer was recorded before Claude cited sources (no source check).
@@ -334,6 +352,9 @@ class WatchResult:
     # Leagues where a live save was kept: the daemon runs their lineup pass next.
     added: tuple[str, ...] = ()
     source_health: tuple[SourceHealth, ...] = ()  # what each post source read gave the pass
+    # The regulars who may miss their team's next games (``engine.may_miss``), standing after
+    # the pass: shown, never handed to an add decision.
+    may_miss: tuple[Event, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -773,6 +794,7 @@ def _record(
         "answers": {lid: _answer_json(a) for lid, a in answers.items()},
         "unread": [list(u) for u in result.unread],
         "source_health": [h.to_json() for h in result.source_health],
+        "may_miss": [_event_json(e) for e in result.may_miss],
     }
     (folder / _OUT).write_text(json.dumps(out, indent=1), encoding="utf-8")
     (folder / _REQUESTS).write_text(
@@ -902,17 +924,24 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
     rejected choice of Claude's, each with its time; a skip once per league and reason, with
     how many passes gave it; passes that crashed or decided nothing as a whole (refused, Yahoo
     not read, stopped for a lineup check), the same way; each league not read again tonight
-    (``SKIP``); each waiver player worth a claim, once per league, as first seen; and how many
-    passes ran and the Yahoo pages they read."""
+    (``SKIP``); each waiver player worth a claim, once per league, as first seen; each
+    regular who may miss his team's next games (``MAY_MISS``, the night's latest), unless a
+    ``starter_out`` or ``rostered_out`` an add call saw that night takes his place; and how
+    many passes ran and the Yahoo pages they read."""
     lines: list[str] = []
     skips: dict[tuple[str, str], list[str]] = {}
     worth: dict[tuple[str, str], str] = {}
+    missing: list[dict] = []
+    out: set[tuple[str, str]] = set()  # the night's absences an add call saw
     passes = pages = 0
     for e in events:
         p = e["payload"]
         if p.get("fdate") != fdate.isoformat():
             continue
         at = e["at"].astimezone(tz).strftime("%H:%M")
+        if e["kind"] == MAY_MISS:
+            missing = list(p.get("standing") or ())
+            continue
         if e["kind"] == SKIP:
             where = p.get("league_name") or p["league"]
             lines.append(
@@ -933,6 +962,8 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
             continue
         if e["kind"] != DECISION:  # another kind of the night's (the sources): not a line
             continue
+        seen = (p.get("inputs") or {}).get("events") or ()
+        out |= {_who(x) for x in seen if x.get("kind") in ABSENCES}
         for c in p.get("claims") or ():
             where = p.get("league_name") or p["league"]
             line = claim_line(c["name"], _day(c.get("clears")))
@@ -945,9 +976,22 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
         more = f", then {len(times) - 1} more passes" if len(times) > 1 else ""
         lines.append(f"{where}: {reason} ({times[0]}{more})")
     lines += worth.values()
+    lines += [_miss_line(m) for m in missing if _who(m) not in out]
     if passes:
         lines.append(f"{passes} watch passes, {pages} Yahoo pages")
     return lines
+
+
+def _who(event: Mapping[str, Any]) -> tuple[str, str]:
+    return normalize_name(str(event.get("player") or "")), str(event.get("team") or "")
+
+
+def _miss_line(m: Mapping[str, Any]) -> str:
+    """A standing ``may_miss`` as the summary shows it: who, his reason (its source and his
+    games missed) and who gains."""
+    gains = m.get("beneficiaries") or ()
+    who = f"; {', '.join(gains)} gain" if gains else ""
+    return f"{m['player']} ({m['team']}) {m['reason']}{who}"
 
 
 # --- the watch pass ---------------------------------------------------------------------------
@@ -1158,6 +1202,7 @@ class AddsWatcher:
         history, previous = self._seasons()
         hints = self._hints_now(fdate)
         events = with_hints(detect(games, history, positions={}, previous=previous), hints)
+        missing = self._may_miss(cfg.adds, signals, history, hints, now, fdate)
 
         empty = PassInputs(
             at=now,
@@ -1223,6 +1268,7 @@ class AddsWatcher:
             backfill_left=backfill_left,
             added=tuple(d.league.league_id for d in outcome.decisions if d.saved),
             source_health=_with_bbm(signals.health, outcome, cfg.adds.bbm_league_id),
+            may_miss=missing,
         )
         self._finish(cfg, outcome, result)
         return result
@@ -1745,6 +1791,82 @@ class AddsWatcher:
             log.warning("who-gains map unreadable (%s); no rostered_out tonight", e)
             return ()
         return tuple(found.values())
+
+    def _may_miss(
+        self,
+        adds: AddsConfig,
+        signals: "_Signals",
+        history: Sequence[NbaBoxScore],
+        hints: Sequence[Hint],
+        now: datetime,
+        fdate: date,
+    ) -> tuple[Event, ...]:
+        """The ``may_miss``es standing after this pass (``_may_miss_now``); none, with one log
+        line, when that step fails anyhow: it is only shown, and must never cost the night's
+        adds."""
+        try:
+            return self._may_miss_now(adds, signals, history, hints, now, fdate)
+        except Exception as e:  # noqa: BLE001 - display only: the pass goes on
+            log.warning("may_miss step failed (%s: %s); none shown this pass", type(e).__name__, e)
+            return ()
+
+    def _may_miss_now(
+        self,
+        adds: AddsConfig,
+        signals: "_Signals",
+        history: Sequence[NbaBoxScore],
+        hints: Sequence[Hint],
+        now: datetime,
+        fdate: date,
+    ) -> tuple[Event, ...]:
+        """The ``may_miss``es standing after this pass (``engine.may_miss``) as events: those
+        kept in the state DB, with what the injury report and the night's posts raise and
+        less those that end, over the season's box scores and tonight's. They are kept again
+        (with those a report ended, for ``may_miss.DAYS``), and logged (``MAY_MISS``) when they
+        change, or on a new fantasy date while any stand. None when the who-gains map is empty
+        or can't be read: then those kept stay as they are, since without the map no regular
+        is known."""
+        try:
+            regulars = [r.entry for r in self._gains_map.all()]
+        except sqlite3.Error as e:  # the map only informs: the pass goes on
+            log.warning("who-gains map unreadable (%s); no may_miss tonight", e)
+            return ()
+        if not regulars:
+            return ()
+        games = {b.game.game_id: b for b in (*history, *signals.games)}
+        found = may_miss.update(
+            self._standing(),
+            regulars,
+            report=signals.injuries,
+            posts=signals.posts,
+            accounts=(*adds.x_accounts, *adds.x_filtered_accounts),
+            games=tuple(games.values()),
+            now=now,
+        )
+        self._store.set_value(STANDING, json.dumps([may_miss.to_json(m) for m in found]))
+        events = may_miss_events(may_miss.still_standing(found), regulars, hints)
+        self._log_may_miss(events, now, fdate)
+        return events
+
+    def _standing(self) -> tuple[MayMiss, ...]:
+        """The ``may_miss``es kept after the last pass; none when they can't be read."""
+        try:
+            return tuple(
+                may_miss.from_json(m) for m in json.loads(self._store.value(STANDING) or "[]")
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            log.warning("may_miss state unreadable (%s); starting over", e)
+            return ()
+
+    def _log_may_miss(self, events: Sequence[Event], now: datetime, fdate: date) -> None:
+        """The standing ones as the summary and the cockpit read them: each one's reason
+        carries its source and his games missed."""
+        payload = {"fdate": fdate.isoformat(), "standing": [_event_json(e) for e in events]}
+        last = json.loads(self._store.value(MAY_MISS_LOGGED) or "{}")  # only ever ours
+        changed = last.get("standing", []) != payload["standing"]
+        if changed or (payload["standing"] and last.get("fdate") != payload["fdate"]):
+            self._log(MAY_MISS, payload, now)
+            self._store.set_value(MAY_MISS_LOGGED, json.dumps(payload))
 
     def _signals(
         self,

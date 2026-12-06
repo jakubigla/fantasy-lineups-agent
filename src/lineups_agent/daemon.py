@@ -959,7 +959,13 @@ class Daemon:
     def _adds_lines(self, now: datetime) -> list[str]:
         """The night's adds for the summary, from the state DB (they survive a restart)."""
         assert self._night_fdate is not None  # set with the night
-        kinds = [adds_runner.DECISION, adds_runner.PASS, adds_runner.CRASH, adds_runner.SKIP]
+        kinds = [
+            adds_runner.DECISION,
+            adds_runner.PASS,
+            adds_runner.CRASH,
+            adds_runner.SKIP,
+            adds_runner.MAY_MISS,
+        ]
         events = self._store.events(now - timedelta(days=2), kinds)
         return adds_runner.summary_lines(events, self._night_fdate, ZoneInfo(self._cfg.local_tz))
 
