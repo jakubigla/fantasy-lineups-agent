@@ -2494,7 +2494,7 @@ def partly_landed(store, notes, alerts, synthetic, case) -> tuple[SynSession, Le
 def test_a_pass_whose_retry_yahoo_keeps_reports_the_first_saves_landed_part_too(
     store, notes, alerts, synthetic, case
 ):
-    # the summary used to name only the retry's q<->y, though p<->x is on Yahoo too
+    # the pass reports the first save's landed p<->x beside the retry's q<->y
     session, o = partly_landed(store, notes, alerts, synthetic, case)
     assert len(session.submitted) == 2 and o.wrote
     assert _moved(o.moves) == PX | QY and o.landed == []
@@ -2506,7 +2506,7 @@ def test_a_pass_whose_retry_yahoo_keeps_reports_the_first_saves_landed_part_too(
 def test_a_failed_save_after_a_partial_land_reports_the_landed_part_apart_from_the_rest(
     store, notes, alerts, synthetic, case
 ):
-    # "Not saved" used to list all four moves, though p<->x is on Yahoo
+    # the first save's p<->x is on Yahoo, so only the rest, q<->y, is not saved
     _, o = partly_landed(store, notes, alerts, synthetic, case)
     assert not o.wrote and o.problems
     assert _moved(o.landed) == PX and _moved(o.moves) == QY
