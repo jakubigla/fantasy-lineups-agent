@@ -269,6 +269,8 @@ def test_a_line_read_on_an_earlier_local_day_or_fantasy_night_names_its_day():
     assert read_when(FAILED_AT, STARTED, LA) == "10:16"  # the same day and night
     # Sun 01:17 in Warsaw is still 5 Dec in LA: the local day alone names it (verifier, F1)
     assert read_when(FAILED_AT, datetime(2026, 12, 6, 1, 17, tzinfo=WARSAW), LA) == "Sat 10:16"
+    # the chat's now is UTC: 23:30 on Sat in UTC is already Sun 00:30 in Warsaw
+    assert read_when(FAILED_AT, datetime(2026, 12, 5, 23, 30, tzinfo=UTC), LA) == "Sat 10:16"
     # Sat 08:30 in Warsaw is 4 Dec in LA, seen Sat 10:00 (5 Dec there): the night alone names it
     early = datetime(2026, 12, 5, 8, 30, tzinfo=WARSAW)
     assert read_when(early, datetime(2026, 12, 5, 10, 0, tzinfo=WARSAW), LA) == "Sat 08:30"
