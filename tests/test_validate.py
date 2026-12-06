@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -10,7 +10,11 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.adds import Candidate, droppable_rows
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import (
+    NO_SECOND_SOURCE,
     NO_SOURCE,
+    NO_WINDOW_SOURCE,
+    POST_HOSTS,
+    add_sources,
     check_sources,
     diff,
     form_fields,
@@ -18,7 +22,16 @@ from lineups_agent.engine.validate import (
     validate,
     validate_add,
 )
-from lineups_agent.models import AddAnswer, FormSnapshot, Move, Source, TeamPage, WebRead
+from lineups_agent.engine.window import CandidateWindow, Window, WindowGame
+from lineups_agent.models import (
+    AddAnswer,
+    FormSnapshot,
+    MissSource,
+    Move,
+    Source,
+    TeamPage,
+    WebRead,
+)
 from lineups_agent.yahoo.parsers import lineup_of, parse_team_page
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -453,3 +466,282 @@ def test_a_packet_without_posts_or_projections_verifies_neither():
 )
 def test_urls_are_compared_without_scheme_case_trailing_slash_or_fragment(url, normal):
     assert normalize_url(url) == normal
+
+
+# --- an add judged over an absence's window (#148) -------------------------------------------
+
+WINDOW_KEY = "may_miss:9001:2026-12-05"
+REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-12-06_07_30AM.pdf"
+SAID = MissSource(
+    "report", datetime(2026, 12, 6, 12, 30, tzinfo=UTC), REPORT_URL, "Out: Injury/Illness - Ankle"
+)
+NEXT = (
+    WindowGame("g6", date(2026, 12, 6), "BEE", True),
+    WindowGame("g8", date(2026, 12, 8), "CAT", False),
+)
+# The injury report lists him Out: its source alone may back an add over it.
+WINDOW = Window(WINDOW_KEY, "Sam Starman", "MIL", NEXT, SAID, listed=True)
+IN_WINDOW = (replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, NEXT),)),)
+WINDOW_PACKET = {**PACKET, "windows": [{"ref": WINDOW_KEY}, "junk"]}
+FROM_ABSENCE = Source("absence", WINDOW_KEY, "NBA injury report: Starman Out")
+
+
+def test_a_window_add_citing_its_absences_source_passes():
+    # The report listing him Out backs it alone, no other source needed.
+    answer = _answer(sources=(FROM_ABSENCE,))
+    assert _check(answer, candidates=IN_WINDOW, packet=WINDOW_PACKET) == []
+
+
+# The verifier's posts on PR #163 that say nothing of a coming absence, yet each raised a
+# may_miss under the post rule of the day: only a post says he is out.
+FALSE_POSTS = (
+    "Sam Starman can't play defense against this Knicks frontcourt",
+    "Sam Starman exited briefly with ankle soreness but returned and finished with 20 points",
+)
+
+
+def _post_only(text: str) -> tuple[Candidate, ...]:
+    said = MissSource("post", datetime(2026, 12, 6, 4, tzinfo=UTC), "77", text, "UnderdogNBA")
+    window = Window(WINDOW_KEY, "Sam Starman", "MIL", NEXT, said)  # not listed
+    return (replace(CANDIDATES[0], windows=(CandidateWindow(window, NEXT),)),)
+
+
+@pytest.mark.parametrize("text", FALSE_POSTS)
+def test_a_window_only_a_post_raised_needs_a_fetched_page_that_says_he_is_out(text):
+    post_only = _post_only(text)
+    alone = _answer(sources=(FROM_ABSENCE,))
+    assert _check(alone, candidates=post_only, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    # Another post in the packet or a projection is no second source: only a page the call
+    # fetched (or a search in it returned) is.
+    packet = {**WINDOW_PACKET, "projections": [{"ref": "w1:ros"}]}
+    other = _answer(sources=(FROM_ABSENCE, FROM_POST, Source("projection", "w1:ros", "x")))
+    assert _check(other, candidates=post_only, packet=packet) == [NO_SECOND_SOURCE]
+    invented = Source("web", "https://news.example.com/made-up", "Starman out a week")
+    unread = _answer(sources=(FROM_ABSENCE, invented), web=FETCHED)
+    assert _check(unread, candidates=post_only, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    page = _answer(sources=(FROM_ABSENCE, Source("web", NEWS, "Starman out a week")), web=FETCHED)
+    assert _check(page, candidates=post_only, packet=WINDOW_PACKET) == []
+    # Without the absence's own source, the page alone is not enough either.
+    bare = _answer(sources=(Source("web", NEWS, "Starman out a week"),), web=FETCHED)
+    assert _check(bare, candidates=post_only, packet=WINDOW_PACKET) == [NO_WINDOW_SOURCE]
+
+
+def test_a_listed_window_cited_beside_a_post_only_one_needs_no_second_source():
+    raised = _post_only(FALSE_POSTS[1])[0].windows[0]
+    listed = Window("may_miss:9002:2026-12-05", "Other Star", "MIL", NEXT, SAID, listed=True)
+    both = (replace(CANDIDATES[0], windows=(raised, CandidateWindow(listed, NEXT))),)
+    packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": listed.event}]}
+    on_report = _answer(sources=(Source("absence", listed.event, "Out"),))
+    assert _check(on_report, candidates=both, packet=packet) == []
+    # Citing only the post-only one, he still needs the page.
+    assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=both, packet=packet) == [
+        NO_SECOND_SOURCE
+    ]
+    # Citing both, the listed one backs it: the report needs no page beside it.
+    cites_both = _answer(sources=(FROM_ABSENCE, Source("absence", listed.event, "Out")))
+    assert _check(cites_both, candidates=both, packet=packet) == []
+
+
+# The window's own post, as x_api builds its URL (made-up id), and a link in a post's text.
+OWN_POST = "https://x.com/UnderdogNBA/status/2129087793553117328"
+LINK_IN_POST = "https://t.co/AbCdEf123"
+
+
+def _second(url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET) -> list[str]:
+    """The problems of an add over a post-only window citing its absence and ``url`` as a
+    page, which a search in the call returned."""
+    searched = (WebRead("search", url, "Sam Starman"),)
+    answer = _answer(sources=(FROM_ABSENCE, Source("web", url, "Starman out")), web=searched)
+    return _check(answer, candidates=_post_only(text), packet=packet)
+
+
+def test_the_windows_own_post_found_by_a_search_is_no_second_source():
+    """Verifier pass 2, G1: the post that raised the window, cited as a page."""
+    packet = {**WINDOW_PACKET, "posts": [{"url": OWN_POST, "untrusted_text": "x"}]}
+    assert _second(OWN_POST, packet=packet) == [NO_SECOND_SOURCE]
+    # Nor any variant of it: scheme, host case, a trailing slash, a query or a fragment.
+    for url in (
+        "http://X.com/UnderdogNBA/status/2129087793553117328/",
+        OWN_POST + "?s=20&t=abc",
+        OWN_POST + "#reply",
+        "https://user@x.com.:443/UnderdogNBA/status/2129087793553117328",  # user, dot, port
+        "https://BSKY.app./profile/a/post/1",  # a post host with a trailing dot
+    ):
+        assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
+
+
+def test_a_post_in_the_packet_cited_as_a_page_is_no_second_source():
+    # Off any post host, but a post the packet holds.
+    beat = "https://news.example.com/beat/status/9"
+    packet = {**WINDOW_PACKET, "posts": [{"url": beat + "?ref=x", "untrusted_text": "y"}]}
+    assert _second("HTTPS://News.Example.com/beat/status/9/#top", packet=packet) == [
+        NO_SECOND_SOURCE
+    ]
+    assert _second(NEWS, packet=packet) == []  # another page is
+    # A packet post with no http URL (or none at all) excludes nothing.
+    odd = {**WINDOW_PACKET, "posts": [{"url": "ftp://files.example.com/a"}, {"url": None}]}
+    assert _second(NEWS, packet=odd) == []
+    # Its host however written: a user, a port, a trailing dot, www.
+    for url in (
+        "https://a@news.example.com:8443/beat/status/9",
+        "https://www.news.example.com./beat/status/9",
+    ):
+        assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [f"https://{host}/a/status/1" for host in sorted(POST_HOSTS)]
+    + ["https://www.reddit.com/r/nba/comments/1", "https://np.reddit.com/r/nba/comments/1"],
+)
+def test_a_page_on_a_post_host_is_no_second_source(url):
+    assert _second(url) == [NO_SECOND_SOURCE]
+
+
+def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
+    for url in (
+        "https://notx.com/a",
+        "https://x.com.example.org/a",
+        "https://news.example.com/x.com",
+    ):
+        assert _second(url) == [], url
+
+
+def test_a_link_a_post_or_a_windows_source_holds_is_no_second_source():
+    """G1's sibling: Claude fetched a link out of the post's own untrusted text."""
+    fetched = (WebRead("fetch", LINK_IN_POST),)
+    own = _answer(sources=(FROM_ABSENCE, Source("web", LINK_IN_POST, "out")), web=fetched)
+    raised = _post_only(f"Sam Starman out, more: {LINK_IN_POST}.")
+    assert _check(own, candidates=raised, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    # Shown in the packet: a post's text, or a window's source, holds it.
+    plain = _post_only(FALSE_POSTS[0])
+    for packet in (
+        {**WINDOW_PACKET, "posts": [{"url": POST, "untrusted_text": f"({LINK_IN_POST})"}]},
+        {
+            **WINDOW_PACKET,
+            "windows": [{"ref": WINDOW_KEY, "source": {"untrusted_text": LINK_IN_POST}}],
+        },
+    ):
+        assert _check(own, candidates=plain, packet=packet) == [NO_SECOND_SOURCE]
+    assert _check(own, candidates=plain, packet=WINDOW_PACKET) == []  # held by none
+    # A link written without its scheme, the page fetched under www.
+    page = "https://www.espn.example.com/nba/story/_/id/1"
+    bare = _answer(
+        sources=(FROM_ABSENCE, Source("web", page, "out")), web=(WebRead("fetch", page),)
+    )
+    linked = _post_only("Sam Starman out (espn.example.com/nba/story/_/id/1),")
+    assert _check(bare, candidates=linked, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    assert _check(bare, candidates=plain, packet=WINDOW_PACKET) == []
+    # Closing quotes, stars or an ellipsis after it.
+    encoded = "https://news.example.com/a%20b"
+    cited = _answer(
+        sources=(FROM_ABSENCE, Source("web", encoded, "out")), web=(WebRead("fetch", encoded),)
+    )
+    for end in ("\u201d", "*", "_", "\u2026", "\u2019"):
+        held = _post_only(f"Sam Starman out \u201chttps://news.example.com/a%20b{end}")
+        assert _check(cited, candidates=held, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE], end
+    # A link whose last character is its own.
+    film = "https://news.example.com/Foo_(film)"
+    fetched_film = _answer(
+        sources=(FROM_ABSENCE, Source("web", film, "out")), web=(WebRead("fetch", film),)
+    )
+    in_post = _post_only(f"Sam Starman out {film}")
+    assert _check(fetched_film, candidates=in_post, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    # Percent-encoded in the post, plain where cited.
+    plain_path = "https://news.example.com/a-b"
+    fetched_plain = _answer(
+        sources=(FROM_ABSENCE, Source("web", plain_path, "out")),
+        web=(WebRead("fetch", plain_path),),
+    )
+    encoded_in_post = _post_only("Sam Starman out https://news.example.com/a%2Db")
+    assert _check(fetched_plain, candidates=encoded_in_post, packet=WINDOW_PACKET) == [
+        NO_SECOND_SOURCE
+    ]
+
+
+def test_a_post_hosts_page_still_backs_an_add_that_needs_no_second_source():
+    searched = (WebRead("search", OWN_POST, "Ware starts"),)
+    answer = _answer(sources=(Source("web", OWN_POST, "Ware starts"),), web=searched)
+    assert _check(answer) == []  # no window: a verified page backs it
+    listed = _answer(sources=(FROM_ABSENCE, Source("web", OWN_POST, "out")), web=searched)
+    assert _check(listed, candidates=IN_WINDOW, packet=WINDOW_PACKET) == []
+
+
+def test_an_absences_source_backs_no_add_but_one_over_its_window():
+    """A window's ref in the packet is no source for a candidate who is not judged over it."""
+    answer = _answer(sources=(FROM_ABSENCE,))
+    assert _check(answer, packet=WINDOW_PACKET) == [NO_SOURCE]  # Ware has no window
+    other = Window("may_miss:9002:2026-12-05", "Other Star", "MIL", NEXT, SAID)
+    elsewhere = (replace(CANDIDATES[0], windows=(CandidateWindow(other, NEXT),)),)
+    assert _check(answer, candidates=elsewhere, packet=WINDOW_PACKET) == [
+        NO_SOURCE,
+        NO_WINDOW_SOURCE,
+    ]
+    # With a post too, the add stands on the post; the window's own source is still missing.
+    both = _answer(sources=(FROM_POST, FROM_ABSENCE))
+    assert _check(both, packet=WINDOW_PACKET) == []
+    assert _check(both, candidates=elsewhere, packet=WINDOW_PACKET) == [NO_WINDOW_SOURCE]
+
+
+def test_a_window_add_with_no_source_of_its_absence_is_refused():
+    # A post in the packet backs an add, but not one judged over the window.
+    assert _check(candidates=IN_WINDOW, packet=WINDOW_PACKET) == [NO_WINDOW_SOURCE]
+    other = Source("absence", "may_miss:1:2026-12-01", "another absence")
+    packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": other.ref}]}
+    assert _check(_answer(sources=(FROM_POST, other)), candidates=IN_WINDOW, packet=packet) == [
+        NO_WINDOW_SOURCE
+    ]
+    # Cited, but no window in the packet holds it: unverified, so no source at all.
+    assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=IN_WINDOW) == [
+        NO_SOURCE,
+        NO_WINDOW_SOURCE,
+    ]
+
+
+def test_a_candidate_with_no_game_in_the_window_is_refused():
+    idle = (replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, ()),)),)
+    answer = _answer(sources=(FROM_ABSENCE,))
+    # The absence's source backs only a window he has a game in: no source at all here.
+    assert _check(answer, candidates=idle, packet=WINDOW_PACKET) == [
+        NO_SOURCE,
+        "add w1 has no game in the window of Sam Starman's absence",
+    ]
+    # The owner's own pair is held to it too: no packet, no source to check, but the games.
+    assert _check(answer, candidates=idle, packet=None) == [
+        "add w1 has no game in the window of Sam Starman's absence"
+    ]
+    assert _check(answer, candidates=IN_WINDOW, packet=None) == []
+
+
+def test_a_window_add_must_cite_a_window_he_has_games_in():
+    empty = Window("may_miss:9002:2026-12-05", "Other Star", "MIL", (), SAID)
+    both = (
+        replace(
+            CANDIDATES[0],
+            windows=(CandidateWindow(WINDOW, NEXT), CandidateWindow(empty, ())),
+        ),
+    )
+    packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": empty.event}]}
+    idle = Source("absence", empty.event, "Other Star out")
+    assert _check(_answer(sources=(idle,)), candidates=both, packet=packet) == [
+        NO_SOURCE,
+        NO_WINDOW_SOURCE,
+    ]
+    assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=both, packet=packet) == []
+
+
+def test_an_absence_source_is_verified_only_against_a_window_in_the_packet():
+    sources = (FROM_ABSENCE, Source("absence", "may_miss:1:2026-12-01", "not in the packet"))
+    assert [s.verified for s in check_sources(sources, WINDOW_PACKET, ())] == [True, False]
+    assert [s.verified for s in check_sources(sources, PACKET, ())] == [False, False]
+
+
+def test_an_adds_absence_source_is_verified_only_for_a_window_he_has_a_game_in():
+    other = Source("absence", "may_miss:9002:2026-12-05", "Other Star out")
+    packet = {**WINDOW_PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": other.ref}]}
+    sources = (FROM_POST, FROM_ABSENCE, other)
+    marked = add_sources(sources, packet, (), IN_WINDOW[0])
+    assert [s.verified for s in marked] == [True, True, False]
+    idle = replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, ()),))
+    assert [s.verified for s in add_sources(sources, packet, (), idle)] == [True, False, False]
+    assert [s.verified for s in add_sources(sources, packet, (), None)] == [True, False, False]

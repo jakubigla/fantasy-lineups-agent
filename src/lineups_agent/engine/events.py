@@ -82,6 +82,7 @@ from lineups_agent.names import normalize_name
 
 __all__ = [
     "ABSENCES",
+    "MISSES",
     "EventThresholds",
     "detect",
     "link_posts",
@@ -93,17 +94,21 @@ __all__ = [
     "with_hints",
 ]
 
-ABSENCES = frozenset({"starter_out", "rostered_out"})  # the kinds whose backups gain
+ABSENCES = frozenset({"starter_out", "rostered_out"})  # a regular out tonight
+# The kinds whose backups gain: tonight's absences, and a regular who may miss his team's next
+# games (``engine.may_miss``).
+MISSES = ABSENCES | {"may_miss"}
 _EASTERN = ZoneInfo("America/New_York")  # the injury report's own time
 
 
 def night_key(key: str) -> str:
     """What an event key (``Event.key``) stands for over one fantasy date: for an absence,
     the player's (``absence:<person id>``), the same whether Yahoo's status raised it
-    (``rostered_out``, keyed by the date) or his game's box score (``starter_out``, keyed by
-    the game), so one absence is one event for the night; any other key as it is."""
+    (``rostered_out``, keyed by the date), his game's box score (``starter_out``, keyed by
+    the game) or the report or a post (``may_miss``, keyed by the date it was first raised),
+    so one absence is one event for the night; any other key as it is."""
     kind, _, rest = key.partition(":")
-    if kind not in ABSENCES:
+    if kind not in MISSES:
         return key
     return f"absence:{rest.partition(':')[0]}"
 

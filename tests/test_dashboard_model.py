@@ -1859,3 +1859,47 @@ def test_an_open_lineup_on_tonight_keeps_the_page_on_tonight_though_history_hold
     assert (v.adds, len(v.lineup), v.unread) == ((), 1, False)
     assert (v.to_judge_on("tonight", cp.today), v.to_judge_on("history", cp.today)) == (1, 1)
     assert v.judge_tab(cp.today) == "tonight" and v.tab(None, cp.today) == "tonight"
+
+
+def test_an_absence_source_shows_the_report_or_the_post_its_window_names(store):
+    """#148: an add judged over a window cites its absence: the report (linked) or the post."""
+    report = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-12-04_05_30PM.pdf"
+    windows = [
+        {
+            "ref": "may_miss:1:2026-12-04",
+            "source": {
+                "kind": "report",
+                "at": "2026-12-04T22:30:00+00:00",
+                "ref": report,
+                "author": "",
+            },
+        },
+        {
+            "ref": "may_miss:2:2026-12-04",
+            "source": {
+                "kind": "post",
+                "at": "2026-12-04T02:00:00+00:00",
+                "ref": "77",
+                "author": "UnderdogNBA",
+            },
+        },
+        {"ref": "may_miss:3:2026-12-04", "source": "junk"},
+        "junk",
+    ]
+    cited = [
+        {"kind": "absence", "ref": "may_miss:1:2026-12-04", "says": "out", "verified": True},
+        {"kind": "absence", "ref": "may_miss:2:2026-12-04", "says": "hurt", "verified": True},
+        {"kind": "absence", "ref": "may_miss:3:2026-12-04", "says": "?", "verified": False},
+    ]
+    decision(
+        store, "2001", "starts", ADD, DROP, inputs={**inputs(), "windows": windows}, sources=cited
+    )
+    listed, posted, odd = build(store).cards[0].sources
+    assert (listed.kind, listed.by, listed.url) == ("absence", "NBA injury report", report)
+    assert listed.at == datetime(2026, 12, 4, 23, 30, tzinfo=TZ)
+    assert (posted.by, posted.url, posted.at) == (
+        "UnderdogNBA",
+        None,
+        datetime(2026, 12, 4, 3, 0, tzinfo=TZ),
+    )
+    assert (odd.by, odd.url) == ("may_miss:3:2026-12-04", None)
