@@ -1353,22 +1353,6 @@ def test_his_full_name_without_its_suffix_names_him_whatever_team_or_namesake(
 @pytest.mark.parametrize(
     ("text", "players", "linked"),
     [
-        ("Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ("P.J. Washington",)),
-        (
-            "Mavs: Washington (ankle) is out tonight",
-            {"P.J. Washington": "DAL"},
-            ("P.J. Washington",),
-        ),
-        (
-            "Lineup alert: Mavericks will start Irving, Thompson, Flagg, Washington, Davis",
-            {"Johnny Davis": "WAS", "P.J. Washington": "DAL"},
-            ("P.J. Washington",),
-        ),
-        (
-            "Washington, Gafford and Lively will start; Davis rests",
-            {"Johnny Davis": "WAS", "Anthony Davis": "DAL", "P.J. Washington": "DAL"},
-            ("P.J. Washington",),
-        ),
         (
             "Mavericks: Thompson, P.J. Washington and Davis start",
             {"Johnny Davis": "WAS", "Anthony Davis": "DAL", "P.J. Washington": "DAL"},
@@ -1384,6 +1368,74 @@ def test_his_full_name_without_its_suffix_names_him_whatever_team_or_namesake(
 def test_a_team_word_inside_a_listed_players_name_names_no_team(text, players, linked):
     [lp] = link_posts([post(text)], players)
     assert lp.players == linked
+
+
+def linked_players(text: str, players: dict[str, str]) -> tuple[str, ...]:
+    return tuple(name for lp in link_posts([post(text)], players) for name in lp.players)
+
+
+WASHINGTONS = {
+    "P.J. Washington": "DAL",
+    "Tre Johnson": "WAS",
+    "Morez Johnson Jr.": "DAL",
+    "Anthony Davis": "DAL",
+    "Johnny Davis": "WAS",
+}
+BOSTONS = {"Brandon Boston Jr.": "LAL", "Jaylen Brown": "BOS", "Mikel Brown Jr.": "BKN"}
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        ("Washington: Johnson (ankle) is out tonight", WASHINGTONS, ()),
+        ("Johnson is out for Washington", WASHINGTONS, ()),
+        ("Mavericks at Washington: Davis (knee) is out", WASHINGTONS, ("Anthony Davis",)),
+        ("Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ()),
+        ("Mavs: Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ()),
+        (
+            "Lineup alert: Mavericks will start Irving, Thompson, Flagg, Washington, Davis",
+            {"Johnny Davis": "WAS", "P.J. Washington": "DAL"},
+            (),
+        ),
+        ("Washington, Gafford and Lively will start; Davis rests", WASHINGTONS, ()),
+        ("Boston: Brown (ankle) is out", BOSTONS, ()),
+        ("Boston (ankle) is out tonight", BOSTONS, ()),
+        ("Boston sits tonight per Coach B", BOSTONS, ()),
+    ],
+)
+def test_a_surname_that_is_a_team_name_alone_names_neither_him_nor_the_team(text, players, linked):
+    assert linked_players(text, players) == linked
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        ("Washington Wizards: Johnson (ankle) is out", WASHINGTONS, ("Tre Johnson",)),
+        ("P. Washington (ankle) is out tonight", WASHINGTONS, ("P.J. Washington",)),
+        ("P.J. Washington (ankle) is out tonight", WASHINGTONS, ("P.J. Washington",)),
+        ("B. Boston (ankle) is out tonight", BOSTONS, ("Brandon Boston Jr.",)),
+        ("Brandon Boston (ankle) is out tonight", BOSTONS, ("Brandon Boston Jr.",)),
+    ],
+)
+def test_a_surname_that_is_a_team_name_names_him_after_his_first_name_or_initial(
+    text, players, linked
+):
+    assert linked_players(text, players) == linked
+
+
+BLACKS = {"Anthony Black": "ORL", "Leaky Black": "CHA"}
+
+
+def test_a_team_word_outside_every_listed_name_names_the_team_beside_a_masked_one():
+    players = {"Orlando Robinson": "SAC", **BLACKS}
+    text = "Orlando Robinson scores 20 vs Orlando; Black is out"
+    assert linked_players(text, players) == ("Orlando Robinson", "Anthony Black")
+
+
+def test_a_listed_name_without_its_suffix_still_masks_its_team_word():
+    players = {"Orlando Robinson Jr.": "SAC", **BLACKS}
+    text = "Orlando Robinson scores 20; Black is out"
+    assert linked_players(text, players) == ("Orlando Robinson Jr.",)
 
 
 @pytest.mark.parametrize(

@@ -643,6 +643,9 @@ _TEAM_NAMES = {
 }
 # Next to a surname, a team's word is no other person's name ("Utah's Sensabaugh").
 _TEAM_WORDS = frozenset(word for names in _TEAMS.values() for n in names for word in n.split())
+# A team's name, as its words' keys: a surname that is one ("Washington", "Boston") is
+# ambiguous alone.
+_TEAM_KEYS = frozenset(tuple(w.key for w in n) for names in _TEAM_NAMES.values() for n in names)
 # A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 
@@ -718,12 +721,18 @@ def _at(target: Sequence[_Word], words: Sequence[_Word]) -> Iterator[int]:
 
 def _says_surname(holder: _Holder, phrases: Sequence[Sequence[_Word]]) -> bool:
     """Whether a phrase names ``holder`` by his surname: capitalised wherever his name is,
-    and neither right after nor right before another person's name."""
+    and neither right after nor right before another person's name. A surname that is a
+    team's name ("Washington") names him only right after his first name's initial: alone
+    it may as well be the team."""
     mine = holder.surname
+    initials = {key[0] for key in holder.first}
+    team_name = tuple(w.key for w in mine) in _TEAM_KEYS
     for words in phrases:
         for i in _at(mine, words):
             end = i + len(mine)
             if i and _another_name(words[i - 1], holder):
+                continue
+            if team_name and not (i and words[i - 1].key in initials):
                 continue
             if end < len(words) and _not_his(words[end], holder):
                 continue
@@ -738,7 +747,8 @@ def _in(target: Sequence[_Word], phrases: Sequence[Sequence[_Word]]) -> bool:
 def _teams_named(phrases: Sequence[Sequence[_Word]], listed: Sequence[Sequence[_Word]]) -> set[str]:
     """The teams the phrases name, leaving out a team's name that starts inside a ``listed``
     name there: "Washington" in "P.J. Washington", or alone as his surname, and "Orlando"
-    in "Orlando Robinson" name no team."""
+    in "Orlando Robinson" name no team. Another occurrence outside every listed name still
+    names it ("Orlando Robinson scores 20 vs Orlando")."""
     named = set()
     for words in phrases:
         listed_at = {i + k for name in listed for i in _at(name, words) for k in range(len(name))}
@@ -770,7 +780,10 @@ def link_posts(
     neither his suffix nor a team's word. "Jaylin Williams", "Williams III" and "Paul
     George" never name Jalen Williams or Chris Paul, while "Thunder: Williams out", "start
     Williams", "J. Williams", "Utah's Sensabaugh" and "Jackson Jr." (for Jaren Jackson Jr.)
-    do. A capitalised word that only starts the sentence still blocks it ("Starting
+    do. A surname that is a team's name names neither him nor the team unless his first
+    name's initial is right before it: with P.J. Washington listed, "Washington: Johnson is
+    out" and "Mavericks at Washington" link no Washington and name no Wizards, while "P.
+    Washington" and "P.J. Washington" name him. A capitalised word that only starts the sentence still blocks it ("Starting
     Williams", "Williams Scores 30"): a missed post costs less than one cited for the wrong
     player.
 
