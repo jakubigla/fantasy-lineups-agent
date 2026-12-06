@@ -13,7 +13,7 @@ for the record: the response settles the open questions in docs/discovery.md.
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -24,10 +24,10 @@ from lineups_agent.config import Config
 from lineups_agent.engine.adds import Candidate
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import validate_add
-from lineups_agent.models import AddAnswer, LeagueInfo
+from lineups_agent.models import AddAnswer
 from lineups_agent.sanitize import sanitize
-from lineups_agent.scheduler import fantasy_date
-from lineups_agent.state import StateStore
+from lineups_agent.scheduler import effective_date, fantasy_date
+from lineups_agent.state import ADD_DROP, StateStore
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import parse_free_agents, parse_team_page
 
@@ -70,17 +70,6 @@ class AddsOnce:
 def adds_counter(league_id: str) -> str:
     """The StateStore counter of adds made in one league, per fantasy date."""
     return f"adds:{league_id}"
-
-
-def effective_date(league: LeagueInfo, fdate: date) -> date | None:
-    """The fantasy date an add made on ``fdate`` shows on the roster: that day in a
-    league whose roster changes take effect today, the next in one where they take
-    effect tomorrow. None for a weekly league (not supported)."""
-    if league.deadline == "today":
-        return fdate
-    if league.deadline == "tomorrow":
-        return fdate + timedelta(days=1)
-    return None
 
 
 def run_adds_once(
@@ -146,7 +135,7 @@ def run_adds_once(
         if posts:
             store.bump(adds_counter(league_id), fdate)
         store.log(
-            "add_drop",
+            ADD_DROP,
             {
                 "account": "roto",
                 "league": league_id,
