@@ -310,6 +310,7 @@ class _Written:
     problems: list[str]
     page: TeamPage  # the page and plan submitted last
     plan: Plan
+    moves: list[Move]  # what the pass reports: the moves sent last, or those Yahoo kept
 
 
 def _baseline(lineup: Lineup, page: TeamPage, saved: Lineup | None, kept: KeptChoices) -> Lineup:
@@ -919,7 +920,7 @@ class _Pass:
             written = self._write(work)
             wrote, problems = written.wrote, written.problems
             page, plan = written.page, written.plan  # submitted last
-            moves = diff(page, plan.lineup)
+            moves = written.moves
         warnings = self._warn(t, page, plan)
         hand = plan.kept.benched | plan.kept.started
         outcome = LeagueOutcome(
@@ -1056,7 +1057,8 @@ class _Pass:
         """Submit and verify on the response page. If that doesn't show the
         lineup, re-read the page: a save that landed is confirmed there;
         otherwise re-plan (moves that did land count as the agent's). When what
-        landed is enough, log its detail (``landed_detail``, read only) and stop;
+        landed is enough, log its detail (``landed_detail``, read only) and stop, the
+        pass reporting only the moves of the save Yahoo kept;
         else log the re-plan's (``retry_detail``, read only) and submit once more.
         Every submit counts against the write cap."""
         t = work.target
@@ -1066,8 +1068,10 @@ class _Pass:
         page, plan, saved = work.page, work.plan, work.saved
         sent = (page, plan)  # the page and plan submitted last
 
-        def done(wrote: bool, problems: list[str]) -> _Written:
-            return _Written(wrote, problems, *sent)
+        def done(wrote: bool, problems: list[str], kept: list[Move] | None = None) -> _Written:
+            last, last_plan = sent
+            moves = diff(last, last_plan.lineup) if kept is None else kept
+            return _Written(wrote, problems, last, last_plan, moves)
 
         for attempt in (1, 2):
             used = self.store.count(counter, fdate)
@@ -1148,7 +1152,7 @@ class _Pass:
                 landed = replace(work, page=page, plan=plan, rules=None)
                 kept = _landed(page, plan.lineup, fresh_plan.lineup)
                 self._detail(landed, kept, "landed_detail", read=fresh)
-                return done(True, [])
+                return done(True, [], kept)  # the pass reports what Yahoo kept
             # rules=None: the re-plan has no rules plan of its own page to tell Claude's
             # choices by, so no retry move is credited to Claude
             redo = replace(work, page=fresh, plan=fresh_plan, rules=None)
