@@ -354,6 +354,11 @@ class ReasonGroup:
     def plain(self) -> str:
         return plain_reason(self.reason)
 
+    @property
+    def detail(self) -> str | None:
+        """The full text, when it says more than ``plain`` and its "no add: " prefix."""
+        return None if self.reason.removeprefix("no add: ") == self.plain else self.reason
+
 
 @dataclass(frozen=True)
 class LinePass:

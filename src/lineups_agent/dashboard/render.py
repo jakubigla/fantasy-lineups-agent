@@ -40,6 +40,7 @@ from lineups_agent.dashboard.model import (
     OutCard,
     Outcome,
     PostView,
+    ReasonGroup,
     RegularView,
     RowView,
     Side,
@@ -830,25 +831,30 @@ def home(cp: Cockpit, *, nonce: str, show: str = "") -> str:
 # -- one league ----------------------------------------------------------------------------
 
 
+def _reason(g: ReasonGroup, now: datetime) -> str:
+    """One reason once: the plain words, its passes and when, and the full text only when
+    it says more."""
+    full = f'<span class="full">{_e(g.detail)}</span>' if g.detail else ""
+    return (
+        f'<li><strong>{_e(g.plain)}</strong> <span class="dim">{_e(_passes(g.count))}, '
+        f"{_e(_when(g.first, now))}"
+        f"{_e(' to ' + _when(g.last, now)) if g.last != g.first else ''}</span>{full}</li>"
+    )
+
+
 def _no_add(v: LeagueView, now: datetime) -> str:
     """The night without an add, as one compact card: the passes and why."""
     if not v.no_adds:
         body = '<p class="dim">The adds watch made no call in this league on this night.</p>'
     else:
-        items = "".join(
-            f'<li><strong>{_e(g.plain)}</strong> <span class="dim">{_e(_passes(g.count))}, '
-            f"{_e(_when(g.first, now))}"
-            f"{_e(' to ' + _when(g.last, now)) if g.last != g.first else ''}</span>"
-            f'<span class="full">{_e(g.reason)}</span></li>'
-            for g in v.no_adds
-        )
+        items = "".join(_reason(g, now) for g in v.no_adds)
         passes = _passes(sum(g.count for g in v.no_adds))
         body = (
             f'<p class="dim">{_e(passes)} looked at this league and added nobody:</p>'
             f'<ul class="reasons">{items}</ul>'
         )
     return (
-        '<article class="card noadd"><div class="card-in"><header class="card-head">'
+        '<article class="card noadd" id="no-add"><div class="card-in"><header class="card-head">'
         '<p class="tags"><span class="kind k-add">ADD</span></p><h2>No add tonight</h2>'
         f"</header>{body}</div></article>"
     )
@@ -943,11 +949,11 @@ def _meter(v: LeagueView, cap: int, night: date) -> str:
     )
     full = " full" if v.adds_used >= cap else ""
     others = ""
-    if v.no_adds:
-        why = ", ".join(f"{g.plain} ({g.count})" for g in v.no_adds)
+    if v.no_adds:  # the reasons are the card's, on Tonight
+        href = f"{league_href(v.account, v.league)}?tab=tonight#no-add"
         others = (
-            f'<p class="dim">{_e(_passes(sum(g.count for g in v.no_adds)))} added nobody: '
-            f"{_e(why)}.</p>"
+            f'<p class="dim">{_e(_passes(sum(g.count for g in v.no_adds)))} added nobody, see '
+            f'<a href="{_e(href)}">Tonight</a>.</p>'
         )
     return (
         f'<div class="box"><h2>Adds for {_e(_day(night))}</h2>'
