@@ -1353,22 +1353,6 @@ def test_his_full_name_without_its_suffix_names_him_whatever_team_or_namesake(
 @pytest.mark.parametrize(
     ("text", "players", "linked"),
     [
-        ("Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ("P.J. Washington",)),
-        (
-            "Mavs: Washington (ankle) is out tonight",
-            {"P.J. Washington": "DAL"},
-            ("P.J. Washington",),
-        ),
-        (
-            "Lineup alert: Mavericks will start Irving, Thompson, Flagg, Washington, Davis",
-            {"Johnny Davis": "WAS", "P.J. Washington": "DAL"},
-            ("P.J. Washington",),
-        ),
-        (
-            "Washington, Gafford and Lively will start; Davis rests",
-            {"Johnny Davis": "WAS", "Anthony Davis": "DAL", "P.J. Washington": "DAL"},
-            ("P.J. Washington",),
-        ),
         (
             "Mavericks: Thompson, P.J. Washington and Davis start",
             {"Johnny Davis": "WAS", "Anthony Davis": "DAL", "P.J. Washington": "DAL"},
@@ -1384,6 +1368,152 @@ def test_his_full_name_without_its_suffix_names_him_whatever_team_or_namesake(
 def test_a_team_word_inside_a_listed_players_name_names_no_team(text, players, linked):
     [lp] = link_posts([post(text)], players)
     assert lp.players == linked
+
+
+def linked_players(text: str, players: dict[str, str]) -> tuple[str, ...]:
+    return tuple(name for lp in link_posts([post(text)], players) for name in lp.players)
+
+
+WASHINGTONS = {
+    "P.J. Washington": "DAL",
+    "Tre Johnson": "WAS",
+    "Morez Johnson Jr.": "DAL",
+    "Anthony Davis": "DAL",
+    "Johnny Davis": "WAS",
+}
+BOSTONS = {"Brandon Boston Jr.": "LAL", "Jaylen Brown": "BOS", "Mikel Brown Jr.": "BKN"}
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        ("Washington: Johnson (ankle) is out tonight", WASHINGTONS, ()),
+        ("Johnson is out for Washington", WASHINGTONS, ()),
+        ("Mavericks at Washington: Davis (knee) is out", WASHINGTONS, ()),
+        ("Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ()),
+        ("Mavs: Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ()),
+        (
+            "Lineup alert: Mavericks will start Irving, Thompson, Flagg, Washington, Davis",
+            {"Johnny Davis": "WAS", "P.J. Washington": "DAL"},
+            (),
+        ),
+        ("Washington, Gafford and Lively will start; Davis rests", WASHINGTONS, ()),
+        ("Boston: Brown (ankle) is out", BOSTONS, ()),
+        ("Boston (ankle) is out tonight", BOSTONS, ()),
+        ("Boston sits tonight per Coach B", BOSTONS, ()),
+        ("Mavs: Washington sits tonight per Coach P", {"P.J. Washington": "DAL"}, ()),
+        # His initial is a capital letter, both to name him and to mask the team word.
+        ("Mavs: p Washington and Johnson are out", WASHINGTONS, ()),
+        ("Dallas-Washington: Davis (knee) is out", {"P.J. Washington": "DAL"}, ()),
+        ("Mavs' Washington (ankle) is out", {"P.J. Washington": "DAL"}, ()),
+    ],
+)
+def test_a_surname_that_is_a_team_name_alone_names_neither_him_nor_the_team(text, players, linked):
+    assert linked_players(text, players) == linked
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        ("Washington Wizards: Johnson (ankle) is out", WASHINGTONS, ("Tre Johnson",)),
+        ("P. Washington (ankle) is out tonight", WASHINGTONS, ("P.J. Washington",)),
+        ("P.J. Washington (ankle) is out tonight", WASHINGTONS, ("P.J. Washington",)),
+        ("B. Boston (ankle) is out tonight", BOSTONS, ("Brandon Boston Jr.",)),
+        ("Brandon Boston (ankle) is out tonight", BOSTONS, ("Brandon Boston Jr.",)),
+    ],
+)
+def test_a_surname_that_is_a_team_name_names_him_after_his_first_name_or_initial(
+    text, players, linked
+):
+    assert linked_players(text, players) == linked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mavericks at Washington: Johnson (ankle) is out",
+        "Dallas at Washington: Johnson (ankle) is out",
+        "Mavs at Washington: Johnson (ankle) is out",
+        "Mavericks-Washington preview: Johnson (ankle) is out",
+        "Dallas-Washington: Johnson (ankle) is out",
+        "Johnson (ankle) is out for Washington tonight against the Mavericks",
+    ],
+)
+def test_a_lone_team_word_surname_may_name_its_team_so_namesakes_on_both_teams_link_nobody(text):
+    assert linked_players(text, WASHINGTONS) == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        (
+            "Mavericks at Washington: Davis (knee) is out",
+            {"P.J. Washington": "DAL", "Anthony Davis": "DAL", "Jalen Davis": "LAL"},
+            ("Anthony Davis",),
+        ),
+        (
+            "Washington: Johnson (ankle) is out",
+            {"P.J. Washington": "DAL", "Tre Johnson": "WAS"},
+            ("Tre Johnson",),
+        ),
+        (
+            "Mavs: P. Washington and Johnson are out",
+            WASHINGTONS,
+            ("P.J. Washington", "Morez Johnson Jr."),
+        ),
+    ],
+)
+def test_a_lone_team_word_surname_blocks_no_surname_without_a_namesake_on_its_team(
+    text, players, linked
+):
+    assert linked_players(text, players) == linked
+
+
+# P.J. Washington out lists his backup Morez Johnson Jr. (DAL), and no Wizards Johnson.
+DAL_ONLY = {"P.J. Washington": "DAL", "Morez Johnson Jr.": "DAL"}
+
+
+@pytest.mark.parametrize(
+    ("text", "players"),
+    [
+        ("Washington: Johnson (ankle) is out tonight", DAL_ONLY),
+        ("Johnson is out for Washington", DAL_ONLY),
+        ("Johnson (ankle) won't play for Washington tonight", DAL_ONLY),
+        ("Boston: Brown (ankle) is out", {"Brandon Boston Jr.": "LAL", "Mikel Brown Jr.": "BKN"}),
+        # The accepted cost: a Dallas post that names P.J. Washington only by "Washington"
+        # reads as a Wizards one, so its Johnson links nobody.
+        ("Washington (ankle) is out tonight, Johnson starts", DAL_ONLY),
+    ],
+)
+def test_a_lone_team_word_surname_as_the_only_team_links_no_lone_holder_off_that_team(
+    text, players
+):
+    assert linked_players(text, players) == ()
+
+
+def test_a_lone_holder_still_links_when_the_post_may_name_no_team():
+    assert linked_players("Johnson (ankle) is out tonight", DAL_ONLY) == ("Morez Johnson Jr.",)
+
+
+def test_a_surname_with_a_team_word_inside_still_masks_it_against_namesakes():
+    players = {"Alan Hart-Phoenix": "MIA", "Jalen Williams": "OKC", "Mark Williams": "PHX"}
+    text = "Thunder: Hart-Phoenix and Williams start"
+    assert linked_players(text, players) == ("Jalen Williams",)
+
+
+BLACKS = {"Anthony Black": "ORL", "Leaky Black": "CHA"}
+
+
+def test_a_team_word_outside_every_listed_name_names_the_team_beside_a_masked_one():
+    players = {"Orlando Robinson": "SAC", **BLACKS}
+    text = "Orlando Robinson scores 20 vs Orlando; Black is out"
+    assert linked_players(text, players) == ("Orlando Robinson", "Anthony Black")
+
+
+def test_a_listed_name_without_its_suffix_still_masks_its_team_word():
+    players = {"Orlando Robinson Jr.": "SAC", **BLACKS}
+    text = "Orlando Robinson scores 20; Black is out"
+    assert linked_players(text, players) == ("Orlando Robinson Jr.",)
 
 
 @pytest.mark.parametrize(

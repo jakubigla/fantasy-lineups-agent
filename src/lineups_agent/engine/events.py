@@ -643,6 +643,9 @@ _TEAM_NAMES = {
 }
 # Next to a surname, a team's word is no other person's name ("Utah's Sensabaugh").
 _TEAM_WORDS = frozenset(word for names in _TEAMS.values() for n in names for word in n.split())
+# A team's name, as its words' keys: a surname that is one ("Washington", "Boston") is
+# ambiguous alone.
+_TEAM_KEYS = frozenset(tuple(w.key for w in n) for names in _TEAM_NAMES.values() for n in names)
 # A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 
@@ -687,12 +690,20 @@ def _full_names(name: str) -> tuple[tuple[_Word, ...], ...]:
     return tuple(dict.fromkeys(forms))
 
 
+def _initials(holder: _Holder) -> set[str]:
+    return {key[0] for key in holder.first}
+
+
+def _team_surname(holder: _Holder) -> bool:
+    """Whether his surname is a team's name ("Washington", "Boston")."""
+    return tuple(w.key for w in holder.surname) in _TEAM_KEYS
+
+
 def _another_name(word: _Word, holder: _Holder) -> bool:
     """Whether ``word``, right before his surname, is part of another person's name: it is
     capitalised and neither his first name's initial nor a team's word. (His first name
     itself makes his full name, which links him before any surname rule.)"""
-    initials = {key[0] for key in holder.first}
-    return word.capital and word.key not in initials and word.key not in _TEAM_WORDS
+    return word.capital and word.key not in _initials(holder) and word.key not in _TEAM_WORDS
 
 
 def _not_his(word: _Word, holder: _Holder) -> bool:
@@ -718,12 +729,18 @@ def _at(target: Sequence[_Word], words: Sequence[_Word]) -> Iterator[int]:
 
 def _says_surname(holder: _Holder, phrases: Sequence[Sequence[_Word]]) -> bool:
     """Whether a phrase names ``holder`` by his surname: capitalised wherever his name is,
-    and neither right after nor right before another person's name."""
+    and neither right after nor right before another person's name. A surname that is a
+    team's name ("Washington") names him only right after his first name's capital initial:
+    alone it may as well be the team."""
     mine = holder.surname
+    initials = _initials(holder)
+    team_name = _team_surname(holder)
     for words in phrases:
         for i in _at(mine, words):
             end = i + len(mine)
             if i and _another_name(words[i - 1], holder):
+                continue
+            if team_name and not (i and words[i - 1].capital and words[i - 1].key in initials):
                 continue
             if end < len(words) and _not_his(words[end], holder):
                 continue
@@ -738,7 +755,8 @@ def _in(target: Sequence[_Word], phrases: Sequence[Sequence[_Word]]) -> bool:
 def _teams_named(phrases: Sequence[Sequence[_Word]], listed: Sequence[Sequence[_Word]]) -> set[str]:
     """The teams the phrases name, leaving out a team's name that starts inside a ``listed``
     name there: "Washington" in "P.J. Washington", or alone as his surname, and "Orlando"
-    in "Orlando Robinson" name no team."""
+    in "Orlando Robinson" name no team. Another occurrence outside every listed name still
+    names it ("Orlando Robinson scores 20 vs Orlando")."""
     named = set()
     for words in phrases:
         listed_at = {i + k for name in listed for i in _at(name, words) for k in range(len(name))}
@@ -774,6 +792,14 @@ def link_posts(
     Williams", "Williams Scores 30"): a missed post costs less than one cited for the wrong
     player.
 
+    A surname that is a team's name names him only right after his first name's initial
+    ("P. Washington", or his full name). Alone it is ambiguous: it names neither him nor the
+    team, and a surname held by players of both a team the post names and the team it may
+    name links nobody. When the post names no team, the team it may name is its only team,
+    so a surname only one player has links him only if he plays for it. With P.J.
+    Washington listed, "Washington: Johnson is out" and "Mavericks at Washington: Johnson is
+    out" link no Washington, and no Johnson unless the only one listed plays for the Wizards.
+
     Known limits (#82): a capitalised common word that starts a phrase ("Holiday slate",
     "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
     lone player with that surname when the post names no team. A team word still names its
@@ -791,20 +817,30 @@ def link_posts(
     for name, team in names.values():
         if holder := _holder(name, team):
             by_surname[tuple(w.key for w in holder.surname)].append(holder)
-    listed = [form for forms in full.values() for form in forms] + [
-        h.surname for holders in by_surname.values() for h in holders
-    ]
+    holders = [h for same in by_surname.values() for h in same]
+    # Masks a team word that is surely a name; a lone surname that is a team's name is not.
+    sure = (
+        [form for forms in full.values() for form in forms]
+        + [h.surname for h in holders if not _team_surname(h)]
+        + [(_Word(c, True), *h.surname) for h in holders if _team_surname(h) for c in _initials(h)]
+    )
+    listed = sure + [h.surname for h in holders if _team_surname(h)]
     linked = []
     for post in posts:
         phrases = _phrases(post.text)
         named = _teams_named(phrases, listed)
+        maybe = _teams_named(phrases, sure) - named
         found = {name for name, forms in full.items() if any(_in(f, phrases) for f in forms)}
-        for holders in by_surname.values():
-            said = [h for h in holders if _says_surname(h, phrases)]
+        for same in by_surname.values():
+            said = [h for h in same if _says_surname(h, phrases)]
             if named:
                 pick = [h for h in said if h.team in named]
+                if any(h.team in maybe for h in said):
+                    pick = []  # a namesake on the team the post may name
             else:
-                pick = said if len(holders) == 1 else []
+                pick = said if len(same) == 1 else []
+                if maybe and any(h.team not in maybe for h in pick):
+                    pick = []  # the post may be about the team, not about his
             if len(pick) == 1:
                 found.add(pick[0].name)
         if found:
