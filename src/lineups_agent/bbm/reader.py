@@ -13,7 +13,8 @@ cap, a page that does not load, a layout change, a league BBM would not show) is
 ``could not read BBM: ...`` status and no projections from that page. A failed read is
 remembered as each page it did not read, for the same league and date, and counts as a
 read for ``PAGE_EVERY``: a pass in that hour opens no Chrome for it and reports the same
-status, with no new alert.
+status, with no new alert. A failure kept from before the daemon's latest start
+(``health.STARTED``) is read again: the restart may have brought the code that reads it.
 """
 
 import json
@@ -150,7 +151,8 @@ class BbmReader:
 
     def _cached(self, scope: BbmScope) -> Page | str | None:
         """``scope``'s page as read in the last ``PAGE_EVERY`` for this league and date, or
-        the status of a read of it that failed then; None: read it."""
+        the status of a read of it that failed then (in this run of the daemon); None: read
+        it."""
         try:
             raw = json.loads(self._store.value(CACHE_KEY.format(scope=scope)) or "null")
             if raw is None:
@@ -164,6 +166,9 @@ class BbmReader:
             ):
                 return None
             if "failed" in raw:
+                started = _health.started_at(self._store.value(_health.STARTED))
+                if started is not None and at < started:
+                    return None  # failed before the restart: this code may read it
                 return str(raw["failed"])
             return _rows_from(raw["rows"]), at
         except (ValueError, KeyError, TypeError) as e:

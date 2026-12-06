@@ -411,17 +411,17 @@ adds use don't depend on it: BBM's projected stats and minutes are the same in e
 BBM's value and rank, computed for that one league's settings, are left out.
 
 A pass about to ask Claude reads BBM's daily page (the fantasy date) and its rest-of-season page,
-each at most once an hour (a failed read too), through its own guarded Chrome profile that reaches
-Basketball Monster only, reads pages and sets only the page's date, row filter and league. Each
-candidate and droppable player BBM lists then carries `bbm_today` and `bbm_ros` (the stat line,
-minutes, games, status, analysts' tags), which Claude may cite as a source; the cockpit's add card
-shows both for the add and the drop, with the read time. Logged out of BBM is a `login:bbm`
-notification and the pass goes on without projections; `lineups status` shows how the last pass's
-read went. `lineups status`, the chat and the cockpit show each source the same way: its last
-read of the past week, on any night, until it is read again, so a login BBM needed on an earlier
-night stays failing through the passes that made no add call, for a week after that read; the
-next add call records it again, with a `login:bbm` notification. A failing source is failing
-since the first pass of that failure, on whichever night it began. A source whose last read
+each at most once an hour (a failed read too, unless the daemon restarted since), through its own
+guarded Chrome profile that reaches Basketball Monster only, reads pages and sets only the page's
+date, row filter and league. Each candidate and droppable player BBM lists then carries `bbm_today`
+and `bbm_ros` (the stat line, minutes, games, status, analysts' tags), which Claude may cite as a
+source; the cockpit's add card shows both for the add and the drop, with the read time. Logged out
+of BBM is a `login:bbm` notification and the pass goes on without projections; `lineups status`
+shows how the last pass's read went. `lineups status`, the chat and the cockpit show each source
+the same way: its last read of the past week, on any night, until it is read again, so a login BBM
+needed on an earlier night stays failing through the passes that made no add call, for a week after
+that read; the next add call records it again, with a `login:bbm` notification. A failing source is
+failing since the first pass of that failure, on whichever night it began. A source whose last read
 failed before the daemon's latest start shows as not read since the restart, not as failing.
 
 </details>
