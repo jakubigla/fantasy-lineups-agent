@@ -931,8 +931,8 @@ def test_a_card_whose_rejected_plan_was_replanned_and_saved_is_on_yahoo_with_the
 
 
 def test_a_retry_cards_roster_is_the_one_yahoo_kept(store):
-    # the plan's rows are the rejected plan's lineup; the retry logs only its moves, so the
-    # card's roster is the one the pass read with them applied (#114)
+    # the plan's rows are the rejected plan's lineup; a retry logged before #120 has only its
+    # moves, so the card's roster is the one the pass read with them applied (#114)
     idle = {"id": "104", "name": "Player D", "from": "SG", "to": "SG"}
     log(
         store,
@@ -962,6 +962,68 @@ def test_a_retry_move_the_plan_also_made_has_no_plan_reason_since_it_may_name_a_
     (card,) = build(store).leagues[0].lineup
     assert [(m.name, m.reason) for m in card.retried] == [("Player A", None), ("Player C", None)]
     assert [m.reason for m in card.moves] == ["reason for Player A", "reason for Player B"]
+
+
+# The first save kept A's sit and B's start; the re-planned retry sat X and started Y (#120).
+SIT_X = {"id": "105", "name": "Player X", "from": "SG", "to": "BN"}
+START_Y = {"id": "106", "name": "Player Y", "from": "BN", "to": "SG"}
+LANDED = {**SIT, "from": "BN"}, {**START, "from": "PG"}  # the retry read them where they landed
+
+
+def replanned(store, retry_at=0) -> None:
+    """A plan of four moves, rejected; the retry's own detail; its save of the other two."""
+    log(store, "plan_detail", detail([SIT, START, SIT_X, START_Y], shadow=False))
+    write(store, 0, verified=False, moves=[SIT, START, SIT_X, START_Y])
+    retry = detail([SIT_X, START_Y], shadow=False)
+    retry["rows"] += [row(m) for m in LANDED]
+    retry["reasons"] = {"105": "out: O", "106": "fills in for Player X (out: O)"}
+    log(store, "retry_detail", retry, retry_at)
+    write(store, 0, attempt=2, moves=[SIT_X, START_Y])
+
+
+def test_a_retry_cards_roster_folds_the_retrys_own_rows_so_a_landed_first_move_shows(store):
+    # A and B moved in the rejected first save and the retry didn't repeat them: only the
+    # retry's own rows say where they are
+    replanned(store)
+    (card,) = build(store).leagues[0].lineup
+    assert card.outcome == "on_yahoo"
+    assert sorted((r.name, r.before, r.after) for r in card.rows) == [
+        ("Player A", "PG", "BN"),
+        ("Player B", "BN", "PG"),
+        ("Player X", "SG", "BN"),
+        ("Player Y", "BN", "SG"),
+    ]
+
+
+def test_a_retry_cards_kept_moves_carry_the_retrys_own_reasons(store):
+    replanned(store)
+    (card,) = build(store).leagues[0].lineup
+    assert [(m.name, m.reason) for m in card.retried] == [
+        ("Player X", "out: O"),
+        ("Player Y", "fills in for Player X (out: O)"),
+    ]
+    assert [m.reason for m in card.moves][:1] == ["reason for Player A"]  # the plan's own
+
+
+def test_a_retry_detail_of_another_pass_is_not_this_cards(store):
+    replanned(store, retry_at=30)
+    (card,) = build(store).leagues[0].lineup
+    assert [m.reason for m in card.retried] == [None, None]
+    assert {r.name for r in card.rows if r.changed} == {"Player X", "Player Y"}
+
+
+def test_a_retry_yahoo_rejected_too_keeps_the_plans_roster_and_moves(store):
+    # the retry re-planned Y onto the bench and Yahoo rejected it as well: the card is the
+    # rejected plan, its roster as planned
+    log(store, "plan_detail", detail([SIT, START, SIT_X, START_Y], shadow=False))
+    write(store, 0, verified=False, moves=[SIT, START, SIT_X, START_Y])
+    retry = detail([SIT_X], shadow=False)
+    retry["rows"] += [row(m) for m in (*LANDED, {**START_Y, "to": "BN"})]
+    log(store, "retry_detail", retry)
+    write(store, 0, verified=False, attempt=2, moves=[SIT_X])
+    (card,) = build(store).leagues[0].lineup
+    assert card.outcome == "rejected" and card.retried == ()
+    assert ("Player Y", "BN", "SG") in {(r.name, r.before, r.after) for r in card.rows}
 
 
 def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):

@@ -2060,3 +2060,124 @@ def test_a_store_that_cannot_log_the_detail_costs_no_lineup(
     session = live_out_sub(store, notes, alerts, synthetic)
     assert digit_fields(session) == {"og": "BN", "sg": "PG", "sp": "BN"}
     assert store.saved_lineup("L1", FDATE) == {"og": "BN", "sg": "PG", "sp": "BN"}
+
+
+# --- retry_detail: a re-planned retry's own why (#120) -----------------------------
+
+
+def partial_retry(store, notes, alerts, synthetic) -> tuple[SynSession, LeagueOutcome]:
+    """Yahoo keeps only p<->x of the first save; the re-planned retry moves q<->y."""
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    before = synthetic.add(four_rows())
+    partial = synthetic.add(four_rows(p="PG", x="BN"))
+    full = synthetic.add(four_rows(p="PG", q="SG", x="BN", y="BN"))
+    session = SynSession(url(league), before, [(partial, before), (full, full)])
+    return session, only(run(session, [league], store, notes, alerts), "L1")
+
+
+def test_a_replanned_retry_logs_its_own_rows_and_reasons_beside_its_save(
+    store, notes, alerts, synthetic
+):
+    # The cockpit folds the roster as the retry saved it, p's landed move included.
+    partial_retry(store, notes, alerts, synthetic)
+    logged = store.events(SINCE, kinds=["plan_detail", "lineup_write", "retry_detail"])
+    kinds = [e["kind"] for e in logged]
+    assert kinds == ["plan_detail", "lineup_write", "retry_detail", "lineup_write"]
+    assert len({e["at"] for e in logged}) == 1  # one pass
+    retry, second = logged[2]["payload"], logged[3]["payload"]
+    assert second["attempt"] == 2 and second["verified"]
+    assert retry["moves"] == second["moves"]  # the moves its save sent
+    assert {(m["id"], m["to"]) for m in retry["moves"]} == {("q", "SG"), ("y", "BN")}
+    rows = {r["id"]: (r["before"], r["after"]) for r in retry["rows"]}
+    assert rows == {"p": ("PG", "PG"), "x": ("BN", "BN"), "q": ("BN", "SG"), "y": ("SG", "BN")}
+    assert set(retry["reasons"]) == {"q", "y"}
+    assert retry["shadow"] is False and retry["league_name"] == "L1"
+
+
+def _sends_saves_and_reads(store, alerts, session, o) -> tuple:
+    return (
+        session.submitted,
+        session.fetched,
+        store.saved_lineup("L1", FDATE),
+        store.latest_fills("L1", FDATE),
+        store.count("writes:L1", FDATE),
+        events(store, "lineup_write"),
+        (o.wrote, o.moves, o.problems),
+        alerts.keys,
+    )
+
+
+@pytest.mark.parametrize("logging", ["raises", "cannot_store", "absent"])
+def test_a_retrys_detail_never_changes_what_is_sent_saved_or_re_read(
+    tmp_path, store, notes, alerts, synthetic, monkeypatch, logging
+):
+    session, o = partial_retry(store, notes, alerts, synthetic)
+    logged = _sends_saves_and_reads(store, alerts, session, o)
+    assert len(events(store, "retry_detail")) == 1 and len(session.submitted) == 2
+    other = StateStore(tmp_path / f"{logging}.db")
+    try:
+        if logging == "raises":  # the first plan's detail reads fine; the retry's raises
+            real, calls = runner.reasons, []
+
+            def reasons(*args, **kwargs):
+                calls.append(1)
+                if len(calls) > 1:
+                    raise RuntimeError("no reasons")
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(runner, "reasons", reasons)
+        elif logging == "cannot_store":
+            real_log = other.log
+
+            def log(kind, payload, now):
+                if kind.startswith("retry_detail"):
+                    raise RuntimeError("database is locked")
+                real_log(kind, payload, now)
+
+            monkeypatch.setattr(other, "log", log)
+        else:  # the same pass with the retry's log call taken out
+            real_detail = runner._Pass._detail
+
+            def detail(self, work, moves, kind="plan_detail"):
+                if kind != "retry_detail":
+                    real_detail(self, work, moves, kind)
+
+            monkeypatch.setattr(runner._Pass, "_detail", detail)
+        other_alerts = FakeAlerts()
+        session, o = partial_retry(other, notes, other_alerts, synthetic)
+        assert _sends_saves_and_reads(other, other_alerts, session, o) == logged
+        assert events(other, "retry_detail") == [] and len(events(other, "plan_detail")) == 1
+        failed = events(other, "retry_detail_failed")
+        if logging == "raises":
+            assert [f["error"] for f in failed] == ["RuntimeError('no reasons')"]
+        else:
+            assert failed == []
+    finally:
+        other.close()
+
+
+def test_what_landed_being_enough_sends_no_retry_and_logs_no_retry_detail(
+    store, notes, alerts, synthetic
+):
+    # y is healthy again on the re-read: the starter plays, so nothing is left to send.
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    landed = four_rows(p="PG", x="BN")
+    *rest, y = landed.rows
+    fresh = synthetic.add(replace(landed, rows=(*rest, replace(y, status=None))))
+    session = SynSession(url(league), synthetic.add(four_rows()), [(fresh, "")])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and o.wrote
+    assert events(store, "retry_detail") == [] and events(store, "retry_detail_failed") == []
+
+
+def test_an_invalid_replan_sends_no_retry_and_logs_no_retry_detail(store, notes, alerts, synthetic):
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    formless = synthetic.add(replace(four_rows(p="PG", x="BN"), form=None))
+    session = SynSession(url(league), synthetic.add(four_rows()), [(formless, "")])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and not o.wrote
+    assert events(store, "lineup_invalid")
+    assert events(store, "retry_detail") == [] and events(store, "retry_detail_failed") == []

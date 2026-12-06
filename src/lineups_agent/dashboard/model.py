@@ -16,9 +16,11 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   Yahoo, rejected by Yahoo, unconfirmed (an add Yahoo may have kept) or not sent, as the
   writer logged it. A lineup card is on Yahoo only by a verified save of its own pass (one
   ``at``); when that save is a re-planned retry with other moves, the card shows the moves
-  Yahoo kept, without reasons, beside the plan it rejected, and its whole roster as saved: the
-  roster the pass read with the retry's moves applied. A retry logs no rows or reasons of its
-  own, and a plan's reason often names the other half of a pair the retry changed. A verified lineup save no plan
+  Yahoo kept beside the plan it rejected, and its whole roster as saved: from the pass's
+  ``retry_detail``, each player where the retry's own rows put him, with its reasons; a retry
+  logged before #120 (or whose detail failed) has neither, so the roster is the one the pass
+  read with the retry's moves applied, and its moves show without reasons, since a plan's
+  reason often names the other half of a pair the retry changed. A verified lineup save no plan
   card covers (``lineup_write`` before ``plan_detail`` existed, or one whose detail failed)
   and the owner's supervised add/drops (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
@@ -61,6 +63,7 @@ FANTASY_TZ = ZoneInfo("America/Los_Angeles")  # Yahoo's fantasy day, as config's
 ADDS_CAP = 2  # [adds] adds_per_league_day's default
 KINDS = (
     "plan_detail",
+    "retry_detail",
     "shadow_moves",
     "adds_decision",
     "adds_pass",
@@ -924,13 +927,10 @@ def _slot_rank(slot: str) -> float:
 
 
 def _rows(
-    raw: Sequence[dict], tz: ZoneInfo, retry: Sequence[dict] | None = None
+    raw: Sequence[dict], tz: ZoneInfo, saved: Mapping[str, str] | None = None
 ) -> tuple[RowView, ...]:
-    """The plan's roster rows, or with a re-planned ``retry``'s moves the roster as that
-    retry saved it: each player where it moved him, else where the pass read him.
-    ponytail: a move of the rejected first save that landed and that the retry did not
-    repeat is logged nowhere, so it doesn't show; #120 logs the retry's own rows."""
-    saved = None if retry is None else {m["id"]: m["to"] for m in retry}
+    """The plan's roster rows, or after a re-planned retry the roster as it ``saved`` it:
+    each player in his saved slot, else where the pass read him."""
     rows = [
         RowView(
             id=r["id"],
@@ -957,6 +957,7 @@ def _lineup_cards(
 ) -> list[LineupCard]:
     plans: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     tried: set[tuple[str, str, str, datetime]] = set()  # any save sent, by pass
+    retries: dict[tuple[str, str, str, datetime], dict] = {}  # a re-plan's detail, by pass
     for e in events:
         p = e["payload"]
         where = (p.get("account", ""), p.get("league", ""), p.get("fdate", ""))
@@ -964,6 +965,8 @@ def _lineup_cards(
             plans[where].append(e)
         elif e["kind"] == "lineup_write":
             tried.add((*where, e["at"]))
+        elif e["kind"] == "retry_detail":
+            retries[(*where, e["at"])] = p
     verified = {_save_key(e): moves for e, moves in _kept(events)}  # by pass
     cards = []
     for (account, league, fdate), group in plans.items():
@@ -986,8 +989,15 @@ def _lineup_cards(
             if kept_moves is not None and lineup_key(account, league, fdate, kept_moves) != key
             else None
         )
-        retried = () if redo is None else _moves(redo, {})
-        rows = _rows(p.get("rows") or (), tz, redo) if detail else ()
+        retry = retries.get((account, league, fdate, at)) if redo is not None else None
+        retried = () if redo is None else _moves(redo, (retry or {}).get("reasons") or {})
+        if retry is not None:  # where the retry's own rows put each player
+            saved_slots = {r["id"]: r["after"] for r in retry.get("rows") or ()}
+        elif redo is not None:
+            saved_slots = {m["id"]: m["to"] for m in redo}
+        else:
+            saved_slots = None
+        rows = _rows(p.get("rows") or (), tz, saved_slots) if detail else ()
         by_id = {r.id: r.name for r in rows}
         kept = p.get("kept") or {}
         cards.append(
