@@ -436,12 +436,12 @@ def _rest(low: Sequence[str], at: int) -> bool:
 
 
 def _rest_reason(low: Sequence[str]) -> bool:
-    """Whether ``low`` (words in lower case) open with a rest reason: one of ``REASON_WORDS``
+    """Whether ``low`` (words in lower case, at least one) open with a rest reason: one of ``REASON_WORDS``
     with no "the" in its next two words and one of ``REST_WORDS`` in its own sense (``_rest``)
     in its next three ("because of rest", "with a sore ankle")."""
-    if low[:1] == [] or low[0] not in REASON_WORDS or "the" in low[1:3]:
+    if low[0] not in REASON_WORDS or "the" in low[1:3]:
         return False
-    return any(w in REST_WORDS and _rest(low, j) for j, w in enumerate(low[:4]) if j)
+    return any(w in REST_WORDS and _rest(low, j) for j, w in enumerate(low[:4]))
 
 
 def _reason(low: Sequence[str]) -> bool:
