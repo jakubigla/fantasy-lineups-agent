@@ -115,9 +115,17 @@ an own-team lineup move, plus one-for-one IL swaps and, in the roto account in a
   `engine/il_swaps.py`): a save that can skip validation or the re-read, retry a rejected save
   more than once, pass `writes_per_league_day`, move a locked player, change IL by a net
   player, or write in shadow mode;
+- the adds write path (`adds_writer.py`, `adds_runner.py`, `adds_once.py`,
+  `engine/droppable.py`, `engine/adds.py`, `engine/validate.py`'s `validate_add`, and any code
+  that opens a session with `adds_mode="live"`: `daemon.py`'s session factory and `_adds_yahoo`,
+  `cli.py`'s `adds-once`): an add/drop outside the roto account or adds mode `live`, one not registered with `expect_add_drop` as
+  the validated pair, an add that isn't a free agent, a drop not on the league's droppable list,
+  an entry the droppable list keeps or gains wrongly, a save past the adds caps, or a rejected
+  save sent again more than once;
 - the planners (`engine/h2h`, `engine/roto`, `engine/manual`) deciding who *sits* rather than
   who fills, or reading the user's starters differently;
-- how the mode is set (`set_mode`, `lineups mode`, `--live-ok`);
+- how the mode is set (`set_mode`, `set_mode(target="adds")`, `lineups mode`,
+  `lineups adds-mode`, `--live-ok`);
 - login handling: fetching a login host, filling credentials, or working around bot
   detection;
 - a fixture or test data that skipped `scripts/sanitize_fixture.py`;
@@ -152,5 +160,9 @@ The path of the file that lists known limitations, one line each.
 ## Verifier checklist
 
 `.claude/agents/guard-reviewer.md`, for any change under `src/lineups_agent/browser/`,
-`runner.py`, `engine/validate.py` or `guard_rules.toml`: its five checks (guard bypass, rule
-loosening, write safety, login handling, data leaks).
+`runner.py`, `engine/validate.py`, `guard_rules.toml`, the adds write path (`adds_writer.py`,
+`adds_runner.py`, `adds_once.py`, `engine/droppable.py`, `engine/adds.py`) or how adds mode is
+set (`lineups adds-mode`, `set_mode(target="adds")`, and any code that opens a session with
+`adds_mode="live"`: `daemon.py`'s session factory and `_adds_yahoo`, `cli.py`'s `adds-once`):
+its six checks (guard bypass, rule loosening, write safety, adds safety, login handling, data
+leaks).
