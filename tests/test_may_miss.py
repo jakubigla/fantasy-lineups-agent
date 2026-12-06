@@ -772,3 +772,18 @@ def test_a_parenthesis_that_closes_nothing_opened_before_the_comma_still_cuts(te
 )
 def test_a_word_that_names_nobody_opening_a_part_about_another_is_not_the_regulars(text):
     assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Out of nowhere, Alex Fakename dropped 40 on Boston",
+        "Out of the break, Alex Fakename is averaging 25 a night",
+    ],
+)
+def test_out_of_opening_a_sentence_says_nothing_of_the_player_after_it(text):
+    assert said(text) == []
+
+
+def test_a_lead_word_after_the_sentence_opens_is_a_capital():
+    assert said("Ben Madeup starts tonight, Doubtful he sees 30 minutes") == []

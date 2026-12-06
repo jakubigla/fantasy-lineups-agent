@@ -196,7 +196,8 @@ _ANOTHER = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![
 # Boston: Fred Other out" and "Out tonight: Fred Other, A starts" Fred's. A later part starts
 # with a space, so a ``LEAD_WORDS`` word there is a capital.
 _NOT_NAME_LEAD = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
-_LEADING = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])")
+# "Out of nowhere," or "Out of the break," says nothing of him.
+_LEADING = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])(?!\s+(?i:of)(?![\w'-]))")
 _NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
 # A word in lower case, other than those of a list or a name, or a status of ``MAYBE_WORDS``
