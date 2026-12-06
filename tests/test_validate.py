@@ -718,6 +718,46 @@ def test_a_packet_posts_url_padded_with_whitespace_still_excludes_its_page():
         assert _second(beat, packet=packet) == [NO_SECOND_SOURCE], repr(padded)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://\uff58.com/beat/status/1",  # a fullwidth x
+        "https://x\uff0ecom/beat/status/1",  # a fullwidth full stop
+        "https://t\u3002co/AbCdEf123",  # an ideographic full stop
+        "https://\uff34\uff37\uff29\uff34\uff34\uff25\uff32.com/beat/status/1",
+        "https://x.com\u3002/beat/status/1",  # an ideographic trailing dot
+    ],
+)
+def test_a_post_host_written_in_unicode_a_browser_folds_is_no_second_source(url):
+    """#166, verifier V2: NFKC, then IDNA, as a browser reads the host."""
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_a_unicode_host_off_the_post_hosts_folds_to_itself_and_a_link_to_it_holds():
+    page = "https://b\u00fccher.example/a"
+    assert _second(page, packet=NO_POST_PACKET) == []
+    # The post links it in punycode: the same host.
+    linked = "Sam Starman out https://xn--bcher-kva.example/a"
+    assert _second(page, text=linked, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_a_packet_posts_url_with_trailing_dots_still_excludes_its_page():
+    """IDNA reads no empty label: the dots go first, as before #166."""
+    packet = {**NO_POST_PACKET, "posts": [{"url": "https://news.example.com../a"}]}
+    assert _second("https://news.example.com/a", packet=packet) == [NO_SECOND_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://news..example.com/a",
+        "https://news\u2024\u2024example.com/a",  # two one-dot leaders: NFKC's empty label
+    ],
+)
+def test_a_host_idna_cannot_read_is_no_second_source(url):
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
 def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
     for url in (
         "https://notx.com/a",

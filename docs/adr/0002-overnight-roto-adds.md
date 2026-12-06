@@ -62,7 +62,10 @@ with at most one drop, and the drop only from the owner's droppable list.
   not on a post host (X, its mirrors and t.co, Bluesky, Reddit and redd.it, Threads, Instagram,
   Facebook and their subdomains, `validate.POST_HOSTS`, #166), and no link a post's or window
   source's text holds, whatever its case or port, with its scheme or without, compared without
-  scheme, host case, trailing slash, query or fragment. Such a URL may still back another add.
+  scheme, host case, trailing slash, query or fragment, and with the host folded as a browser
+  folds it (NFKC, then IDNA). A cited URL with whitespace, a control character or a backslash
+  in it is none, since a browser and Python may read its host apart. Such a URL may still back
+  another add.
 - **A guard shape tied to the validated pair.** The guard gets a new `[add_drop_post]` shape:
   roto account, own team, and the add and drop ids exactly the pair validate registered with
   the session for that one request. The add/drop confirmation page GET is allowed in its exact

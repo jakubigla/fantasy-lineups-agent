@@ -230,15 +230,28 @@ def check_sources(
 
 def _bare(url: str) -> str | None:
     """``url`` as one page however it is linked: https, the host alone (no user, port,
-    trailing dot or leading www.) in lower case, the path unquoted, no trailing slash, query
-    or fragment. Read as ``normalize_url`` reads it, or
-    as a link without its scheme when it can't, whatever its query holds."""
+    trailing dot or leading www.) folded as a browser reads it (``_fold``), the path
+    unquoted, no trailing slash, query or fragment. Read as ``normalize_url`` reads it, or
+    as a link without its scheme when that can't, whatever its query holds. None when its
+    host can't be folded."""
     normal = normalize_url(url) or normalize_url(f"https://{url}")
     if normal is None:
         return None
     parts = urlsplit(normal)
-    host = (parts.hostname or "").rstrip(".").removeprefix("www.")
+    host = _fold((parts.hostname or "").rstrip("."))
+    if host is None:
+        return None
+    host = host.rstrip(".").removeprefix("www.")  # a dot IDNA reads as one: x.com\u3002
     return urlunsplit(("https", host, unquote(parts.path).rstrip("/"), "", ""))
+
+
+def _fold(host: str) -> str | None:
+    """``host`` as a browser reads it: NFKC, then IDNA, so ``\uff58.com`` and ``t\u3002co``
+    are ``x.com`` and ``t.co``. None when IDNA can't read it."""
+    try:
+        return unicodedata.normalize("NFKC", host).encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
 
 
 def _unsure(url: str) -> bool:
