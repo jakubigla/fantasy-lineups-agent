@@ -176,7 +176,7 @@ _REPORT = _whole(r"injury\s+report")  # the report itself names no injury
 # ("won't play Saturday", "won't play, coach says"), never "isn't playing well".
 _NEGATED = _whole(
     r"(?:not|never|won't|can't|cannot|isn't)\s+(?:be\s+)?"
-    rf"(?:(?:play|playing)(?=\s*(?:[^\w\s'-]|$)|\s+(?:{_words(GAME_WORDS)})(?![\w'-]))"
+    rf"(?:(?:play|playing)(?=\s*(?:[^\w\s]|$)|\s+(?:{_words(GAME_WORDS)}))"
     rf"|{_words(PLAYS_WORDS)})"
 )
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
@@ -202,9 +202,7 @@ _FIRST_ANOTHER = _another(_words((*INJURY_WORDS, *NOT_NAMES)))
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
 # A word in lower case, other than those of a list or a name, or a status of ``MAYBE_WORDS``
 # in any case: a part without one is a name.
-_PLAIN_WORD = re.compile(
-    rf"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]|(?<![\w'-])(?i:{_words(MAYBE_WORDS)})(?![\w'-])"
-)
+_PLAIN_WORD = re.compile(rf"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]|(?i:{_words(MAYBE_WORDS)})")
 _COMMA = re.compile(r",(?![^()]*\))")  # a comma outside parentheses: "(knee, Achilles)" is one
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
 # case), "vs." or a capital initial ("P.J. Washington").

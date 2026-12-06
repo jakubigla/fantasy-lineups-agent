@@ -682,6 +682,10 @@ def test_a_negated_play_ending_his_part_says_he_is_out(text):
     assert said(text) == ["Alex Fakename"]
 
 
+def test_a_negated_play_before_a_days_game_says_he_is_out():
+    assert said("Alex Fakename won't play Sunday's game") == ["Alex Fakename"]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -713,6 +717,8 @@ def test_a_day_after_his_injury_word_names_nobody(day):
         "Ben Madeup starts, Out tonight: Fred Other",
         "Ben Madeup starts, Doubtful for Saturday: Fred Other",
         "Ruled out: Fred Other, Ben Madeup starts",
+        "Ben Madeup starts, McLeary (knee) out",
+        "Outlaw (knee) out, Ben Madeup starts",
     ],
 )
 def test_a_status_starting_a_part_about_another_player_is_not_the_regulars(text):
