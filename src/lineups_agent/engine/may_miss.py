@@ -185,20 +185,22 @@ _NEGATED = _whole(
     rf"(?:(?:play|playing)(?!\s+(?:{_words(FORM_WORDS)})(?![\w'-]))|{_words(PLAYS_WORDS)})"
 )
 _CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
-_LEADS = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
+_PART_WORD_START = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
 _NOT_NAME = rf"(?:{_words(NOT_NAMES)})(?![\w'-])"
 # A part that starts with a capitalised word, after one of those or not, is about a person or
 # team it names: one the map lacks when it names no regular ("A (ankle) out, Fred Other (knee)
 # probable", "A gains if Fred is out").
-_ANOTHER = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))[A-Z]")
+_CAPITAL_START = re.compile(
+    rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))[A-Z]"
+)
 # One that opens with one of ``NOT_NAMES``, after one of those or not, or a sentence's first
 # part that opens with one of ``LEAD_WORDS``, is so only when a later capitalised word names
 # him: "with Achilles soreness" and "Ruled out Saturday, A (ankle) …" are A's, "Saturday vs
 # Boston: Fred Other out" and "Out tonight: Fred Other, A starts" Fred's. A later part starts
 # with a space, so a ``LEAD_WORDS`` word there is a capital.
-_NOT_NAME_LEAD = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
+_NOT_NAME_START = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+)?{_NOT_NAME}")
 # "Out of nowhere," or "Out of the break," says nothing of him.
-_LEADING = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])(?!\s+(?i:of)(?![\w'-]))")
+_LEAD_WORD_START = re.compile(rf"(?i:{_words(LEAD_WORDS)})(?![\w'-])(?!\s+(?i:of)(?![\w'-]))")
 _NAME_WORD = re.compile(rf"(?<![\w'-])(?!{_NOT_NAME})[A-Z]")
 _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
 # A word in lower case, other than those of a list or a name, outside parentheses: a part
@@ -244,9 +246,9 @@ def _named(post: SocialPost, clause: str, players: Mapping[str, str]) -> tuple[s
 
 def _another(part: str) -> bool:
     """Whether ``part`` is about a person or team it names rather than the player before it."""
-    if lead := _LEADING.match(part) or _NOT_NAME_LEAD.match(part):
+    if lead := _LEAD_WORD_START.match(part) or _NOT_NAME_START.match(part):
         return _NAME_WORD.search(part, lead.end()) is not None
-    return _ANOTHER.match(part) is not None
+    return _CAPITAL_START.match(part) is not None
 
 
 def _clauses(sentence: str) -> list[str]:
@@ -275,13 +277,13 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
     "so", "if", "when", "after", "but" and the like. Each part is the player it names
     (``_named``); one that names none is the player the last part before it named (the first
     named player's before any), or nobody's when it starts with a capitalised word, as a part
-    about another player does, other than one of ``NOT_NAMES`` ("with Achilles soreness") or
-    of ``LEAD_WORDS`` opening the sentence with no capitalised word after it ("Ruled out
-    Saturday, A …"). His parts say he is out when they hold an injury word and no plays word.
-    When they hold neither and are only his name, an item of a list ("Out: A, B"), the rest of
-    the sentence decides, less the parts "with", "while" and the like start that name a
-    player; a status of ``MAYBE_WORDS`` is more than his name ("A (ankle) - Out, B (knee) -
-    Questionable" says A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee)
+    about another player does; one that opens with one of ``NOT_NAMES``, or opens the sentence
+    with one of ``LEAD_WORDS``, only when a capitalised word follows ("with Achilles soreness"
+    and "Ruled out Saturday, A …" are A's). His parts say he is out when they hold an injury
+    word and no plays word. When they hold neither and are only his name, an item of a list
+    ("Out: A, B"), the rest of the sentence decides, less the parts "with", "while" and the
+    like start that name a player; a status of ``MAYBE_WORDS``, in parentheses or not, is
+    more than his name ("A (ankle) - Out, B (knee) - Questionable" says A). "Starters: A, B. C out." says C; "A (ankle) out, B (knee)
     probable" says A; "A starts with B out" and "A, with B out" say B; "A (ankle sprain) will
     play" says nobody."""
     out: set[str] = set()
@@ -300,7 +302,7 @@ def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
                 rest = [
                     p
                     for p, names in zip(parts, named, strict=True)
-                    if not (names and _LEADS.match(p))
+                    if not (names and _PART_WORD_START.match(p))
                 ]
                 said = _says(_status(", ".join(rest)))
             if said:
