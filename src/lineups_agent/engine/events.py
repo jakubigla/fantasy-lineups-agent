@@ -646,6 +646,62 @@ _TEAM_WORDS = frozenset(word for names in _TEAMS.values() for n in names for wor
 # A team's name, as its words' keys: a surname that is one ("Washington", "Boston") is
 # ambiguous alone.
 _TEAM_KEYS = frozenset(tuple(w.key for w in n) for names in _TEAM_NAMES.values() for n in names)
+# Surnames that are also everyday English words, picked from this season's players: one
+# alone starts a phrase or fills an all-caps post as a plain word ("Holiday slate", "GREEN
+# LIGHT"), so it names a player only when the post names his team.
+_COMMON_WORDS = frozenset(
+    {
+        "ball",
+        "bane",
+        "battle",
+        "black",
+        "bridges",
+        "brooks",
+        "brown",
+        "castle",
+        "coward",
+        "curry",
+        "dick",
+        "fall",
+        "fears",
+        "fox",
+        "garland",
+        "gill",
+        "grant",
+        "graves",
+        "green",
+        "hall",
+        "harden",
+        "hardy",
+        "holiday",
+        "huff",
+        "hunter",
+        "lively",
+        "love",
+        "monk",
+        "moody",
+        "nickel",
+        "peat",
+        "porter",
+        "post",
+        "potter",
+        "prince",
+        "prosper",
+        "queen",
+        "reed",
+        "sellers",
+        "sharp",
+        "small",
+        "smart",
+        "towns",
+        "wade",
+        "walker",
+        "wells",
+        "white",
+        "wolf",
+        "young",
+    }
+)
 # A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 
@@ -697,6 +753,11 @@ def _initials(holder: _Holder) -> set[str]:
 def _team_surname(holder: _Holder) -> bool:
     """Whether his surname is a team's name ("Washington", "Boston")."""
     return tuple(w.key for w in holder.surname) in _TEAM_KEYS
+
+
+def _common_surname(holder: _Holder) -> bool:
+    """Whether his surname is an everyday word ("Holiday", "Green")."""
+    return " ".join(w.key for w in holder.surname) in _COMMON_WORDS
 
 
 def _another_name(word: _Word, holder: _Holder) -> bool:
@@ -778,8 +839,10 @@ def link_posts(
     nickname, capitalised, anywhere in the post, and not part of a listed player's name
     there, as "Washington" is in "P.J. Washington"), a surname names only a player of a
     team it names, and only if exactly one has it; when it names no team, only a surname no
-    other player has names him. A name or surname matches within one phrase: never across
-    a comma, full stop or other separator.
+    other player has names him, and only if it is not an everyday word ("Holiday slate",
+    "OUT TONIGHT: GREEN"): "Blazers: Holiday (ankle) out" names Jrue Holiday, "Holiday slate:
+    9 games tonight" nobody. A name or surname matches within one phrase: never across a
+    comma, full stop or other separator.
 
     A surname names him only as a name, never as a plain word or someone else's name: its
     first letter upper-case where his own is ("Green scored 30", never "green light");
@@ -796,16 +859,15 @@ def link_posts(
     ("P. Washington", or his full name). Alone it is ambiguous: it names neither him nor the
     team, and a surname held by players of both a team the post names and the team it may
     name links nobody. When the post names no team, the team it may name is its only team,
-    so a surname only one player has links him only if he plays for it. With P.J.
+    so a surname only one player has links him only if he plays for it, an everyday word
+    too ("Washington: Young (ankle) out" names Trae Young). With P.J.
     Washington listed, "Washington: Johnson is out" and "Mavericks at Washington: Johnson is
     out" link no Washington, and no Johnson unless the only one listed plays for the Wizards.
 
-    Known limits (#82): a capitalised common word that starts a phrase ("Holiday slate",
-    "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
-    lone player with that surname when the post names no team. A team word still names its
-    team when it starts a phrase as a plain word ("Heat check", "Magic number") or is the
-    name of a player not in the list ("Washington" in a Mavericks lineup alert that lists
-    no P.J. Washington).
+    Known limits: a team word still names its team when it starts a phrase as a plain word
+    ("Heat check", "Magic number") or is the name of a player not in the list ("Washington"
+    in a Mavericks lineup alert that lists no P.J. Washington). An everyday word that is a
+    surname but not on the list still names the lone player who has it.
     """
     teams = players if isinstance(players, Mapping) else dict.fromkeys(players, "")
     names: dict[str, tuple[str, str]] = {}
@@ -838,7 +900,10 @@ def link_posts(
                 if any(h.team in maybe for h in said):
                     pick = []  # a namesake on the team the post may name
             else:
-                pick = said if len(same) == 1 else []
+                # Alone, an everyday word as his surname may be the word, unless the team
+                # the post may name is his.
+                pick = [h for h in said if not _common_surname(h) or h.team in maybe]
+                pick = pick if len(same) == 1 else []
                 if maybe and any(h.team not in maybe for h in pick):
                     pick = []  # the post may be about the team, not about his
             if len(pick) == 1:
