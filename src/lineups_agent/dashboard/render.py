@@ -330,7 +330,7 @@ def lineup_words(moves: Sequence[MoveView], most: int = 3) -> str:
 def lineup_title(c: LineupCard) -> str:
     """A lineup card's title: its date, then "B in for A at PG" for one sit and the start
     that takes his slot, else the lineup words."""
-    m = c.moves
+    m = c.shown_moves
     if len(m) == 2 and m[0].direction == "sit" and _pairs(m[0], m[1]):
         words = f"{m[1].name} in for {m[0].name} at {m[0].from_slot}"
     else:
@@ -353,8 +353,19 @@ def _card_head(kind: str, outcome: Outcome, extra: str, meta: str, title: str) -
 <h2>{_e(title)}</h2></header>"""
 
 
+def _lineup_moves(c: LineupCard) -> str:
+    """A card's moves; after a re-planned retry, what Yahoo kept, then the plan it rejected."""
+    if not c.retried:
+        return _moves(c.moves)
+    words = lineup_words(c.retried, most=len(c.retried))
+    return (
+        f'<p class="flag">Saved on Yahoo after a retry: {_e(words)}.</p>{_moves(c.retried)}'
+        f'<p class="aside">Yahoo rejected the first plan:</p>{_moves(c.moves)}'
+    )
+
+
 def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
-    meta = f"set {_when(c.at, now)} · {_s(len(c.moves), 'change')}"
+    meta = f"set {_when(c.at, now)} · {_s(len(c.shown_moves), 'change')}"
     parts = [_card_head("LINEUP", c.outcome, "", meta, lineup_title(c))]
     if c.replaced_judged is not None and c.verdict is None:
         word = "agreed with" if c.replaced_judged.verdict == "agree" else "disagreed with"
@@ -365,7 +376,7 @@ def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
         parts.append(
             f'<p class="flag soft">Replaces {_s(c.replaced, "earlier lineup")} for this date.</p>'
         )
-    parts.append(_moves(c.moves))
+    parts.append(_lineup_moves(c))
     if not c.detailed:
         parts.append('<p class="older">Recorded before reasons were logged: moves only.</p>')
     if c.advice:
@@ -712,7 +723,7 @@ def _numbers(cp: Cockpit) -> str:
     cells = (
         (len(adds), "adds" + (f" · {_done([c.outcome for c in adds])}" if adds else ""), ""),
         (
-            sum(len(c.moves) for c in nexts),
+            sum(len(c.shown_moves) for c in nexts),
             f"lineup changes in {_s(len(changing), 'league')}"
             + (f" · {_done([c.outcome for c in nexts])}" if nexts else ""),
             "",
@@ -755,7 +766,7 @@ def _lineup_cell(v: LeagueView) -> str:
     later = len(v.lineup) - 1
     dates = _day(first.fdate) + (f" + {_s(later, 'later date')}" if later else "")
     return (
-        f"<strong>{_e(_s(len(first.moves), 'change'))}</strong>"
+        f"<strong>{_e(_s(len(first.shown_moves), 'change'))}</strong>"
         f'<span class="sub">for {_e(dates)} · {_e(_done([first.outcome]))}</span>'
     )
 
@@ -907,7 +918,8 @@ def _history(v: LeagueView, back: str, now: datetime) -> str:
         word, tone = OUTCOME_TAGS[c.outcome]
         status = f"{word} · {_verdict_word(c)}"
         if isinstance(c, LineupCard):
-            words, count, body = lineup_words(c.moves), _s(len(c.moves), "change"), _moves(c.moves)
+            shown = c.shown_moves
+            words, count, body = lineup_words(shown), _s(len(shown), "change"), _lineup_moves(c)
         else:
             words = add_words(c.add.name, c.drop.name if c.drop else None)
             count = "roto add"

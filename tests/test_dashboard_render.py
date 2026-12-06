@@ -374,6 +374,25 @@ def test_a_roto_row_shows_tonights_add_and_drop_or_why_none_and_an_h2h_row_a_das
     assert '<td><span class="dim">—</span></td>' in dash
 
 
+def test_a_card_saved_after_a_retry_shows_what_yahoo_kept_and_the_plan_it_rejected():
+    c = lineup(live=True, saved=True, retried=(START,))
+    card = league(h2h(lineup=(c,))).split('<article class="card is-')[1].split("</article>")[0]
+    assert "On Yahoo" in card and "Yahoo rejected</span>" not in card
+    assert "<h2>Sun 6 Dec: Started Player B</h2>" in card and "1 change" in card
+    kept, rejected = card.split('<p class="flag">Saved on Yahoo after a retry: Started Player B.')[
+        1
+    ].split('<p class="aside">Yahoo rejected the first plan:</p>')
+    assert "Player B" in kept and "Player A" not in kept
+    assert "Player A" in rejected and "no game Saturday" in rejected
+    (row,) = rows(page(cockpit([h2h(lineup=(c,))])))
+    assert "<strong>1 change</strong>" in row and "for Sun 6 Dec · saved" in row
+    (hrow,) = history(h2h(history=(replace(c, fdate=date(2026, 12, 3)),)))
+    assert "Started Player B" in summary(hrow) and "1 change" in summary(hrow)
+    assert "Yahoo rejected the first plan:" in hrow
+    plain = league(h2h(lineup=(lineup(live=True, saved=True),)))
+    assert "after a retry" not in plain and "first plan" not in plain
+
+
 def test_a_row_shows_the_lineup_changes_for_which_dates_and_the_count_to_judge():
     later = lineup(fdate=date(2026, 12, 7), key="k2")
     rate = model.Rate("h2h", "1001", "League 1", 0, 0, 2)

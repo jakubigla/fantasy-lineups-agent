@@ -909,16 +909,24 @@ def test_a_plan_card_is_saved_only_by_a_save_of_its_own_pass(store):
     assert v.lineup[0].outcome == "not_sent" and len(v.saves) == 1
 
 
-def test_a_card_whose_rejected_save_was_replanned_and_saved_is_not_on_yahoo_with_its_moves(
-    store,
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_a_card_whose_rejected_plan_was_replanned_and_saved_is_on_yahoo_with_the_retrys_moves(
+    store, confirmed
 ):
-    # attempt 1 rejected; the retry re-planned and Yahoo kept different moves (#66)
+    # attempt 1 rejected; the retry of the same pass re-planned and Yahoo kept other moves,
+    # verified on its response or confirmed by the re-read (#66)
     log(store, "plan_detail", detail([SIT, START], shadow=False))
     write(store, 0, verified=False)
-    write(store, 0, attempt=2, moves=[START])
+    write(store, 0, verified=not confirmed, attempt=2, moves=[START])
+    if confirmed:
+        log(store, "lineup_write_confirmed", {"league": "1001", "fdate": FD, "attempt": 2})
     v = build(store).leagues[0]
-    assert v.lineup[0].outcome == "rejected"
-    assert [[m.name for m in s.moves] for s in v.saves] == [["Player B"]]
+    (card,) = v.lineup
+    assert card.outcome == "on_yahoo" and not card.rejected
+    assert [m.name for m in card.retried] == ["Player B"]
+    assert [m.name for m in card.moves] == ["Player A", "Player B"]  # the plan Yahoo rejected
+    assert [m.name for m in card.shown_moves] == ["Player B"]
+    assert v.saves == ()
 
 
 def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):
@@ -927,6 +935,7 @@ def test_a_card_whose_retry_saved_the_same_moves_is_on_yahoo_once(store):
     write(store, 0, attempt=2, moves=[START, SIT])
     v = build(store).leagues[0]
     assert v.lineup[0].outcome == "on_yahoo" and v.saves == ()
+    assert v.lineup[0].retried == () and v.lineup[0].shown_moves == v.lineup[0].moves
 
 
 def test_each_live_card_is_saved_by_its_own_leagues_save(store):
