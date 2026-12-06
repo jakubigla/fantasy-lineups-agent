@@ -747,3 +747,15 @@ def test_a_list_item_whose_next_item_starts_with_a_part_word_keeps_the_rest():
 def test_a_regular_the_post_never_linked_is_never_raised():
     regs = (REGULARS[0], entry(9003, "Ned Holiday", "POR"))
     assert said("Holiday slate: Alex Fakename (ankle) out", regs) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename out, Ben Madeup starts :)",
+        "Alex Fakename (ankle) out, 2) Ben Madeup starts",
+        "Alex Fakename (ankle out, Ben Madeup starts",
+    ],
+)
+def test_a_parenthesis_that_closes_nothing_opened_before_the_comma_still_cuts(text):
+    assert said(text) == ["Alex Fakename"]

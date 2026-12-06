@@ -44,6 +44,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 
 from lineups_agent.engine.events import link_posts, team_city
 from lineups_agent.models import (
@@ -201,7 +202,9 @@ _ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
 # A word in lower case, other than those of a list or a name, or a status of ``MAYBE_WORDS``
 # in any case: a part without one is a name.
 _PLAIN_WORD = re.compile(rf"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]|(?i:{_words(MAYBE_WORDS)})")
-_COMMA = re.compile(r",(?![^()]*\))")  # a comma outside parentheses: "(knee, Achilles)" is one
+# A comma, or a parenthesis a comma inside doesn't cut ("(knee, Achilles)"); a ")" that closes
+# nothing opened before the comma ("B starts :)") is no parenthesis.
+_COMMA_OR_ASIDE = re.compile(r",|\([^()]*\)")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
 # case), "vs." or a capital initial ("P.J. Washington").
 _SENTENCE = re.compile(r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
@@ -243,10 +246,17 @@ def _another(part: str) -> bool:
     return _ANOTHER.match(part) is not None
 
 
+def _clauses(sentence: str) -> list[str]:
+    """``sentence`` cut at each comma outside parentheses."""
+    cuts = [m.start() for m in _COMMA_OR_ASIDE.finditer(sentence) if m.group() == ","]
+    ends = [-1, *cuts, len(sentence)]
+    return [sentence[a + 1 : b] for a, b in pairwise(ends)]
+
+
 def _parts(sentence: str) -> list[str]:
     """``sentence`` cut at each comma outside parentheses, and before each word that starts a
     part of its own."""
-    return [p for clause in _COMMA.split(sentence) for p in _CUT.split(clause)]
+    return [p for clause in _clauses(sentence) for p in _CUT.split(clause)]
 
 
 def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
