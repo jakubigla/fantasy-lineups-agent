@@ -740,11 +740,13 @@ class _Pass:
 
     def _advise(self, todo: Sequence[_Work], fdate: date) -> None:
         """One batched call for the first date's uncached choice points."""
-        asked = [(w, *self._asked(w)) for w in todo]
-        for w, plan, _ in asked:
+        asked: list[tuple[_Work, Plan, TeamPage]] = []
+        for w in todo:
+            plan, page = self._asked(w)
             if plan.choice is None:
                 w.fallback_reason = "no_choice"
-        asked = [(w, plan, page) for w, plan, page in asked if plan.choice is not None]
+            else:
+                asked.append((w, plan, page))
         asking = [w for w, _, _ in asked]
         if not asking:
             return
