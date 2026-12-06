@@ -4027,12 +4027,26 @@ def quiet(monkeypatch):
     monkeypatch.setattr(adds_runner, "detect", lambda games, history, **kw: ())
 
 
+def regular_of(person_id: int, player: str, team: str) -> WhoGains:
+    """A regular of the map whose backup is a made-up teammate, Carl Backupson."""
+    found = ROLLINS_ENTRY.found
+    gains = (replace(found.gains[0], name="Carl Backupson"),)
+    return replace(
+        ROLLINS_ENTRY,
+        person_id=person_id,
+        player=player,
+        team=team,
+        found=replace(found, out=(player,), gains=gains),
+    )
+
+
 def turner_regular(w: World) -> None:
-    """Myles Turner (MIL; the saved report lists him Out for 6 Dec) a regular of the map whose
-    backup is Mitchell Robinson, and the owner's hint that Bobby Portis gains too."""
-    entry, _ = turner_rostered_out()
+    """Myles Turner (MIL; the saved report lists him Out for 6 Dec, and the stored box scores
+    have him a Buck) a regular of the map whose backup is Carl Backupson, and the owner's hint
+    that Gus Hinted gains too (both made up)."""
+    entry = regular_of(TURNER, "Myles Turner", "MIL")
     GainsMap(w.history.path).replace([entry], {"MIL": {TURNER: "Myles Turner"}}, NOW)
-    HintStore(paths.hints_file()).add("Myles Turner", "Bobby Portis", FDATE, {})
+    HintStore(paths.hints_file()).add("Myles Turner", "Gus Hinted", FDATE, {})
     w.transport.injuries = {SAVED_REPORT: INJURIES}
 
 
@@ -4060,7 +4074,7 @@ def test_the_saved_report_listing_a_regular_out_gives_a_may_miss_standing_across
     (e,) = first.may_miss
     assert (e.kind, e.player, e.team) == ("may_miss", "Myles Turner", "MIL")
     assert e.reason == TURNER_OUT_REPORT.format("no game missed yet")
-    assert e.beneficiaries == ("Mitchell Robinson", "Bobby Portis")
+    assert e.beneficiaries == ("Carl Backupson", "Gus Hinted")
     assert w.yahoo.log == []  # it reads no Yahoo page: nothing decides on it here
     (recorded,) = load_night(home / "nights", fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz))
     out = json.loads((recorded.path / "result.json").read_text())
@@ -4098,9 +4112,7 @@ def test_the_irving_post_read_as_an_underdognba_post_gives_a_may_miss(home, quie
     one of ``x_filtered_accounts``)."""
     irving = post(60, IRVING_POST)
     w = World(home, posts=(irving,))
-    entry, _ = turner_rostered_out()
-    found = replace(entry.found, out=("Kyrie Irving",))
-    regular = replace(entry, person_id=IRVING, player="Kyrie Irving", team="DAL", found=found)
+    regular = regular_of(IRVING, "Kyrie Irving", "DAL")
     GainsMap(w.history.path).replace([regular], {}, NOW)
     (e,) = w.run().may_miss
     assert (e.player, e.team) == ("Kyrie Irving", "DAL")
@@ -4124,7 +4136,7 @@ def test_the_night_summary_and_the_cockpit_show_a_may_miss_with_its_source(home,
     assert len(logged) == 1
     lines = summary_lines(w.store.events(REPORT_AT - timedelta(days=1)), fdate, WARSAW)
     expected = TURNER_OUT_REPORT.format("no game missed yet")
-    assert f"Myles Turner (MIL) {expected}; Mitchell Robinson, Bobby Portis gain" in lines
+    assert f"Myles Turner (MIL) {expected}; Carl Backupson, Gus Hinted gain" in lines
     snap = dashboard.snapshot(w.store, COCKPIT_STATUS, REPORT_AT, WARSAW, on_ac=lambda: True)
     (absence,) = dashboard.build(snap).out_tonight
     assert (absence.player, absence.team, absence.may_miss, absence.yours) == (
@@ -4223,3 +4235,57 @@ def test_the_summary_shows_the_nights_latest_may_misses_each_once():
         logged(34, FDATE + timedelta(days=1), b),  # another night's
     ]
     assert summary_lines(events, FDATE, WARSAW) == ["Alex Fakename (MIL) may miss A"]
+
+
+@pytest.mark.parametrize("kind", ["starter_out", "rostered_out"])
+def test_an_absence_an_add_call_saw_takes_the_place_of_his_may_miss_in_the_summary(kind):
+    """Matched by name as ``normalize_name`` reads it, and by team."""
+    standing = [
+        {"player": "Alex Fakename", "team": "MIL", "reason": "may miss A", "beneficiaries": []},
+        {"player": "Ben Madeup", "team": "DAL", "reason": "may miss B", "beneficiaries": []},
+    ]
+    seen = [
+        {"kind": kind, "player": "alex  FAKENAME", "team": "MIL"},
+        {"kind": kind, "player": "Ben Madeup", "team": "BOS"},  # another team's
+        {"kind": "breakout", "player": "Ben Madeup", "team": "DAL"},  # no absence
+    ]
+    decided = {
+        "fdate": FDATE.isoformat(),
+        "league": LID,
+        "reason": "wait",
+        "inputs": {"events": seen},
+    }
+    events = [
+        {
+            "kind": adds_runner.MAY_MISS,
+            "at": NOW,
+            "payload": {"fdate": FDATE.isoformat(), "standing": standing},
+        },
+        {"kind": adds_runner.DECISION, "at": NOW, "payload": decided},
+    ]
+    lines = summary_lines(events, FDATE, WARSAW)
+    assert [line for line in lines if "may miss" in line] == ["Ben Madeup (DAL) may miss B"]
+
+
+def test_a_failing_may_miss_step_logs_a_line_and_costs_the_pass_nothing(home, nba, caplog):
+    """A corrupt state value fails the display-only step: the night's add decision still runs."""
+    w = World(home)
+    turner_regular(w)
+    w.store.set_value(adds_runner.MAY_MISS_LOGGED, "{not json")
+    yahoo = Yahoo()
+    yahoo.pages[urls.team(LID, "5", fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz))] = yahoo.pages[
+        TEAM_PAGE
+    ]
+    result = w.run(yahoo, now=REPORT_AT)
+    assert result.result == "ok" and result.may_miss == ()
+    assert w.adviser.packets and result.decisions[0].decision.add is not None
+    assert "may_miss step failed (JSONDecodeError: " in caplog.text
+    assert "NBA report: 65 players" in [h.line for h in result.source_health]
+
+
+def test_the_logged_may_misses_are_the_events_as_the_summary_and_cockpit_read_them(home, quiet):
+    w = World(home)
+    turner_regular(w)
+    (e,) = w.run(now=REPORT_AT).may_miss
+    (logged,) = w.store.events(REPORT_AT - timedelta(days=1), [adds_runner.MAY_MISS])
+    assert logged["payload"]["standing"] == [adds_runner._event_json(e)]

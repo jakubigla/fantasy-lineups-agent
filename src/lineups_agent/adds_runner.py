@@ -1799,12 +1799,31 @@ class AddsWatcher:
         now: datetime,
         fdate: date,
     ) -> tuple[Event, ...]:
+        """The ``may_miss``es standing after this pass (``_may_miss_now``); none, with one log
+        line, when that step fails anyhow: it is only shown, and must never cost the night's
+        adds."""
+        try:
+            return self._may_miss_now(adds, signals, history, hints, now, fdate)
+        except Exception as e:  # noqa: BLE001 - display only: the pass goes on
+            log.warning("may_miss step failed (%s: %s); none shown this pass", type(e).__name__, e)
+            return ()
+
+    def _may_miss_now(
+        self,
+        adds: AddsConfig,
+        signals: "_Signals",
+        history: Sequence[NbaBoxScore],
+        hints: Sequence[Hint],
+        now: datetime,
+        fdate: date,
+    ) -> tuple[Event, ...]:
         """The ``may_miss``es standing after this pass (``engine.may_miss``) as events: those
         kept in the state DB, with what the injury report and the night's posts raise and
-        less those that end, over the season's box scores and tonight's. They are kept again,
-        and logged (``MAY_MISS``) when they change, or on a new fantasy date while any stand.
-        None when the who-gains map is empty or can't be read: then those kept stay as they
-        are, since without the map no regular is known."""
+        less those that end, over the season's box scores and tonight's. They are kept again
+        (with those a report ended, for ``may_miss.DAYS``), and logged (``MAY_MISS``) when they
+        change, or on a new fantasy date while any stand. None when the who-gains map is empty
+        or can't be read: then those kept stay as they are, since without the map no regular
+        is known."""
         try:
             regulars = [r.entry for r in self._gains_map.all()]
         except sqlite3.Error as e:  # the map only informs: the pass goes on
@@ -1813,7 +1832,7 @@ class AddsWatcher:
         if not regulars:
             return ()
         games = {b.game.game_id: b for b in (*history, *signals.games)}
-        standing = may_miss.update(
+        found = may_miss.update(
             self._standing(),
             regulars,
             report=signals.injuries,
@@ -1822,9 +1841,9 @@ class AddsWatcher:
             games=tuple(games.values()),
             now=now,
         )
-        self._store.set_value(STANDING, json.dumps([may_miss.to_json(m) for m in standing]))
-        events = may_miss_events(standing, regulars, hints)
-        self._log_may_miss(standing, events, now, fdate)
+        self._store.set_value(STANDING, json.dumps([may_miss.to_json(m) for m in found]))
+        events = may_miss_events(may_miss.still_standing(found), regulars, hints)
+        self._log_may_miss(events, now, fdate)
         return events
 
     def _standing(self) -> tuple[MayMiss, ...]:
@@ -1837,21 +1856,10 @@ class AddsWatcher:
             log.warning("may_miss state unreadable (%s); starting over", e)
             return ()
 
-    def _log_may_miss(
-        self, standing: Sequence[MayMiss], events: Sequence[Event], now: datetime, fdate: date
-    ) -> None:
-        by = {(m.person_id, m.team): m for m in standing}
-        payload = {
-            "fdate": fdate.isoformat(),
-            "standing": [
-                {
-                    **_event_json(e),
-                    "missed": len(by[(e.person_id, e.team)].missed),
-                    "source": may_miss.to_json(by[(e.person_id, e.team)])["source"],
-                }
-                for e in events
-            ],
-        }
+    def _log_may_miss(self, events: Sequence[Event], now: datetime, fdate: date) -> None:
+        """The standing ones as the summary and the cockpit read them: each one's reason
+        carries its source and his games missed."""
+        payload = {"fdate": fdate.isoformat(), "standing": [_event_json(e) for e in events]}
         last = json.loads(self._store.value(MAY_MISS_LOGGED) or "{}")  # only ever ours
         changed = last.get("standing", []) != payload["standing"]
         if changed or (payload["standing"] and last.get("fdate") != payload["fdate"]):
