@@ -310,20 +310,37 @@ def _another(part: str) -> bool:
     return _CAPITAL_START.match(part) is not None
 
 
+def _aside(group: str, names: Callable[[str], bool]) -> list[str]:
+    """A parenthesis ``group`` cut at each comma before text that ``names`` (it names a player of
+    the post) or that opens with a full name: its first piece, in parentheses, and the rest."""
+    inner = group[1:-1]
+    cuts = [
+        c.start()
+        for c in _INNER_COMMA.finditer(inner)
+        if names(c.group(1)) or _FULL_NAME.match(c.group(1))
+    ]
+    first, *rest = [inner[a + 1 : b] for a, b in pairwise([-1, *cuts, len(inner)])]
+    return [f"({first})", *rest]
+
+
 def _clauses(sentence: str, names: Callable[[str], bool]) -> list[str]:
-    """``sentence`` cut at each comma outside parentheses, and at each inside them before text
-    that ``names`` (it names a player of the post) or that opens with a full name: "(A out, B
-    questionable)" is two parts, "(knee, Achilles)" and "(knee, Grade 2 sprain)" one."""
-    cuts: list[int] = []
+    """``sentence`` cut at each comma outside parentheses, and at each inside them before a name
+    (``_aside``), each such piece a clause after the one it was in, which keeps what follows the
+    parenthesis: "A (ankle, B starts) out" is "A (ankle) out" and " B starts"; "(knee,
+    Achilles)" and "(knee, Grade 2 sprain)" are not cut."""
+    clauses: list[str] = []
+    clause, asides, at = "", [], 0
     for m in _COMMA_OR_ASIDE.finditer(sentence):
+        clause += sentence[at : m.start()]
+        at = m.end()
         if m.group() == ",":
-            cuts.append(m.start())
-            continue
-        for c in _INNER_COMMA.finditer(m.group()):
-            if names(c.group(1)) or _FULL_NAME.match(c.group(1)):
-                cuts.append(m.start() + c.start())
-    ends = [-1, *cuts, len(sentence)]
-    return [sentence[a + 1 : b] for a, b in pairwise(ends)]
+            clauses += [clause, *asides]
+            clause, asides = "", []
+        else:
+            first, *rest = _aside(m.group(), names)
+            clause += first
+            asides += rest
+    return [*clauses, clause + sentence[at:], *asides]
 
 
 def _bare(text: str) -> bool:

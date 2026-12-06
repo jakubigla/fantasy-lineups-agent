@@ -927,3 +927,23 @@ def test_a_list_of_players_inside_parentheses_is_one_part_each(text):
 )
 def test_out_of_the_lineup_opening_a_sentence_is_his(text):
     assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text, raised_",
+    [
+        ("Alex Fakename (knee, Doc Rivers said) will not play Saturday", ["Alex Fakename"]),
+        ("Alex Fakename (ankle, Ben Madeup starts) out tonight", ["Alex Fakename"]),
+        ("Alex Fakename (ankle, per Ben Madeup) out tonight", ["Alex Fakename"]),
+        ("Alex Fakename (ankle sprain, Ben Madeup to start) will play", []),
+        ("Alex Fakename (knee, Head Coach) out", ["Alex Fakename"]),
+        ("Bucks update (Fred Other out, Alex Fakename probable, Ben Madeup out)", ["Ben Madeup"]),
+        ("Bucks update (Alex Fakename out, De'Aaron Other probable)", ["Alex Fakename"]),
+        (
+            "Alex Fakename (knee, Grade 2 sprain per team doctor Fred Other) re-evaluated soon",
+            ["Alex Fakename"],
+        ),
+    ],
+)
+def test_a_cut_inside_parentheses_leaves_what_follows_them_to_the_part_before(text, raised_):
+    assert said(text) == raised_
