@@ -902,3 +902,8 @@ def test_the_gap_is_to_the_nearest_total_of_the_next_points_level():
     """Teams sharing a points level share their total on Yahoo's pages, so the fixture can't
     show it: of two teams on 8 points, the gap is to the nearer total."""
     assert parsers._gap([(8.0, 3513.0), (8.0, 3049.0), (9.0, 3260.0)], 8.0, 3256.0) == 207.0
+
+
+def test_whitespace_between_a_heading_and_its_table_is_read_past():
+    html = standings_html().replace("Overall Points</h4>", "Overall Points</h4>\n  ", 1)
+    assert parse_standings(html, "2902", "5") == parse_standings(standings_html(), "2902", "5")
