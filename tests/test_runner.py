@@ -2374,6 +2374,60 @@ def test_a_retried_save_logs_no_landed_detail(store, notes, alerts, synthetic):
     assert events(store, "landed_detail") == [] and events(store, "landed_detail_failed") == []
 
 
+def test_a_pass_whose_landed_part_was_enough_reports_only_the_moves_yahoo_kept(
+    store, notes, alerts, synthetic
+):
+    # #123: the first plan was p<->x and q<->y; Yahoo kept p<->x and nothing more was
+    # needed, so the outcome (the summary, run-once) and league_pass name p<->x only
+    _, o = landed_enough(store, notes, alerts, synthetic)
+    kept = {("p", "BN", "PG"), ("x", "PG", "BN")}
+    assert o.wrote and {(m.yahoo_id, m.from_slot, m.to_slot) for m in o.moves} == kept
+    (lp,) = events(store, "league_pass")
+    assert lp["wrote"] is True
+    assert {(m["id"], m["from"], m["to"]) for m in lp["moves"]} == kept
+
+
+def test_a_pass_whose_save_kept_nothing_and_needed_nothing_reports_no_move(
+    store, notes, alerts, synthetic
+):
+    # Yahoo kept none of the save, and x and y are healthy again on the re-read
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    healthy = four_rows()
+    healthy = replace(healthy, rows=tuple(replace(r, status=None) for r in healthy.rows))
+    session = SynSession(url(league), synthetic.add(four_rows()), [(synthetic.add(healthy), "")])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and o.wrote and o.moves == []
+    (lp,) = events(store, "league_pass")
+    assert lp["wrote"] is True and lp["moves"] == []
+
+
+def test_reporting_what_yahoo_kept_changes_nothing_sent_saved_counted_or_read(
+    store, notes, alerts, synthetic
+):
+    # #123 changes only what the pass reports: these are the records main kept at 8669261
+    session, _ = landed_enough(store, notes, alerts, synthetic)
+    assert session.submitted == [
+        [("date", "2026-11-27"), ("p", "PG"), ("q", "SG"), ("x", "BN"), ("y", "BN")]
+    ]
+    page = "https://basketball.fantasysports.yahoo.com/nba/L1/1?date=2026-11-27&stat1=K"
+    assert session.fetched == [page, page]  # the read, the re-read
+    db = store._db
+    assert db.execute("SELECT * FROM lineups").fetchall() == [
+        ("L1", "2026-11-27", '{"p": "PG", "q": "BN", "x": "BN", "y": "SG"}')
+    ]
+    assert db.execute("SELECT * FROM fills").fetchall() == [
+        ("L1", "2026-11-27", '{"started": ["p"], "benched": ["x"]}')
+    ]
+    assert sorted(db.execute("SELECT * FROM counters").fetchall()) == [
+        ("rejected:L1:b7fb60c73d6ecfd5", "2026-11-27", 1),
+        ("writes:L1", "2026-11-27", 1),
+    ]
+    (write,) = events(store, "lineup_write")
+    assert (write["attempt"], write["verified"], len(write["moves"])) == (1, False, 4)
+    assert alerts.keys == []
+
+
 def test_an_invalid_replan_sends_no_retry_and_logs_no_retry_detail(store, notes, alerts, synthetic):
     league = syn_league()
     store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
