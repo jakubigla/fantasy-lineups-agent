@@ -3,7 +3,7 @@
 
 import json
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -25,7 +25,18 @@ from lineups_agent.engine.adds import (
 )
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.impact import ImpactSettings
-from lineups_agent.models import Backup, Beneficiaries, Event, Gain, NbaBoxScore, NbaPlayerLine
+from lineups_agent.engine.window import CandidateWindow, Window, WindowGame
+from lineups_agent.models import (
+    Backup,
+    Beneficiaries,
+    Event,
+    Gain,
+    InjuryReport,
+    InjuryRow,
+    MissSource,
+    NbaBoxScore,
+    NbaPlayerLine,
+)
 from lineups_agent.signals.nba_live import parse_boxscore
 
 NOV28 = parse_boxscore(
@@ -514,3 +525,40 @@ def test_a_claim_line_says_when_he_clears_as_yahoos_column_shows_it():
     assert claim_line("A", date(2026, 12, 5)) == "worth a claim: A (clears Dec 5)"
     assert claim_line("A", date(2027, 1, 12)) == "worth a claim: A (clears Jan 12)"
     assert claim_line("A", None) == "worth a claim: A"
+
+
+# --- a may_miss and its window (#148) --------------------------------------------------------
+
+
+def test_a_may_misss_learned_backup_is_estimated_cut_and_claimed_as_an_absences_is():
+    may = replace(TURNER_OUT, kind="may_miss", game_id="2026-11-27")
+    agents = [fa("Backup")]
+    (kept,) = screen([may], agents, lines=RANKED, pool=260).candidates
+    assert [brief(e) for e in kept.estimates] == [
+        (may.key, "Myles Turner", "learned", 180, 260, "")
+    ]
+    assert [c.event for c in screen([may], agents, lines=RANKED, pool=130).cut] == [may]
+    waiver = [fa("Backup", availability="W")]
+    assert [c.event for c in claims([may], waiver, lines=RANKED, pool=260)] == [may]
+
+
+def test_a_candidate_carries_each_window_of_his_events_with_his_own_games_in_it():
+    may = replace(TURNER_OUT, kind="may_miss", game_id="2026-11-27")
+    breakout = event(kind="breakout", player="Backup", beneficiaries=("Backup",))
+    games = (
+        WindowGame("g2", date(2026, 11, 29), "BOS", True),
+        WindowGame("g3", date(2026, 12, 1), "NYK", False),
+    )
+    said = MissSource("post", datetime(2026, 11, 28, tzinfo=UTC), "1", "Turner out")
+    window = Window(may.key, "Myles Turner", "MIL", games, said)
+    report = InjuryReport(
+        datetime(2026, 11, 28, tzinfo=UTC),
+        "https://ak-static.cms.nba.com/r.pdf",
+        (InjuryRow("Backup", "MIL", date(2026, 12, 1), "Out", "Injury/Illness - Knee"),),
+    )
+    (c,) = screen(
+        [may, breakout], [fa("Backup")], windows={may.key: window}, report=report
+    ).candidates
+    assert c.windows == (CandidateWindow(window, games[:1]),)
+    (plain,) = screen([may, breakout], [fa("Backup")]).candidates
+    assert plain.windows == ()

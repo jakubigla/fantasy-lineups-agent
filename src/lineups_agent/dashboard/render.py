@@ -509,7 +509,7 @@ def _post(p: PostView, now: datetime) -> str:
     )
 
 
-SOURCE_WORDS = {"post": "Post", "web": "Web page", "projection": "Projection"}
+SOURCE_WORDS = {"post": "Post", "web": "Web page", "projection": "Projection", "absence": "Absence"}
 
 
 def _source(s: SourceView, now: datetime) -> str:

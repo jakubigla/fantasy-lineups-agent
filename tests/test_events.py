@@ -1859,6 +1859,7 @@ def test_one_absence_has_one_night_key_and_every_other_event_keeps_its_own():
     assert night_key("rostered_out:1626167:2026-11-28") == "absence:1626167"
     assert night_key("starter_out:1626167:0022600300") == "absence:1626167"
     assert night_key("starter_out:1641705:0022600300") == "absence:1641705"
+    assert night_key("may_miss:1626167:2026-11-27") == "absence:1626167"  # standing behind it
     for key in ("breakout:1626167:0022600300", "breakout:1641705:0022600300", "trending:6047:"):
         assert night_key(key) == key
 

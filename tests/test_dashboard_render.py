@@ -1106,11 +1106,13 @@ def test_an_add_card_lists_its_sources_with_a_tick_when_verified_its_host_linked
         source(kind="web", verified=False, by="made.example", at=None, says="out a month",
                url=None),
         source(kind="projection", by="201:ros", at=None, url=None, says="30 mpg"),
+        source(kind="absence", by="NBA injury report", at=None, url=None, says="J out"),
     )  # fmt: skip
     body = league(view(adds=(add(sources=found),)))
     part = body.split('<ul class="srcs" aria-label="Sources">')[1].split("</ul>")[0]
     assert part.index("Post") < part.index("Web page") < part.index("Projection")
-    assert part.count('aria-label="verified">✓</span>') == 3
+    assert part.index("Projection") < part.index("Absence") < part.index("NBA injury report")
+    assert part.count('aria-label="verified">✓</span>') == 4
     assert part.count('aria-label="not verified">✗</span>') == 1
     assert (
         'href="https://e.example/p?a=1&amp;b=&quot;2&quot;" target="_blank" rel="noopener noreferrer">Analyst</a>'

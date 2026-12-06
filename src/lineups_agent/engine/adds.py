@@ -19,6 +19,10 @@ ranked outside it is no candidate for that absence, and ``Screened.cut`` says wh
 with no estimate (a position backup of the map, one by position tonight, or no season line)
 stays, labelled unestimated; the owner's hints are never cut.
 
+An absence is any of ``events.MISSES``: a regular out tonight (``starter_out``,
+``rostered_out``) or one who may miss his team's next games (``may_miss``). A candidate carries
+the window of each of his events that has one (``engine.window``), with his own games in it.
+
 ``droppable_rows`` finds the league's droppable list on the roster, weakest first.
 """
 
@@ -30,15 +34,17 @@ from typing import Literal
 
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.eligibility import OUT_STATUSES
-from lineups_agent.engine.events import ABSENCES
+from lineups_agent.engine.events import MISSES
 from lineups_agent.engine.impact import ImpactSettings, shrink
 from lineups_agent.engine.roto import form_rank
+from lineups_agent.engine.window import CandidateWindow, Window, his_games
 from lineups_agent.models import (
     IL_SLOTS,
     Backup,
     Event,
     FreeAgent,
     Gain,
+    InjuryReport,
     LeagueInfo,
     NbaBoxScore,
     NbaPlayerLine,
@@ -100,6 +106,9 @@ class Candidate:
     events: tuple[Event, ...]  # in the order given, each once
     tonight: NbaPlayerLine | None  # his line in tonight's box score, when he is in one
     estimates: tuple[Estimate, ...] = ()  # one per absence among ``events``, when screened
+    # Each window among his events' (``engine.window``), with his own games in it: an add of
+    # his is judged over them, and ``validate_add`` holds it to them.
+    windows: tuple[CandidateWindow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -327,9 +336,13 @@ def screen(
     *,
     lines: Mapping[int, SeasonLine] | None = None,
     pool: int | None = None,
+    windows: Mapping[str, Window] | None = None,
+    report: InjuryReport | None = None,
 ) -> Screened:
     """The ``FA`` free agents who stand to gain from ``events``, not out, in the order the
     events name them. ``games`` (tonight's box scores) give each one's line tonight.
+    ``windows`` (by event key, ``engine.window.windows``) give each the windows of his events,
+    each with his games in it as ``report`` (the injury report, None: none) leaves them.
 
     With ``lines`` (``season_lines``), each backup of an absence gets an ``Estimate`` in a
     league of ``pool`` players (``league_pool``; None: its size is not known, so nobody is
@@ -352,7 +365,7 @@ def screen(
                 continue
             estimate = (
                 _estimate(event, name, lines, pool)
-                if lines is not None and event.kind in ABSENCES
+                if lines is not None and event.kind in MISSES
                 else None
             )
             if (out := _cut(agent, event, estimate)) is not None:
@@ -363,12 +376,18 @@ def screen(
                 seen.append(event)
                 if estimate is not None:
                     estimates.append(estimate)
+    spans = windows or {}
     kept = tuple(
         Candidate(
             agent=agent,
             events=tuple(evs),
             tonight=tonight.get((normalize_name(agent.name), agent.nba_team.upper())),
             estimates=tuple(estimates),
+            windows=tuple(
+                CandidateWindow(w, his_games(w, agent.name, report))
+                for e in evs
+                if (w := spans.get(e.key)) is not None
+            ),
         )
         for agent, evs, estimates in found.values()
     )
@@ -393,7 +412,7 @@ def claims(
     pool: int | None = None,
 ) -> tuple[Claim, ...]:
     """The ``W`` players of ``free_agents`` who stand to gain from an absence among
-    ``events`` (``ABSENCES``), on its team and not out, each once for the first absence the
+    ``events`` (``MISSES``), on its team and not out, each once for the first absence the
     league-size cut leaves him in (``screen``'s cut, with ``lines`` and ``pool``)."""
     by_name = _unique(
         ((normalize_name(a.name), a.nba_team.upper()), a)
@@ -402,7 +421,7 @@ def claims(
     )
     found: dict[str, Claim] = {}
     for event in events:
-        if event.kind not in ABSENCES:
+        if event.kind not in MISSES:
             continue
         for name in event.beneficiaries:
             agent = by_name.get((normalize_name(name), event.team.upper()))

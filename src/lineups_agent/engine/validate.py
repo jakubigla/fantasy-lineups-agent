@@ -1,9 +1,10 @@
 """Last checks: before a lineup is posted to Yahoo, and on an add Claude chose."""
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from lineups_agent.browser.guard import SLOT_VALUES
 from lineups_agent.config import AddsConfig
@@ -24,17 +25,37 @@ from lineups_agent.models import (
 )
 
 __all__ = [
+    "NO_SECOND_SOURCE",
     "NO_SOURCE",
+    "NO_WINDOW_SOURCE",
+    "POST_HOSTS",
     "add_blocked",
+    "add_sources",
     "check_sources",
     "diff",
     "form_fields",
     "normalize_url",
+    "second_source",
     "validate",
     "validate_add",
 ]
 
 NO_SOURCE = "no source backs it"
+NO_WINDOW_SOURCE = "no source of the absence it is judged over (the report or the post) backs it"
+NO_SECOND_SOURCE = (
+    "only a post says he is out, and no page the call fetched backs the absence it is judged over"
+)
+# Where posts live (each with its subdomains): a page there is a post, never the second source
+# a window only a post raised needs (#148).
+POST_HOSTS = frozenset(
+    {"x.com", "twitter.com", "mobile.twitter.com", "bsky.app", "reddit.com", "old.reddit.com"}
+)
+# A link in a post's text, with its scheme or without: "https://t.co/x", "espn.com/nba/a",
+# less what ends the sentence around it.
+_TRAILING = ".,;:!?)]}\"'*_\u201d\u2019\u2026"
+_URL = re.compile(
+    r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?", re.IGNORECASE
+)
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -169,20 +190,94 @@ def check_sources(
     A ``post`` must cite the URL of a post in ``packet`` (the packet Claude was sent); a
     ``web`` source a URL the call itself fetched or a search in it returned (``web``, its
     tool log), both compared by ``normalize_url``; a ``projection`` the ``ref`` of a
-    projection in ``packet``. An unverified source is kept, to be shown as unverified.
+    projection in ``packet``, an ``absence`` the ``ref`` of a window in it. An unverified
+    source is kept, to be shown as unverified.
     """
     posts = _normalized(_refs(packet, "posts", "url"))
     seen = _normalized(w.url for w in web)
-    projections = {r for r in _refs(packet, "projections", "ref") if isinstance(r, str)}
+    refs = {
+        kind: {r for r in _refs(packet, key, "ref") if isinstance(r, str)}
+        for kind, key in (("projection", "projections"), ("absence", "windows"))
+    }
     urls = {"post": posts, "web": seen}
 
     def verified(s: Source) -> bool:
-        if s.kind == "projection":
-            return s.ref in projections
+        if s.kind in refs:
+            return s.ref in refs[s.kind]
         url = normalize_url(s.ref)
         return url is not None and url in urls.get(s.kind, frozenset())
 
     return tuple(replace(s, verified=verified(s)) for s in sources)
+
+
+def _bare(url: str) -> str | None:
+    """``url`` as one page however it is linked: https, the host alone (no user, port,
+    trailing dot or leading www.) in lower case, the path unquoted, no trailing slash, query
+    or fragment."""
+    normal = normalize_url(url if "://" in url else f"https://{url}")
+    if normal is None:
+        return None
+    parts = urlsplit(normal)
+    host = (parts.hostname or "").rstrip(".").removeprefix("www.")
+    return urlunsplit(("https", host, unquote(parts.path).rstrip("/"), "", ""))
+
+
+def _on_post_host(bare: str) -> bool:
+    host = urlsplit(bare).hostname or ""
+    return any(host == h or host.endswith(f".{h}") for h in POST_HOSTS)
+
+
+def _post_urls(packet: Mapping, texts: Iterable[str]) -> set[str]:
+    """The packet's posts' URLs and every URL in the packet's posts' and windows' sources'
+    text or in ``texts``: what a post links to, bare."""
+    said = [
+        *_refs(packet, "posts", "untrusted_text"),
+        *(
+            s.get("untrusted_text")
+            for s in _refs(packet, "windows", "source")
+            if isinstance(s, Mapping)
+        ),
+        *texts,
+    ]
+    found = [m for t in said if isinstance(t, str) for m in _URL.findall(t)]
+    links = [*found, *(m.rstrip(_TRAILING) for m in found)]  # its last ")" may be its own
+    urls = (*_refs(packet, "posts", "url"), *links)
+    return {b for u in urls if isinstance(u, str) and (b := _bare(u))}
+
+
+def second_source(sources: Sequence[Source], packet: Mapping, texts: Iterable[str] = ()) -> bool:
+    """Whether a verified ``web`` source among ``sources`` is a page of its own: not a post
+    in ``packet``, not on a post host (``POST_HOSTS``), and no link any post or window source
+    (or ``texts``, the windows' sources in full) holds, with its scheme or without. Compared
+    bare (``_bare``): scheme, host case, user, port, a trailing dot, www., percent-encoding,
+    a trailing slash, the query and the fragment aside."""
+    posted = _post_urls(packet, texts)
+    return any(
+        (b := _bare(s.ref)) is not None and not _on_post_host(b) and b not in posted
+        for s in sources
+        if s.kind == "web" and s.verified
+    )
+
+
+def _played(candidate: Candidate | None) -> set[str]:
+    """The windows (event keys) ``candidate`` has a game in."""
+    spans = candidate.windows if candidate is not None else ()
+    return {w.window.event for w in spans if w.games}
+
+
+def add_sources(
+    sources: Sequence[Source],
+    packet: Mapping,
+    web: Sequence[WebRead],
+    candidate: Candidate | None,
+) -> tuple[Source, ...]:
+    """``check_sources`` for an add of ``candidate``: an ``absence`` source is verified only
+    when it cites a window he has a game in. Another absence's source backs nothing of his."""
+    played = _played(candidate)
+    return tuple(
+        s if s.kind != "absence" or s.ref in played else replace(s, verified=False)
+        for s in check_sources(sources, packet, web)
+    )
 
 
 def validate_add(
@@ -208,6 +303,17 @@ def validate_add(
     prompt prefers him, but which one goes is Claude's choice (ADR 0002, #132).
     ``add_blocked`` must hold nothing.
 
+    An add whose candidate gains in an absence's window (``Candidate.windows``, #148) is judged
+    over it: he must have a game in one of them, and, with a packet, a verified ``absence``
+    source must cite one he has a game in (``NO_WINDOW_SOURCE``), on top of every other check.
+    An ``absence`` source backs no other add: for ``NO_SOURCE`` it counts only so
+    (``add_sources``). It stands alone only for a window the NBA's injury report lists him
+    ``Out`` or ``Doubtful`` for (``Window.listed``); one only a post raised also needs a
+    verified ``web`` source, a page the call fetched or a search in it returned, that says he
+    is out (``NO_SECOND_SOURCE``; the owner's rule on #148). A post is no such page: not one
+    in the packet, nor one on a post host, nor a link a post or a window's source holds
+    (``second_source``).
+
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
     Our own data (the minutes history, Yahoo's box scores and ranks) is no source. None
@@ -232,10 +338,25 @@ def validate_add(
         problems.append(f"add {add} is out ({listed.status})")
     if any(r.yahoo_id == add for r in page.rows):
         problems.append(f"add {add} is already on the roster")
-    if packet is not None and not any(
-        s.verified for s in check_sources(answer.sources, packet, answer.web)
-    ):
+    chosen = next((c for c in candidates if c.agent.yahoo_id == add), None)
+    spans = chosen.windows if chosen is not None else ()
+    played = _played(chosen)
+    cited = add_sources(answer.sources, packet, answer.web, chosen) if packet is not None else ()
+    backing = [s for s in cited if s.verified]
+    absences = {s.ref for s in backing if s.kind == "absence"}
+    if packet is not None and not backing:
         problems.append(NO_SOURCE)
+    if spans and not played:
+        outs = ", ".join(f"{w.window.out}'s" for w in spans)
+        problems.append(f"add {add} has no game in the window of {outs} absence")
+    elif played and packet is not None and not absences:
+        problems.append(NO_WINDOW_SOURCE)
+    elif played and packet is not None:
+        # Only a post says he is out: a page of its own the call fetched must say so too.
+        on_report = any(w.window.listed for w in spans if w.window.event in absences)
+        texts = [w.window.source.text for w in spans]
+        if not on_report and not second_source(backing, packet, texts):
+            problems.append(NO_SECOND_SOURCE)
 
     drop = answer.drop_id
     if drop is None:

@@ -1192,6 +1192,7 @@ def _sources(p: dict, tz: ZoneInfo) -> tuple[SourceView, ...] | None:
         return None
     inputs = p.get("inputs") if isinstance(p.get("inputs"), dict) else {}
     posts = {x.get("url"): x for x in inputs.get("posts") or () if isinstance(x, dict)}
+    windows = {x.get("ref"): x for x in inputs.get("windows") or () if isinstance(x, dict)}
     titles = {
         w.get("url"): w.get("title")
         for w in p.get("web") or ()
@@ -1204,8 +1205,14 @@ def _sources(p: dict, tz: ZoneInfo) -> tuple[SourceView, ...] | None:
         kind, ref = str(s.get("kind") or ""), s.get("ref")
         url = _safe_url(ref) if kind in ("post", "web") else None
         post = posts.get(ref) if kind == "post" else None
+        window = windows.get(ref) if kind == "absence" else None
+        said = window.get("source") if window is not None else None
         if post is not None:
             by, at = str(post.get("author") or ""), _posted(post.get("posted_at"), tz)
+        elif isinstance(said, dict):  # the report or the post that says he is out (#148)
+            report = said.get("kind") == "report"
+            by = "NBA injury report" if report else str(said.get("author") or "")
+            at, url = _posted(said.get("at"), tz), _safe_url(said.get("ref")) if report else None
         else:
             by, at = (_host(url) if url else str(ref or "")), None
         out.append(
