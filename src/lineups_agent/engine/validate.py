@@ -46,9 +46,26 @@ NO_SECOND_SOURCE = (
     "only a post says he is out, and no page the call fetched backs the absence it is judged over"
 )
 # Where posts live (each with its subdomains): a page there is a post, never the second source
-# a window only a post raised needs (#148).
+# a window only a post raised needs (#148). X, its mirrors and its link shortener, Bluesky,
+# Reddit and its shortener, Threads, Instagram and Facebook (#166).
 POST_HOSTS = frozenset(
-    {"x.com", "twitter.com", "mobile.twitter.com", "bsky.app", "reddit.com", "old.reddit.com"}
+    {
+        "x.com",
+        "twitter.com",
+        "nitter.net",
+        "xcancel.com",
+        "fxtwitter.com",
+        "vxtwitter.com",
+        "fixupx.com",
+        "t.co",
+        "bsky.app",
+        "reddit.com",
+        "redd.it",
+        "threads.net",
+        "threads.com",
+        "instagram.com",
+        "facebook.com",
+    }
 )
 # A link in a post's text, with its scheme or without: "https://t.co/x", "espn.com/nba/a",
 # less what ends the sentence around it.
@@ -56,6 +73,8 @@ _TRAILING = ".,;:!?)]}\"'*_\u201d\u2019\u2026"
 _URL = re.compile(
     r"(?:https?://)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[^\s<>\"']*)?", re.IGNORECASE
 )
+# A URL that names its scheme; any other is a bare host and path, whatever its query holds.
+_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -214,7 +233,7 @@ def _bare(url: str) -> str | None:
     """``url`` as one page however it is linked: https, the host alone (no user, port,
     trailing dot or leading www.) in lower case, the path unquoted, no trailing slash, query
     or fragment."""
-    normal = normalize_url(url if "://" in url else f"https://{url}")
+    normal = normalize_url(url if _SCHEME.match(url) else f"https://{url}")
     if normal is None:
         return None
     parts = urlsplit(normal)

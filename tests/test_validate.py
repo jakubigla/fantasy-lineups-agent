@@ -542,9 +542,10 @@ def test_a_listed_window_cited_beside_a_post_only_one_needs_no_second_source():
     assert _check(cites_both, candidates=both, packet=packet) == []
 
 
-# The window's own post, as x_api builds its URL (made-up id), and a link in a post's text.
+# The window's own post, as x_api builds its URL (made-up id), and a link in a post's text
+# (off any post host, so only the link rule refuses it).
 OWN_POST = "https://x.com/UnderdogNBA/status/2129087793553117328"
-LINK_IN_POST = "https://t.co/AbCdEf123"
+LINK_IN_POST = "https://short.example.net/AbCdEf123"
 
 
 def _second(url: str, *, text: str = FALSE_POSTS[0], packet=WINDOW_PACKET) -> list[str]:
@@ -589,13 +590,59 @@ def test_a_post_in_the_packet_cited_as_a_page_is_no_second_source():
         assert _second(url, packet=packet) == [NO_SECOND_SOURCE], url
 
 
+# The window's packet with no post in it: only the host can refuse these (#166). A may_miss
+# standing from an earlier night has no post in tonight's packet.
+NO_POST_PACKET = {"windows": WINDOW_PACKET["windows"]}
+
+
 @pytest.mark.parametrize(
     "url",
-    [f"https://{host}/a/status/1" for host in sorted(POST_HOSTS)]
-    + ["https://www.reddit.com/r/nba/comments/1", "https://np.reddit.com/r/nba/comments/1"],
+    [  # written out, so a host dropped from POST_HOSTS fails here
+        "https://x.com/beat/status/1",
+        "https://twitter.com/beat/status/1",
+        "https://mobile.twitter.com/beat/status/1",
+        "https://bsky.app/profile/beat.bsky.social/post/1",
+        "https://reddit.com/r/nba/comments/1",
+        "https://www.reddit.com/r/nba/comments/1",
+        "https://old.reddit.com/r/nba/comments/1",
+        "https://np.reddit.com/r/nba/comments/1",
+        "https://redd.it/abc1",
+        "https://i.redd.it/abc1.jpg",
+        "https://www.threads.net/@beat/post/1",
+        "https://www.threads.com/@beat/post/1",
+        "https://www.instagram.com/p/1",
+        "https://www.facebook.com/beat/posts/1",
+        "https://m.facebook.com/beat/posts/1",
+        "https://nitter.net/beat/status/1",
+        "https://xcancel.com/beat/status/1",
+        "https://fxtwitter.com/beat/status/1",
+        "https://vxtwitter.com/beat/status/1",
+        "https://fixupx.com/beat/status/1",
+        "https://t.co/AbCdEf123",
+    ],
 )
 def test_a_page_on_a_post_host_is_no_second_source(url):
-    assert _second(url) == [NO_SECOND_SOURCE]
+    assert _second(url, packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+
+
+def test_every_post_host_is_pinned():
+    assert {
+        "x.com",
+        "twitter.com",
+        "bsky.app",
+        "reddit.com",
+        "redd.it",
+        "threads.net",
+        "threads.com",
+        "instagram.com",
+        "facebook.com",
+        "nitter.net",
+        "xcancel.com",
+        "fxtwitter.com",
+        "vxtwitter.com",
+        "fixupx.com",
+        "t.co",
+    } <= POST_HOSTS
 
 
 def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
@@ -603,6 +650,8 @@ def test_a_host_that_only_looks_like_a_post_hosts_page_is_one():
         "https://notx.com/a",
         "https://x.com.example.org/a",
         "https://news.example.com/x.com",
+        "https://pt.co/a",  # ends in t.co, but not on it
+        "https://notfacebook.com/a",
     ):
         assert _second(url) == [], url
 
@@ -657,6 +706,26 @@ def test_a_link_a_post_or_a_windows_source_holds_is_no_second_source():
     assert _check(fetched_plain, candidates=encoded_in_post, packet=WINDOW_PACKET) == [
         NO_SECOND_SOURCE
     ]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Sam Starman out NEWS.EXAMPLE.COM/a-b",  # the host in upper case
+        "Sam Starman out HTTPS://News.Example.com/a-b",  # the scheme in upper case
+        "Sam Starman out https://news.example.com:8443/a-b",  # a port
+        "Sam Starman out news.example.com:8443/a-b",  # a port, no scheme
+        "Sam Starman out news.example.com/a-b?u=https://other.example.org",  # :// in its query
+    ],
+)
+def test_a_link_in_a_post_is_held_whatever_its_case_port_or_query(said):
+    """#166, H3: no case, port or query lets a link out of a post's text escape."""
+    page = "https://news.example.com/a-b"
+    cited = _answer(
+        sources=(FROM_ABSENCE, Source("web", page, "out")), web=(WebRead("fetch", page),)
+    )
+    assert _check(cited, candidates=_post_only(said), packet=NO_POST_PACKET) == [NO_SECOND_SOURCE]
+    assert _check(cited, candidates=_post_only(FALSE_POSTS[0]), packet=NO_POST_PACKET) == []
 
 
 def test_a_post_hosts_page_still_backs_an_add_that_needs_no_second_source():
