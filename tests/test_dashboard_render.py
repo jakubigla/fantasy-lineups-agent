@@ -376,6 +376,27 @@ def test_a_roto_row_shows_tonights_add_and_drop_or_why_none_and_an_h2h_row_a_das
     assert '<td><span class="dim">—</span></td>' in dash
 
 
+def test_a_card_saved_after_a_retry_shows_what_yahoo_kept_and_the_plan_it_rejected():
+    c = lineup(live=True, saved=True, retried=(START,))
+    card = league(h2h(lineup=(c,))).split('<article class="card is-')[1].split("</article>")[0]
+    assert "On Yahoo" in card and "Yahoo rejected</span>" not in card
+    assert "<h2>Sun 6 Dec: Started Player B</h2>" in card and "· 1 change</span>" in card
+    kept, rejected = card.split('<p class="flag">Saved on Yahoo after a retry: Started Player B.')[
+        1
+    ].split('<p class="aside">Yahoo rejected the first plan:</p>')
+    assert "Player B" in kept and "Player A" not in kept
+    assert "Player A" in rejected and "no game Saturday" in rejected
+    home = page(cockpit([h2h(lineup=(c,))]))
+    (row,) = rows(home)
+    assert "<strong>1 change</strong>" in row and "for Sun 6 Dec · saved" in row
+    assert ("1", "lineup changes in 1 league · saved") in numbers(home)
+    (hrow,) = history(h2h(history=(replace(c, fdate=date(2026, 12, 3)),)))
+    assert "Started Player B" in summary(hrow) and "1 change" in summary(hrow)
+    assert "Yahoo rejected the first plan:" in hrow
+    plain = league(h2h(lineup=(lineup(live=True, saved=True),)))
+    assert "after a retry" not in plain and "first plan" not in plain
+
+
 def test_a_row_shows_the_lineup_changes_for_which_dates_and_the_count_to_judge():
     later = lineup(fdate=date(2026, 12, 7), key="k2")
     rate = model.Rate("h2h", "1001", "League 1", 0, 0, 2)
@@ -565,7 +586,7 @@ def side_panel(body: str) -> str:
     return body.split('<aside class="side-col"')[1].split("</aside>")[0]
 
 
-def test_the_side_panel_shows_the_adds_used_with_the_other_passes_reasons():
+def test_the_side_panel_counts_the_passes_that_added_nobody_and_links_to_the_card():
     groups = (
         model.ReasonGroup("no add: 2 adds in this league today, cap 2", 12, NOW, NOW),
         model.ReasonGroup("no add: no free agent stands to gain", 1, NOW, NOW),
@@ -573,7 +594,11 @@ def test_the_side_panel_shows_the_adds_used_with_the_other_passes_reasons():
     part = side_panel(league(view(no_adds=groups, adds_used=2)))
     assert "<h2>Adds for Fri 4 Dec</h2>" in part and "<strong>2 of 2</strong> used" in part
     assert 'class="meter full"' in part and part.count('class="pip on"') == 2
-    assert "13 watch passes added nobody: cap reached (12), no free agent gained (1)." in part
+    assert (
+        '<p class="dim">13 watch passes added nobody, see '
+        '<a href="/league/roto/2001?tab=tonight#no-add">Tonight</a>.</p>'
+    ) in part
+    assert "cap reached" not in part and "no free agent" not in part
     quiet = side_panel(league(view()))
     assert (
         "<strong>0 of 2</strong>" in quiet
@@ -1027,10 +1052,11 @@ def test_no_add_tonight_is_one_compact_card_with_the_passes_and_why():
         model.ReasonGroup("no add: no free agent stands to gain", 1, NOW, NOW),
     )
     body = league(view(no_adds=groups))
-    card = body.split('<article class="card noadd">')[1].split("</article>")[0]
+    card = body.split('<article class="card noadd"')[1].split("</article>")[0]
     assert "<h2>No add tonight</h2>" in card and "4 watch passes looked at this league" in card
+    assert '<article class="card noadd" id="no-add">' in body
     assert (
-        "no add: nobody &lt;droppable&gt;" in card
+        "<strong>nobody &lt;droppable&gt;</strong>" in card
         and "<strong>no free agent gained</strong>" in card
     )
     assert "3 watch passes, 13:00 to 15:00" in card and "1 watch pass, 13:00</span>" in card
@@ -1039,6 +1065,43 @@ def test_no_add_tonight_is_one_compact_card_with_the_passes_and_why():
     assert "No add tonight" not in league(view(adds=(add(),))) and "No add tonight" not in league(
         h2h()
     )
+
+
+def test_a_no_add_reason_shows_once_when_its_detail_only_adds_the_no_add_prefix():
+    r = "one good night, no role change"
+    body = league(view(no_adds=(model.ReasonGroup("no add: " + r, 1, NOW, NOW),)))
+    assert body.count(r) == 1
+    assert f"<li><strong>{r}</strong>" in body and 'class="full"' not in body
+
+
+def test_a_no_add_detail_that_says_more_than_the_plain_reason_is_still_shown():
+    full = "no add: nobody on the droppable list can be dropped, and no open spot"
+    card = league(view(no_adds=(model.ReasonGroup(full, 1, NOW, NOW),)))
+    assert "<strong>no droppable player</strong>" in card
+    assert f'<span class="full">{full}</span>' in card
+
+
+def test_two_passes_with_the_same_reason_show_one_line_with_two_watch_passes():
+    r = "one good night, no role change"
+    groups = model.ReasonGroup("no add: " + r, 2, NOW.replace(hour=11), NOW)
+    body = league(view(no_adds=(groups,)))
+    card = body.split('<article class="card noadd"')[1].split("</article>")[0]
+    assert card.count("<li>") == 1 and card.count(r) == 1
+    assert "2 watch passes, 11:00 to 13:00" in card
+
+
+def test_passes_that_added_nobody_beside_an_add_show_their_reasons_where_the_panel_links():
+    full = "no add: nobody on the droppable list can be dropped, and no open spot"
+    groups = (model.ReasonGroup(full, 2, NOW.replace(hour=11), NOW),)
+    body = league(view(adds=(add(),), no_adds=groups))
+    assert 'href="/league/roto/2001?tab=tonight#no-add">Tonight</a>' in side_panel(body)
+    main = body.split('<div class="main-col">')[1].split('<aside class="side-col"')[0]
+    assert main.index('class="card is-') < main.index('<article class="card noadd" id="no-add">')
+    card = main.split('<article class="card noadd"')[1].split("</article>")[0]
+    assert "<h2>Passes that added nobody</h2>" in card and "No add tonight" not in card
+    assert "2 watch passes looked at this league and added nobody:" in card
+    assert "<strong>no droppable player</strong>" in card and full in card
+    assert "2 watch passes, 11:00 to 13:00" in card
 
 
 def test_the_tonight_tab_puts_the_adds_first_then_the_lineups_by_date():

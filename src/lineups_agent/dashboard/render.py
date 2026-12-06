@@ -40,6 +40,7 @@ from lineups_agent.dashboard.model import (
     OutCard,
     Outcome,
     PostView,
+    ReasonGroup,
     RegularView,
     RowView,
     Side,
@@ -330,7 +331,7 @@ def lineup_words(moves: Sequence[MoveView], most: int = 3) -> str:
 def lineup_title(c: LineupCard) -> str:
     """A lineup card's title: its date, then "B in for A at PG" for one sit and the start
     that takes his slot, else the lineup words."""
-    m = c.moves
+    m = c.shown_moves
     if len(m) == 2 and m[0].direction == "sit" and _pairs(m[0], m[1]):
         words = f"{m[1].name} in for {m[0].name} at {m[0].from_slot}"
     else:
@@ -353,8 +354,19 @@ def _card_head(kind: str, outcome: Outcome, extra: str, meta: str, title: str) -
 <h2>{_e(title)}</h2></header>"""
 
 
+def _lineup_moves(c: LineupCard) -> str:
+    """A card's moves; after a re-planned retry, what Yahoo kept, then the plan it rejected."""
+    if not c.retried:
+        return _moves(c.moves)
+    words = lineup_words(c.retried, most=len(c.retried))
+    return (
+        f'<p class="flag">Saved on Yahoo after a retry: {_e(words)}.</p>{_moves(c.retried)}'
+        f'<p class="aside">Yahoo rejected the first plan:</p>{_moves(c.moves)}'
+    )
+
+
 def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
-    meta = f"set {_when(c.at, now)} · {_s(len(c.moves), 'change')}"
+    meta = f"set {_when(c.at, now)} · {_s(len(c.shown_moves), 'change')}"
     parts = [_card_head("LINEUP", c.outcome, "", meta, lineup_title(c))]
     if c.replaced_judged is not None and c.verdict is None:
         word = "agreed with" if c.replaced_judged.verdict == "agree" else "disagreed with"
@@ -365,7 +377,7 @@ def _lineup_card(c: LineupCard, back: str, now: datetime) -> str:
         parts.append(
             f'<p class="flag soft">Replaces {_s(c.replaced, "earlier lineup")} for this date.</p>'
         )
-    parts.append(_moves(c.moves))
+    parts.append(_lineup_moves(c))
     if not c.detailed:
         parts.append('<p class="older">Recorded before reasons were logged: moves only.</p>')
     if c.advice:
@@ -714,7 +726,7 @@ def _numbers(cp: Cockpit) -> str:
     cells = (
         (len(adds), "adds" + (f" · {_done([c.outcome for c in adds])}" if adds else ""), ""),
         (
-            sum(len(c.moves) for c in nexts),
+            sum(len(c.shown_moves) for c in nexts),
             f"lineup changes in {_s(len(changing), 'league')}"
             + (f" · {_done([c.outcome for c in nexts])}" if nexts else ""),
             "",
@@ -757,7 +769,7 @@ def _lineup_cell(v: LeagueView) -> str:
     later = len(v.lineup) - 1
     dates = _day(first.fdate) + (f" + {_s(later, 'later date')}" if later else "")
     return (
-        f"<strong>{_e(_s(len(first.moves), 'change'))}</strong>"
+        f"<strong>{_e(_s(len(first.shown_moves), 'change'))}</strong>"
         f'<span class="sub">for {_e(dates)} · {_e(_done([first.outcome]))}</span>'
     )
 
@@ -833,26 +845,33 @@ def home(cp: Cockpit, *, nonce: str, show: str = "") -> str:
 # -- one league ----------------------------------------------------------------------------
 
 
+def _reason(g: ReasonGroup, now: datetime) -> str:
+    """One reason once: the plain words, its passes and when, and the full text only when
+    it says more."""
+    full = f'<span class="full">{_e(g.detail)}</span>' if g.detail else ""
+    return (
+        f'<li><strong>{_e(g.plain)}</strong> <span class="dim">{_e(_passes(g.count))}, '
+        f"{_e(_when(g.first, now))}"
+        f"{_e(' to ' + _when(g.last, now)) if g.last != g.first else ''}</span>{full}</li>"
+    )
+
+
 def _no_add(v: LeagueView, now: datetime) -> str:
-    """The night without an add, as one compact card: the passes and why."""
+    """The night's passes that added nobody, as one compact card: how many and why, each
+    reason once. Beside an add it is titled for those passes; the side panel links here."""
     if not v.no_adds:
         body = '<p class="dim">The adds watch made no call in this league on this night.</p>'
     else:
-        items = "".join(
-            f'<li><strong>{_e(g.plain)}</strong> <span class="dim">{_e(_passes(g.count))}, '
-            f"{_e(_when(g.first, now))}"
-            f"{_e(' to ' + _when(g.last, now)) if g.last != g.first else ''}</span>"
-            f'<span class="full">{_e(g.reason)}</span></li>'
-            for g in v.no_adds
-        )
+        items = "".join(_reason(g, now) for g in v.no_adds)
         passes = _passes(sum(g.count for g in v.no_adds))
         body = (
             f'<p class="dim">{_e(passes)} looked at this league and added nobody:</p>'
             f'<ul class="reasons">{items}</ul>'
         )
     return (
-        '<article class="card noadd"><div class="card-in"><header class="card-head">'
-        '<p class="tags"><span class="kind k-add">ADD</span></p><h2>No add tonight</h2>'
+        '<article class="card noadd" id="no-add"><div class="card-in"><header class="card-head">'
+        '<p class="tags"><span class="kind k-add">ADD</span></p>'
+        f"<h2>{'Passes that added nobody' if v.adds else 'No add tonight'}</h2>"
         f"</header>{body}</div></article>"
     )
 
@@ -902,7 +921,8 @@ def _history(v: LeagueView, back: str, now: datetime) -> str:
         word, tone = OUTCOME_TAGS[c.outcome]
         status = f"{word} · {_verdict_word(c)}"
         if isinstance(c, LineupCard):
-            words, count, body = lineup_words(c.moves), _s(len(c.moves), "change"), _moves(c.moves)
+            shown = c.shown_moves
+            words, count, body = lineup_words(shown), _s(len(shown), "change"), _lineup_moves(c)
         else:
             words = add_words(c.add.name, c.drop.name if c.drop else None)
             count = "roto add"
@@ -946,11 +966,11 @@ def _meter(v: LeagueView, cap: int, night: date) -> str:
     )
     full = " full" if v.adds_used >= cap else ""
     others = ""
-    if v.no_adds:
-        why = ", ".join(f"{g.plain} ({g.count})" for g in v.no_adds)
+    if v.no_adds:  # the reasons are the card's, on Tonight
+        href = f"{league_href(v.account, v.league)}?tab=tonight#no-add"
         others = (
-            f'<p class="dim">{_e(_passes(sum(g.count for g in v.no_adds)))} added nobody: '
-            f"{_e(why)}.</p>"
+            f'<p class="dim">{_e(_passes(sum(g.count for g in v.no_adds)))} added nobody, see '
+            f'<a href="{_e(href)}">Tonight</a>.</p>'
         )
     return (
         f'<div class="box"><h2>Adds for {_e(_day(night))}</h2>'
@@ -1005,9 +1025,9 @@ def _tonight_tab(cp: Cockpit, v: LeagueView, back: str) -> str:
     now = cp.now
     parts = []
     if v.roto:
-        parts.append(
-            "".join(_add_card(c, back, now) for c in v.adds) if v.adds else _no_add(v, now)
-        )
+        parts += [_add_card(c, back, now) for c in v.adds]
+        if v.no_adds or not v.adds:
+            parts.append(_no_add(v, now))
     if v.lineup:
         parts += [_lineup_card(c, back, now) for c in v.lineup]
     else:
