@@ -473,7 +473,6 @@ def test_a_waiver_backup_of_an_absence_is_worth_a_claim_and_never_a_candidate():
     ]
     found = claims([out], agents)
     assert [(c.agent.name, c.event) for c in found] == [("W1", out), ("W2", out)]
-    assert found[0].line() == "worth a claim: W1 (clears Dec 4)"  # helpers' waiver date
     assert [c.agent.name for c in candidates([out], agents)] == ["F1"]
 
 

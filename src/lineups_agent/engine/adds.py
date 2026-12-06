@@ -119,8 +119,8 @@ class Cut:
 
 
 def claim_line(name: str, clears: date | None) -> str:
-    """A waiver player worth a claim, as the summary and the cockpit say it: the day he clears
-    as Yahoo's availability column shows it (``W (Dec 5)``)."""
+    """A waiver player worth a claim, as the summary and the cockpit say it, with the day he
+    clears: the date in Yahoo's availability column (``W (Dec 5)``), as ``clears Dec 5``."""
     when = f" (clears {clears:%b} {clears.day})" if clears is not None else ""
     return f"worth a claim: {name}{when}"
 
@@ -132,9 +132,6 @@ class Claim:
 
     agent: FreeAgent
     event: Event  # the first absence he gains from
-
-    def line(self) -> str:
-        return claim_line(self.agent.name, self.agent.waiver_date)
 
 
 @dataclass(frozen=True)
