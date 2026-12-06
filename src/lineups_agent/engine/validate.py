@@ -269,10 +269,14 @@ def second_source(sources: Sequence[Source], packet: Mapping, texts: Iterable[st
     in ``packet``, not on a post host (``POST_HOSTS``), and no link any post or window source
     (or ``texts``, the windows' sources in full) holds, with its scheme or without. Compared
     bare (``_bare``): scheme, host case, user, port, a trailing dot, www., percent-encoding,
-    a trailing slash, the query and the fragment aside."""
+    a trailing slash, the query and the fragment aside. A URL with a backslash is none: a
+    browser reads it as a path, ``urlsplit`` as the host's end, so its host is unsure."""
     posted = _post_urls(packet, texts)
     return any(
-        (b := _bare(s.ref)) is not None and not _on_post_host(b) and b not in posted
+        "\\" not in s.ref
+        and (b := _bare(s.ref)) is not None
+        and not _on_post_host(b)
+        and b not in posted
         for s in sources
         if s.kind == "web" and s.verified
     )
