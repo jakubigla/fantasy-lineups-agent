@@ -1582,7 +1582,8 @@ def test_a_perfect_negation_with_how_he_played_after_yet_again_or_now_says_nothi
      "outside the starting lineup", "with fewer than 10 rebounds", "next to Bo Smithname",
      "with more than 20 points", "under 30 minutes", "above 40 percent", "below 30 percent",
      "with 20 points", "with 30 minutes", "shooting 40 percent", "in the clutch",
-     "at the rim", "at the end that he enjoyed", "that was a win"],
+     "at the rim", "at the end that he enjoyed", "that was a win", "with more than 20",
+     "under 30", "shooting above his average", "shooting below his average"],
 )  # fmt: skip
 def test_a_perfect_negation_with_how_he_played_after_since_its_object_says_nothing(lead):
     assert said(f"Alex Fakename hasn't played a single game since the trade {lead}") == []
@@ -1633,7 +1634,7 @@ def test_how_he_played_anywhere_after_since_says_nothing():
         "Alex Fakename hasn't played since the beginning of the month at the beginning",
         "Alex Fakename hasn't played since the trade that sent him to Milwaukee",
         "Alex Fakename hasn't played a game since the deal that brought him to Milwaukee",
-        "Alex Fakename hasn't played since the trade that shipped him out of Boston",
+        "Alex Fakename hasn't played since the trade that shipped him to Boston",
         "Alex Fakename hasn't played since the deal that landed him in Milwaukee",
         "Alex Fakename hasn't played since the trade that moved him to Milwaukee",
         "Alex Fakename hasn't played since the illness that kept him home",
