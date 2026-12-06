@@ -18,9 +18,11 @@ def settings(league: str) -> str:
 
 
 def standings(league: str) -> str:
-    """The league's standings: in a roto league, each team's category totals and ranks.
-    The team page's own nav links it as ``/nba/<league>/standings``; a plain read."""
-    return f"{BASE}/nba/{league}/standings"
+    """The league's classic standings: in a roto league, each team's category totals and
+    ranks. Plain ``/standings`` serves Live Standings, drawn by a script the guard denies;
+    ``?opt_out=1`` serves them server-rendered and saves no setting: the one shape
+    ``[standings_get]`` lets out (#134)."""
+    return f"{BASE}/nba/{league}/standings?opt_out=1"
 
 
 def team(league: str, team_id: str, date: date | None = None) -> str:

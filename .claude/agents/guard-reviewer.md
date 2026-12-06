@@ -26,7 +26,9 @@ Check:
    the Yahoo profiles are the `claude -p` subprocess, the read-only signals (`signals/http`'s
    `get_json`, GET-only on pinned hosts) and Basketball Monster's own guarded profile
    (`browser/bbm_guard.py`); none may get a tool or a request that writes.
-2. **Rule loosening**: new hosts, removed or narrowed `action_patterns`, new fields or looser
+2. **Rule loosening**: new hosts, removed or narrowed `action_patterns`, a wider exception to
+   them (`[add_page_get]`, only the armed add page; `[standings_get]`, only the byte-exact
+   top-frame `GET /nba/{league}/standings?opt_out=1`, #134), new fields or looser
    regexes in `[lineup_post]` or `[add_drop_post]`, or a POST path other than
    `/nba/{league}/{team}/editroster` or the registered `/nba/{league}/{team}/addplayer` for an
    own team. Each needs a reason and a test in `tests/test_guard.py` that proves it, including an

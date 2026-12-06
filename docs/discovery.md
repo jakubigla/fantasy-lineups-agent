@@ -289,6 +289,16 @@ Same set as in h2h-advisor: `sp.yimg.com` React bundles, `jsapi.login.yahoo.com`
 logs, `pub-api.fantasysports.yahoo.com`, and ad hosts. The roster tables are
 server-rendered and complete without them.
 
+## Standings: `GET /nba/{L}/standings?opt_out=1`
+
+Plain `/nba/{L}/standings` serves Live Standings, drawn by a script from `sp.yimg.com`, which
+the guard blocks, so it holds no standings. `?opt_out=1` (the page's "Turn off Live Standings"
+link) serves the classic server-rendered standings. The owner checked in the roto profile that
+it saves no setting: plain `/standings` still served Live Standings after it (#151, #134).
+`action_patterns` denies every `opt_out` and `opt_in`; `[standings_get]` in `guard_rules.toml`
+lets out only this URL, byte for byte, as the top-frame document load of the `h2h` or `roto`
+account. `urls.standings` builds it and `lineups discover` saves it as `standings_{L}.html`.
+
 ## No-op lineup save (Step 4, approved by the user)
 
 Run 2026-11-26 22:48 Europe/Warsaw on roto league 83009, team 5, for 2026-11-27, with

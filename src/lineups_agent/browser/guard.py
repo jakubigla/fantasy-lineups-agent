@@ -6,7 +6,9 @@ for the user's own teams (``[lineup_post]``), and the roto add/drop POST
 (``[add_drop_post]``, ADR 0002) while adds mode is ``live``, for exactly the one
 add and drop the session registered, once. The one read allowed past the action
 patterns is the add/drop confirmation page (``[add_page_get]``): only the exact
-URL the session armed for one load, as that top-frame load. Every rule denies
+URL the session armed for one load, as that top-frame load. The one other is a
+league's classic standings view (``[standings_get]``, #134), only the byte-exact
+``/nba/{league}/standings?opt_out=1`` as a top-frame load. Every rule denies
 when in doubt: a request is allowed only when a rule affirmatively allows it.
 """
 
@@ -38,6 +40,8 @@ PLAYER_ID = re.compile(r"[1-9][0-9]*", re.ASCII)
 LIVE = "live"
 ADD_PAGE_PATH = re.compile(r"/nba/([0-9]+)/addplayer", re.ASCII)
 ADD_PAGE_QUERY = re.compile(r"apid=[1-9][0-9]*", re.ASCII)
+STANDINGS_VIEW_PATH = re.compile(r"/nba/[0-9]+/standings", re.ASCII)
+STANDINGS_VIEW_QUERY = "opt_out=1"
 DATE_FORMAT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 DIGITS = re.compile(r"[0-9]+", re.ASCII)
@@ -74,6 +78,8 @@ class GuardRules:
     post_fields: Mapping[str, re.Pattern[str]]
     add_page_host: str
     add_page_accounts: frozenset[str]
+    standings_host: str
+    standings_accounts: frozenset[str]
     add_drop_host: str
     add_drop_accounts: frozenset[str]
     add_drop_fields: Mapping[str, re.Pattern[str]]
@@ -99,6 +105,7 @@ class GuardRules:
     def from_dict(cls, data: dict[str, Any]) -> "GuardRules":
         hosts, yahoo, post = data["hosts"], data["yahoo"], data["lineup_post"]
         add_page, add_drop = data["add_page_get"], data["add_drop_post"]
+        standings = data["standings_get"]
         patterns = tuple(p.lower() for p in yahoo["action_patterns"])
         if not patterns:
             raise ValueError("yahoo action_patterns must not be empty")
@@ -109,6 +116,8 @@ class GuardRules:
             post_fields={name: re.compile(rx, re.ASCII) for name, rx in post["fields"].items()},
             add_page_host=add_page["host"].lower(),
             add_page_accounts=frozenset(add_page["accounts"]),
+            standings_host=standings["host"].lower(),
+            standings_accounts=frozenset(standings["accounts"]),
             add_drop_host=add_drop["host"].lower(),
             add_drop_accounts=frozenset(add_drop["accounts"]),
             add_drop_fields={
@@ -270,6 +279,8 @@ def _decide(
     if method in READ_METHODS:
         if _is_add_page(req, method, parts, host, rules, own_teams, grant):
             return _allow("armed add/drop page read for an own team")
+        if _is_standings_view(req, method, parts, rules, grant):
+            return _allow("standings view read")
         target = decoded_path.lower()
         if decoded_query:
             target += "?" + decoded_query.lower()
@@ -319,6 +330,24 @@ def _is_add_page(
     if path is None or ADD_PAGE_QUERY.fullmatch(parts.query) is None:
         return False
     return any(league == path.group(1) for league, _ in own_teams)
+
+
+def _is_standings_view(
+    req: RequestInfo, method: str, parts: SplitResult, rules: GuardRules, grant: _Grant
+) -> bool:
+    """A league's classic standings view (#134): the URL is byte for byte
+    ``https://{host}/nba/{league}/standings?opt_out=1`` (no encoding, no other
+    parameter, no fragment, no port, the host as written), a GET as the top-frame
+    document navigation of an allowed account. Live Standings needs a script the
+    guard denies; this view, the owner checked, saves no setting. Every other
+    ``opt_out`` or ``opt_in`` stays an action pattern."""
+    if method != "GET" or grant.account not in rules.standings_accounts:
+        return False
+    if not (grant.top_frame and req.is_navigation and req.resource_type == "document"):
+        return False
+    if STANDINGS_VIEW_PATH.fullmatch(parts.path) is None:
+        return False
+    return req.url == f"https://{rules.standings_host}{parts.path}?{STANDINGS_VIEW_QUERY}"
 
 
 def _decide_post(

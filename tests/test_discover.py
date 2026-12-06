@@ -87,7 +87,8 @@ def test_discover_writes_sanitized_files(tmp_path):
 
 
 def test_discover_saves_each_leagues_standings_page_sanitized(tmp_path):
-    """#134: the standings page each league links from its team page, saved as
+    """#134: each league's classic standings view (``?opt_out=1``, the one shape the guard
+    lets out: Live Standings needs a script it denies), saved as
     ``standings_<league>.html`` from that league's own URL, crumbs masked."""
 
     class Pages(FakeSession):
@@ -98,7 +99,7 @@ def test_discover_saves_each_leagues_standings_page_sanitized(tmp_path):
     session = Pages()
     paths = discover("roto", session, tmp_path, [("777", "4"), ("888", "2")], today=date.today())
     for league in ("777", "888"):
-        url = f"https://basketball.fantasysports.yahoo.com/nba/{league}/standings"
+        url = f"https://basketball.fantasysports.yahoo.com/nba/{league}/standings?opt_out=1"
         assert session.urls.count(url) == 1
         page = tmp_path / f"standings_{league}.html"
         assert page in paths
