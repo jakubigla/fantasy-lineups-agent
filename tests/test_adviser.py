@@ -162,6 +162,7 @@ def started_fake(tmp_path, monkeypatch):
                         os.killpg(self.pid, signal.SIGKILL)
                     pytest.fail(f"the fake never called ready() (exit {self.returncode})")
                 time.sleep(0.01)
+            ready.unlink()  # the next call waits for its own fake
             ready_at.append(time.monotonic())
 
     monkeypatch.setattr(subprocess, "Popen", StartedPopen)
@@ -467,14 +468,14 @@ def test_schema_mismatch_returns_none(fake_claude, store, tmp_path):
 
 
 def _fake_handling_sigterm(tmp_path: Path, start_up_s: float = 0) -> Path:
-    """A fake that takes ``start_up_s`` to start, then marks a SIGTERM it receives."""
+    """A fake that takes ``start_up_s`` to start, then marks each SIGTERM it receives."""
     marker = tmp_path / "got-sigterm"
     return _write_fake(
         tmp_path,
         f"time.sleep({start_up_s})\n"
         "import signal\n"
         "def on_term(*_):\n"
-        f"    open({str(marker)!r}, 'w').write('x')\n"
+        f"    open({str(marker)!r}, 'a').write('x')\n"
         "    sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, on_term)\n"
         "ready()\n"
@@ -489,15 +490,60 @@ def test_timeout_sends_sigterm_before_sigkill(started_fake, store, tmp_path):
     assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
 
 
-def test_a_fake_slower_to_start_than_the_timeout_still_gets_its_sigterm(
+def test_started_fake_holds_each_calls_timeout_until_its_slow_fake_is_ready(
     started_fake, store, tmp_path
 ):
     # A start-up longer than the timeout, as a loaded host gives the fake's interpreter:
-    # the timeout still lands after its handler is set (#78).
+    # the timeout still lands after its handler is set (#78), on the second call too,
+    # which waits for its own fake's ready() rather than the first one's (#115).
     exe = _fake_handling_sigterm(tmp_path, start_up_s=1.5)
-    assert _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY) is None
-    assert (tmp_path / "got-sigterm").exists()
-    assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
+    adviser = _adviser(store, tmp_path, exe)
+    assert adviser.advise(_packet(), 1, TODAY) is None
+    assert adviser.advise(_packet(), 1, TODAY) is None
+    assert (tmp_path / "got-sigterm").read_text() == "xx"
+    assert [p["reason"] for p in _fallbacks(store)] == ["timeout", "timeout"]
+
+
+def _gone(pid: int, within_s: float) -> bool:
+    """Whether ``pid`` stops existing within ``within_s`` (an orphan's reaping included)."""
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_timeout_sigkills_a_group_that_ignores_sigterm(started_fake, store, tmp_path, monkeypatch):
+    monkeypatch.setattr("lineups_agent.adviser.claude._GRACE_S", 1)
+    pid_file = tmp_path / "grandchild.pid"
+    exe = _write_fake(
+        tmp_path,
+        # SIG_IGN survives fork and exec, so the grandchild ignores SIGTERM too.
+        "import signal\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "child = subprocess.Popen(['sleep', '60'])\n"
+        f"with open({str(pid_file)!r}, 'w') as f: f.write(str(child.pid))\n"
+        "ready()\n"
+        "time.sleep(60)\n",
+    )
+    try:
+        out = _adviser(store, tmp_path, exe).advise(_packet(), 1, TODAY)
+        elapsed = time.monotonic() - started_fake[0]
+        (call,) = _calls(tmp_path)
+        grandchild = int(pid_file.read_text())
+        assert out is None
+        assert [p["reason"] for p in _fallbacks(store)] == ["timeout"]
+        # The timeout, one grace for SIGTERM, then SIGKILL and a reap: not the hang of a
+        # SIGTERM that is never followed up.
+        assert elapsed < 1 + 1 + 3
+        assert _gone(call["pid"], 5), "the fake survived the timeout"
+        assert _gone(grandchild, 5), "the grandchild survived the timeout"
+    finally:
+        with contextlib.suppress(ProcessLookupError, IndexError):
+            os.killpg(_calls(tmp_path)[0]["pgid"], signal.SIGKILL)
 
 
 def test_timeout_reap_does_not_hang_on_escaped_grandchild(started_fake, store, tmp_path):
