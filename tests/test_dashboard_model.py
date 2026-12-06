@@ -508,6 +508,26 @@ def test_a_nights_passes_without_an_add_are_grouped_by_reason_latest_first(store
     assert v.adds == () and not v.unread
 
 
+def test_the_nights_waiver_players_worth_a_claim_show_once_each_as_first_seen(store):
+    settings(store, "2001", "League A")
+    portis = {"name": "Bobby Portis", "team": "MIL", "clears": "2026-12-05", "out": "Myles Turner"}
+    bare = {"name": "Player W"}  # a record with neither date, team nor absence
+    decision(store, "2001", NO_GAIN, minutes=0, claims=[portis])
+    decision(store, "2001", NO_GAIN, minutes=20, claims=[{**portis, "name": "bobby  PORTIS"}, bare])
+    decision(store, "2001", NO_GAIN, minutes=0, fdate="2026-12-02", claims=[{"name": "Old"}])
+    (v,) = build(store).leagues
+    first, second = v.claims
+    assert (first.player, first.team, first.clears, first.out) == (
+        "Bobby Portis",
+        "MIL",
+        date(2026, 12, 5),
+        "Myles Turner",
+    )
+    assert first.at == NOW - timedelta(hours=2)
+    assert first.line == "worth a claim: Bobby Portis (clears Dec 5)"
+    assert (second.line, second.team, second.out) == ("worth a claim: Player W", "", "")
+
+
 @pytest.mark.parametrize(
     ("reason", "plain"),
     [

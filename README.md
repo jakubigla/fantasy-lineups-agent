@@ -328,6 +328,10 @@ In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added
 elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
 
+A player on waivers is never claimed. One who stands to gain from an absence as a free agent
+would is listed instead, in the summary and on the league's Tonight tab in the cockpit: "worth a
+claim: X (clears Dec 5)", for you to claim on Yahoo.
+
 Who gains when a player is out is learned from NBA box scores kept on your Mac. Each day pass
 fetches this season's new finals, then last season's games, at most 400 a day pass (about four
 nights for its 1230), one a second from NBA.com. `lineups status` shows how many of last

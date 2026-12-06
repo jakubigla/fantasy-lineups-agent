@@ -903,6 +903,21 @@ def _no_add(v: LeagueView, now: datetime) -> str:
     )
 
 
+def _claims(v: LeagueView, now: datetime) -> str:
+    """The night's waiver players worth a claim: the owner's to claim, never the agent's."""
+    items = "".join(
+        f'<li><strong>{_e(c.line)}</strong> <span class="dim">{_e(c.out)} out, '
+        f"{_e(_when(c.at, now))}</span></li>"
+        for c in v.claims
+    )
+    return (
+        '<article class="card claims" id="claims"><div class="card-in"><header class="card-head">'
+        '<p class="tags"><span class="kind k-add">CLAIM</span></p><h2>Worth a claim</h2>'
+        '</header><p class="dim">On waivers, so the agent never claims them: a claim is yours'
+        f' to make on Yahoo.</p><ul class="reasons">{items}</ul></div></article>'
+    )
+
+
 def _droppable(v: LeagueView) -> str:
     if v.droppable is None:
         return '<p class="note bad">The droppable list could not be read.</p>'
@@ -1055,6 +1070,8 @@ def _tonight_tab(cp: Cockpit, v: LeagueView, back: str) -> str:
         parts += [_add_card(c, back, now) for c in v.adds]
         if v.no_adds or not v.adds:
             parts.append(_no_add(v, now))
+        if v.claims:
+            parts.append(_claims(v, now))
     if v.lineup:
         parts += [_lineup_card(c, back, now) for c in v.lineup]
     else:

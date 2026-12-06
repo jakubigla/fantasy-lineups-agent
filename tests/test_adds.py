@@ -3,6 +3,7 @@
 
 import json
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from lineups_agent.engine.adds import (
     Estimate,
     SeasonLine,
     candidates,
+    claim_line,
+    claims,
     droppable_rows,
     estimated_rank,
     has_open_spot,
@@ -454,3 +457,49 @@ def test_a_backup_cut_for_one_absence_stays_a_candidate_for_his_other_events():
     (kept,) = screened.candidates
     assert kept.events == (breakout,) and kept.estimates == ()  # a breakout has no estimate
     assert [c.event for c in screened.cut] == [TURNER_OUT, rostered]
+
+
+# --- worth a claim (#131) --------------------------------------------------------------------
+
+
+def test_a_waiver_backup_of_an_absence_is_worth_a_claim_and_never_a_candidate():
+    out = event(kind="starter_out", player="X", beneficiaries=("W1", "F1", "W2", "Wout", "Wbos"))
+    agents = [
+        fa("W1", availability="W"),
+        fa("F1"),
+        fa("W2", availability="W", status="GTD"),
+        fa("Wout", availability="W", status="O"),
+        fa("Wbos", availability="W", team="BOS"),
+    ]
+    found = claims([out], agents)
+    assert [(c.agent.name, c.event) for c in found] == [("W1", out), ("W2", out)]
+    assert found[0].line() == "worth a claim: W1 (clears Dec 4)"  # helpers' waiver date
+    assert [c.agent.name for c in candidates([out], agents)] == ["F1"]
+
+
+def test_only_an_absence_makes_a_claim_each_player_once_for_the_first():
+    breakout = event(kind="breakout", player="W1", beneficiaries=("W1",))
+    first = event(kind="starter_out", player="X", beneficiaries=("W1",))
+    rostered = event(kind="rostered_out", player="Y", beneficiaries=("W1", "W2"), game="g2")
+    agents = [fa("W1", availability="W"), fa("W2", availability="W")]
+    assert claims([breakout], agents) == ()
+    found = claims([breakout, first, rostered], agents)
+    assert [(c.agent.name, c.event) for c in found] == [("W1", first), ("W2", rostered)]
+    twins = [fa("W1", availability="W", yahoo_id="1"), fa("W1", availability="W", yahoo_id="2")]
+    assert claims([first], twins) == ()  # a name two waiver players share matches neither
+
+
+def test_a_waiver_backup_the_league_size_cut_leaves_out_is_no_claim():
+    agents = [fa("Backup", availability="W")]
+    assert [c.event for c in claims([TURNER_OUT], agents, lines=RANKED, pool=260)] == [TURNER_OUT]
+    assert claims([TURNER_OUT], agents, lines=RANKED, pool=130) == ()
+    rostered = replace(TURNER_OUT, kind="rostered_out", game_id="2026-11-28")
+    # Cut for both absences: no claim; a pool of unknown size cuts nobody.
+    assert claims([TURNER_OUT, rostered], agents, lines=RANKED, pool=130) == ()
+    assert len(claims([TURNER_OUT], agents, lines=RANKED, pool=None)) == 1
+
+
+def test_a_claim_line_says_when_he_clears_as_yahoos_column_shows_it():
+    assert claim_line("A", date(2026, 12, 5)) == "worth a claim: A (clears Dec 5)"
+    assert claim_line("A", date(2027, 1, 12)) == "worth a claim: A (clears Jan 12)"
+    assert claim_line("A", None) == "worth a claim: A"

@@ -4,7 +4,9 @@
 (``Event.beneficiaries``: his backups, learned from the box scores, from the who-gains map or
 by position as ``Event.gains`` says, and the owner's hints, for an absence; the player
 himself for the other kinds) who are on that league's free-agent page as ``FA``, on the
-event's team, and not out. A ``W`` player is a waiver claim, which the agent never makes.
+event's team, and not out. A ``W`` player is a waiver claim, which the agent never makes:
+``claims`` lists the ``W`` players who stand to gain from an absence the same way (the cut
+below applies), for the owner to claim (``claim_line``), and nothing else reads them.
 Names are matched after ``normalize_name``; a name that matches two free agents matches
 neither.
 
@@ -23,6 +25,7 @@ stays, labelled unestimated; the owner's hints are never cut.
 import statistics
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Literal
 
 from lineups_agent.engine.droppable import Droppable
@@ -46,11 +49,14 @@ from lineups_agent.names import normalize_name
 
 __all__ = [
     "Candidate",
+    "Claim",
     "Cut",
     "Estimate",
     "Screened",
     "SeasonLine",
     "candidates",
+    "claim_line",
+    "claims",
     "droppable_rows",
     "estimated_rank",
     "has_open_spot",
@@ -110,6 +116,25 @@ class Cut:
             f"{self.agent.name} left out for {self.event.player} out: estimated rank "
             f"{self.rank} while he is out, outside this league's pool of {self.pool}"
         )
+
+
+def claim_line(name: str, clears: date | None) -> str:
+    """A waiver player worth a claim, as the summary and the cockpit say it: the day he clears
+    as Yahoo's availability column shows it (``W (Dec 5)``)."""
+    when = f" (clears {clears:%b} {clears.day})" if clears is not None else ""
+    return f"worth a claim: {name}{when}"
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A ``W`` player who stands to gain from an absence: worth a claim, which only the owner
+    makes. Never a ``Candidate``: nothing that adds reads one."""
+
+    agent: FreeAgent
+    event: Event  # the first absence he gains from
+
+    def line(self) -> str:
+        return claim_line(self.agent.name, self.agent.waiver_date)
 
 
 @dataclass(frozen=True)
@@ -361,6 +386,35 @@ def _cut(agent: FreeAgent, event: Event, e: Estimate | None) -> Cut | None:
     if e.rank is None or e.rank <= e.pool:
         return None
     return Cut(agent, event, e.rank, e.pool)
+
+
+def claims(
+    events: Sequence[Event],
+    free_agents: Sequence[FreeAgent],
+    *,
+    lines: Mapping[int, SeasonLine] | None = None,
+    pool: int | None = None,
+) -> tuple[Claim, ...]:
+    """The ``W`` players of ``free_agents`` who stand to gain from an absence among
+    ``events`` (``ABSENCES``), on its team and not out, each once for the first absence the
+    league-size cut leaves him in (``screen``'s cut, with ``lines`` and ``pool``)."""
+    by_name = _unique(
+        ((normalize_name(a.name), a.nba_team.upper()), a)
+        for a in free_agents
+        if a.availability == "W" and a.status not in OUT_STATUSES
+    )
+    found: dict[str, Claim] = {}
+    for event in events:
+        if event.kind not in ABSENCES:
+            continue
+        for name in event.beneficiaries:
+            agent = by_name.get((normalize_name(name), event.team.upper()))
+            if agent is None or agent.yahoo_id in found:
+                continue
+            estimate = _estimate(event, name, lines, pool) if lines is not None else None
+            if _cut(agent, event, estimate) is None:
+                found[agent.yahoo_id] = Claim(agent, event)
+    return tuple(found.values())
 
 
 def candidates(
