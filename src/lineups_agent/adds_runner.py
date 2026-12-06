@@ -7,7 +7,10 @@ season's box scores in ``signals/nba_history``, plus the owner's hints), then, o
 is an event, each roto league's team page and free-agent list, the ``rostered_out`` events its
 team page shows (a regular of the who-gains map whom Yahoo shows out), candidates less those
 the league-size cut leaves out (``engine.adds.screen``), ``decide_add`` (Claude, with the posts
-of every post source) and ``validate_add``. With ``off`` nothing is fetched at all.
+of every post source) and ``validate_add``. With ``off`` nothing is fetched at all. A waiver
+player (``W``) is never handed to ``decide_add``: one who stands to gain from an absence is
+only listed, worth a claim (``engine.adds.claims``), in the decision's record, the summary and
+the cockpit, for the owner to claim.
 
 Yahoo's Transaction Trends (``urls.trends``) is read at most once every ``TRENDS_EVERY``,
 first in a pass's Yahoo session. A player trending across Yahoo (``engine.trends``, against the
@@ -93,7 +96,15 @@ from lineups_agent.browser.session import (
     PageResult,
 )
 from lineups_agent.config import AddsConfig, Config
-from lineups_agent.engine.adds import Candidate, league_pool, screen, season_lines
+from lineups_agent.engine.adds import (
+    Candidate,
+    Claim,
+    claim_line,
+    claims,
+    league_pool,
+    screen,
+    season_lines,
+)
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.eligibility import OUT_STATUSES
 from lineups_agent.engine.events import detect, night_key, rostered_out, with_hints
@@ -244,7 +255,7 @@ class LeagueRead:
     players_html: str  # the free-agent list, sanitized as a fixture is
     adds_today: int  # adds in this league this fantasy day before the pass
     added: tuple[str, ...] = ()  # Yahoo ids added today: no longer free agents
-    dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped
+    dropped: tuple[str, ...] = ()  # names dropped today: no longer to be dropped, nor worth a claim
     added_for: tuple[AddedFor, ...] = ()  # the adds made here tonight, for Claude
 
 
@@ -295,6 +306,9 @@ class LeagueDecision:
     # The league's own rostered_outs (Yahoo's status on its team page) it decided on; none
     # when its pages could not be read or its trend calls were spent first.
     rostered: tuple[Event, ...] = ()
+    # The waiver players worth a claim (``engine.adds.claims``): listed for the owner, never
+    # handed to the add.
+    claims: tuple[Claim, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -445,7 +459,8 @@ def decide_pass(
         added_for: dict[str, list[str]] = {}
         for key, player in read.added_for:
             added_for.setdefault(night_key(key), []).append(player)
-        free = [a for a in agents if a.yahoo_id not in read.added]
+        # Free agents only: a waiver player is never offered, validated or registered.
+        free = [a for a in agents if a.availability == "FA" and a.yahoo_id not in read.added]
         pending = inputs.trend_rule.pending(trends, lid, asked) if inputs.trend_rule else ()
         own = rostered_out(page, inputs.who_gains, inputs.hints, inputs.fdate, events)
         rostered |= {e.key: e for e in own}
@@ -453,16 +468,21 @@ def decide_pass(
         added_tonight = {
             e.key: added_for[night_key(e.key)] for e in here if night_key(e.key) in added_for
         }
-        found = screen(
-            here, free, inputs.games, lines=lines, pool=league_pool(read.league)
-        ).candidates
+        pool = league_pool(read.league)
+        found = screen(here, free, inputs.games, lines=lines, pool=pool).candidates
+        # Never a player the agent dropped tonight: the owner is not told to undo its drop.
+        worth = tuple(
+            c
+            for c in claims(here, agents, lines=lines, pool=pool)
+            if normalize_name(c.agent.name) not in dropped
+        )
         on_trends = [c for c in found if any(e.kind == "trending" for e in c.events)]
         # On trends alone: no candidate gains from an NBA event (a trending backup of an out
         # starter is the event's candidate, and his decision is a normal call).
         alone = bool(found) and all(e.kind == "trending" for c in found for e in c.events)
         offered |= {e.key: e for c in on_trends for e in c.events if e.kind == "trending"}
         if alone and calls_left <= 0:
-            decided.append(LeagueDecision(read.league, _none(lid, TREND_CALLS_SPENT)))
+            decided.append(LeagueDecision(read.league, _none(lid, TREND_CALLS_SPENT), claims=worth))
             continue
         asking = _Asking(adviser)
         try:
@@ -509,6 +529,7 @@ def decide_pass(
                 trends_asked=settled,
                 trend_call=call,
                 rostered=own,
+                claims=worth,
             )
         )
     return events + tuple(rostered.values()) + tuple(offered.values()), tuple(decided)
@@ -685,11 +706,18 @@ def _decision_json(d: LeagueDecision) -> dict:
         "web": [asdict(w) for w in _web_kept(x.answer.web, x.sources)] if x.answer else [],
         "event_keys": list(x.events),
         "cut": list(x.cut),  # the learned backups the league-size cut left out, and why
+        "claims": [_claim_json(c) for c in d.claims],
         "inputs": _inputs(x.packet),
         "outcome": d.outcome,
         "sent": d.sent,
         "saved": d.saved,
     }
+
+
+def _claim_json(c: Claim) -> dict:
+    a = c.agent
+    clears = a.waiver_date.isoformat() if a.waiver_date else None
+    return {"name": a.name, "team": a.nba_team, "clears": clears, "out": c.event.player}
 
 
 def _web_kept(web: Sequence[WebRead], sources: Sequence[Source]) -> list[WebRead]:
@@ -866,9 +894,11 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
     rejected choice of Claude's, each with its time; a skip once per league and reason, with
     how many passes gave it; passes that crashed or decided nothing as a whole (refused, Yahoo
     not read, stopped for a lineup check), the same way; each league not read again tonight
-    (``SKIP``); and how many passes ran and the Yahoo pages they read."""
+    (``SKIP``); each waiver player worth a claim, once per league, as first seen; and how many
+    passes ran and the Yahoo pages they read."""
     lines: list[str] = []
     skips: dict[tuple[str, str], list[str]] = {}
+    worth: dict[tuple[str, str], str] = {}
     passes = pages = 0
     for e in events:
         p = e["payload"]
@@ -895,6 +925,10 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
             continue
         if e["kind"] != DECISION:  # another kind of the night's (the sources): not a line
             continue
+        for c in p.get("claims") or ():
+            where = p.get("league_name") or p["league"]
+            line = claim_line(c["name"], _day(c.get("clears")))
+            worth.setdefault((where, line), f"{where}: {line}, {c['out']} out ({at})")
         if p.get("add") or p.get("problems"):
             lines.append(decision_line(at, p))
         else:
@@ -902,6 +936,7 @@ def summary_lines(events: Iterable[dict], fdate: date, tz: tzinfo) -> list[str]:
     for (where, reason), times in skips.items():
         more = f", then {len(times) - 1} more passes" if len(times) > 1 else ""
         lines.append(f"{where}: {reason} ({times[0]}{more})")
+    lines += worth.values()
     if passes:
         lines.append(f"{passes} watch passes, {pages} Yahoo pages")
     return lines

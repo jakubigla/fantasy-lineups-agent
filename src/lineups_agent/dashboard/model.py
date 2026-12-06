@@ -30,6 +30,8 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
   (``health.standing``, as in ``lineups status``), with its failures earlier that night; a
   line from an earlier night is marked carried.
+- Worth a claim: the waiver players the night's watch passes listed in a league
+  (``engine.adds.claims``), each once, as first seen. The agent never claims one.
 - Out tonight: the regulars the night's add calls saw out (``starter_out``, and
   ``rostered_out`` on the owner's roto rosters, marked his), from each decision's ``inputs``.
 - Who gains (``who_gains``): the who-gains map (``gains_map``) by NBA team, each regular with
@@ -51,6 +53,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from lineups_agent import power
+from lineups_agent.engine.adds import claim_line
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.hints import Hint
 from lineups_agent.gains_map import MapRow
@@ -383,6 +386,21 @@ class ReasonGroup:
 
 
 @dataclass(frozen=True)
+class ClaimView:
+    """A waiver player worth a claim in one league tonight, as a watch pass first listed him."""
+
+    player: str
+    team: str
+    clears: date | None  # the day he clears waivers
+    out: str  # the player out he gains from
+    at: datetime
+
+    @property
+    def line(self) -> str:
+        return claim_line(self.player, self.clears)
+
+
+@dataclass(frozen=True)
 class LinePass:
     """A league's latest lineup pass: the problems it raised (rank floor, games-played pace)."""
 
@@ -408,6 +426,7 @@ class LeagueView:
     supervised: tuple[Supervised, ...]  # newest first
     saves: tuple[LineupSave, ...]  # newest first
     droppable: tuple[Droppable, ...] | None  # None: the droppable file could not be read
+    claims: tuple[ClaimView, ...] = ()  # the night's waiver players worth a claim
 
     @property
     def roto(self) -> bool:
@@ -801,6 +820,17 @@ def _groups(decisions: Sequence[dict]) -> tuple[ReasonGroup, ...]:
     return tuple(sorted(groups, key=lambda g: g.last, reverse=True))
 
 
+def _claims(decisions: Sequence[dict]) -> tuple[ClaimView, ...]:
+    """Each waiver player the night's decisions listed worth a claim, once, as first seen."""
+    found: dict[str, ClaimView] = {}
+    for e in decisions:
+        for c in e["payload"].get("claims") or ():
+            clears = date.fromisoformat(c["clears"]) if c.get("clears") else None
+            view = ClaimView(c["name"], c.get("team") or "", clears, c.get("out") or "", e["at"])
+            found.setdefault(normalize_name(view.player), view)
+    return tuple(found.values())
+
+
 def _used(decisions: Sequence[dict], supervised: Sequence[dict]) -> int:
     """The night's adds as the watch counts them against the cap (``AddsWatcher._taken``):
     each shadow "would add" and each add sent to Yahoo, plus the owner's supervised add/drops
@@ -869,6 +899,7 @@ def _league_view(
         droppable=None
         if droppable is None
         else tuple(d for d in droppable if d.league == league and account == "roto"),
+        claims=_claims(decisions),
     )
 
 

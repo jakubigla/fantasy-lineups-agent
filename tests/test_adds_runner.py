@@ -22,7 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from helpers import orlando_seasons
+from helpers import make_free_agent, orlando_seasons
 
 from lineups_agent import adds_runner, paths
 from lineups_agent import notify as notify_module
@@ -40,6 +40,7 @@ from lineups_agent.adds_runner import (
     summary_lines,
 )
 from lineups_agent.adds_writer import LiveWriter, Written
+from lineups_agent.adviser import adds as adviser_adds
 from lineups_agent.adviser.claude import NoAnswer
 from lineups_agent.bbm import reader as bbm_reader
 from lineups_agent.bbm.parsers import ParseError as BbmParseError
@@ -55,6 +56,7 @@ from lineups_agent.browser.session import (
 )
 from lineups_agent.config import AddsConfig, Config
 from lineups_agent.dashboard import model as dashboard
+from lineups_agent.engine.adds import Claim
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.hints import HintStore
 from lineups_agent.engine.trends import TrendRule
@@ -3787,3 +3789,149 @@ def test_a_pass_detects_with_last_season_and_screens_with_the_season_lines(home,
     assert set(seen["screen"]["lines"]) == {
         p.person_id for p in parse_boxscore(BOX).players if p.played
     }
+
+
+# --- a waiver player worth a claim (#131) ----------------------------------------------------
+
+PORTIS = "5482"  # "W (Dec 5)" in the recorded free-agent page's availability column
+# The box score's AJ Green renamed to Bobby Portis, a waiver player of the recorded page,
+# who is moved to the Bucks there: a backup of Turner, who left after 15 minutes.
+PORTIS_BOX = json.loads(json.dumps(BOX).replace("AJ Green", "Bobby Portis"))
+COCKPIT_STATUS = {
+    "mode": "shadow",
+    "adds_mode": "shadow",
+    "alerts": [],
+    "daemon": {"state": "running", "heartbeat_age_s": 1},
+    "logins": {"h2h": None, "roto": None},
+    "claude": {"used_today": 1, "cap": 20},
+    "adds": {"last_watch_pass": None, "pages": {"cap": 600}},
+}
+
+
+def on_waivers(yahoo: Yahoo) -> Yahoo:
+    url = urls.free_agents(LID)
+    assert yahoo.pages[url].count("MIA - PF,C<") == 1  # Portis's row only
+    yahoo.pages[url] = yahoo.pages[url].replace("MIA - PF,C<", "MIL - PF,C<")
+    return yahoo
+
+
+def test_a_waiver_backup_of_an_out_starter_is_worth_a_claim_in_the_summary_and_cockpit(home):
+    w = World(home)
+    w.transport.box = PORTIS_BOX
+    (d,) = w.run(on_waivers(Yahoo())).decisions
+    assert [(c.agent.yahoo_id, c.event.key) for c in d.claims] == [(PORTIS, TURNER_OUT)]
+    assert d.decision.add.yahoo_id == KUZMA  # the free agent is still the add
+    assert "Bobby Portis" not in json.dumps(w.adviser.packets)  # Claude is never offered him
+
+    w.run(on_waivers(Yahoo()), now=NOW + timedelta(minutes=15))  # listed again: shown once
+    lines = summary_lines(w.store.events(NOW - timedelta(days=1)), FDATE, WARSAW)
+    claim = "League 7: worth a claim: Bobby Portis (clears Dec 5), Myles Turner out (04:30)"
+    assert lines.count(claim) == 1
+    assert lines[-2:] == [claim, "2 watch passes, 0 Yahoo pages"]
+    folder = home / "nights" / FDATE.isoformat() / "043000"
+    (recorded,) = json.loads((folder / "result.json").read_text())["decisions"]
+    assert recorded["claims"] == [
+        {"name": "Bobby Portis", "team": "MIL", "clears": "2026-12-05", "out": "Myles Turner"}
+    ]
+
+    snap = dashboard.snapshot(w.store, COCKPIT_STATUS, NOW, WARSAW, on_ac=lambda: True)
+    (league,) = dashboard.build(snap).leagues
+    (view,) = league.claims
+    assert (view.line, view.out, view.at) == (
+        "worth a claim: Bobby Portis (clears Dec 5)",
+        "Myles Turner",
+        NOW,
+    )
+
+
+def test_nothing_about_a_waiver_player_reaches_validate_add_the_registered_pair_or_the_guard(
+    home, monkeypatch
+):
+    checked: list[str] = []
+    validate = adviser_adds.validate_add
+
+    def spying(*a, **kw):
+        checked.append(repr((a, kw)))
+        return validate(*a, **kw)
+
+    monkeypatch.setattr(adviser_adds, "validate_add", spying)
+    w = live_world(home, posts=(post(30),))
+    w.transport.box = PORTIS_BOX
+    yahoo = on_waivers(LiveYahoo())
+    result = w.run(yahoo, cfg=LIVE)
+
+    (d,) = result.decisions
+    assert [c.agent.yahoo_id for c in d.claims] == [PORTIS]  # listed for the owner
+    assert (d.outcome, d.saved) == ("saved", True)
+    (args,) = checked  # validate_add ran once, on the free agents only
+    assert "Bobby Portis" not in args and f"'{PORTIS}'" not in args
+    # The pair the session registered, all the guard lets out, and every request sent.
+    assert ("EXPECT", f"{LID} {KUZMA} {NESMITH}") in yahoo.log
+    assert not any(PORTIS in entry for _, entry in yahoo.log)
+    assert not any(PORTIS in url for _, url, _ in result.requests)
+
+
+def test_a_decision_waiting_on_spent_trend_calls_still_lists_a_waiver_player_worth_a_claim(
+    home, no_event
+):
+    w = trending(home)
+    w.run(now=EARLY)
+    (recorded,) = load_night(home / "nights", FDATE)
+    (read,) = recorded.inputs.leagues
+    players = on_waivers(Yahoo()).pages[urls.free_agents(LID)]
+    # Turner out, and the box score's Kuzma renamed off the page: Portis, a claim, is the
+    # only player on it his absence helps, so the free agents left are tonight's trends alone.
+    box = json.loads(json.dumps(PORTIS_BOX).replace("Kyle Kuzma", "Someone Else"))
+    spent = replace(
+        recorded.inputs,
+        games=(parse_boxscore(box),),
+        leagues=(replace(read, players_html=players),),
+        trends_asked=(),
+        trend_calls_left=0,
+    )
+    adviser = Adviser()
+    _, (d,) = decide_pass(spent, (), adviser, timeout_s=1)
+    assert d.decision.reason == adds_runner.TREND_CALLS_SPENT and adviser.packets == []
+    assert [c.agent.yahoo_id for c in d.claims] == [PORTIS]
+
+
+def test_a_player_the_agent_dropped_tonight_is_never_listed_back_as_worth_a_claim(home):
+    w = World(home)
+    w.transport.box = PORTIS_BOX
+    w.run(on_waivers(Yahoo()))
+    (recorded,) = load_night(home / "nights", FDATE)
+    (read,) = recorded.inputs.leagues
+    _, (listed,) = decide_pass(recorded.inputs, (), Adviser(), timeout_s=1)
+    assert [c.agent.yahoo_id for c in listed.claims] == [PORTIS]
+    # A pass's earlier drop tonight, by the name its decision recorded.
+    dropped = replace(recorded.inputs, leagues=(replace(read, dropped=("BOBBY PORTIS",)),))
+    _, (d,) = decide_pass(dropped, (), Adviser(), timeout_s=1)
+    assert d.claims == ()
+
+
+def test_a_claim_is_recorded_with_no_date_when_the_page_gave_none():
+    out = Event("starter_out", "Myles Turner", 1, "MIL", "g1", "out", ("Someone",))
+    agent = replace(make_free_agent("Someone", availability="W"), waiver_date=None)
+    assert adds_runner._claim_json(Claim(agent, out)) == {
+        "name": "Someone",
+        "team": "MIL",
+        "clears": None,
+        "out": "Myles Turner",
+    }
+
+
+def test_a_pass_lists_claims_with_the_same_league_size_cut_as_the_candidates(home, monkeypatch):
+    World(home).run()
+    (recorded,) = load_night(home / "nights", FDATE)
+    this = [earlier(f"002260010{n}", 7 - n) for n in range(3)]  # three played: a line
+    seen: dict = {}
+    real = adds_runner.claims
+
+    def listing(events, agents, **kw):
+        seen.update(kw)
+        return real(events, agents, **kw)
+
+    monkeypatch.setattr(adds_runner, "claims", listing)
+    decide_pass(recorded.inputs, this, Adviser(), timeout_s=5)
+    assert seen["pool"] == 13 * LEAGUE.num_teams
+    assert set(seen["lines"]) == {p.person_id for p in parse_boxscore(BOX).players if p.played}
