@@ -384,7 +384,8 @@ run = [
 [tasks."ci:approvals"]
 description = "CI's approvals step: posts loop:approvals merge's result as the loop:approvals commit status on the PR head (pending while it waits); success on a merge-queue commit; a push removes approved:merge first; on success, with the App's token, turns on auto-merge at the head unless the PR has a request or the repo has no auto-merge."
 # A job ends only as success or failure, and GitHub counts a skipped job as passed, so the
-# result is a commit status, which main's ruleset requires. The workflow sets EVENT, ACTION,
+# result is a commit status, which main's ruleset requires. A missing proof fails the status, not
+# the job; the job fails only when it could not do its own work. The workflow sets EVENT, ACTION,
 # PR, QUEUE_HEAD and RUN_URL.
 run = '''
 post() {
@@ -419,6 +420,10 @@ first="$(printf '%s\n' "$out" | sed -n 1p)"
 case "$code" in
   0) post "$head" success "${first:-every proof holds}" ;;
   3) post "$head" pending "$first"; exit 0 ;;
+  # A missing proof is the status's to report, not the job's: the ruleset requires the status,
+  # and a failed job only mails the owner at each step of the loop. A run that printed no
+  # verdict (a crash) still fails the job.
+  1) post "$head" failure "${first:-loop:approvals exited 1}"; [ -n "$first" ] || exit 1; exit 0 ;;
   *) post "$head" failure "${first:-loop:approvals exited $code}"; exit 1 ;;
 esac
 # Every proof holds on a ready PR (a draft returned above), so a PR made ready by hand lands with no agent
