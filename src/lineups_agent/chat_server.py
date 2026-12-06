@@ -356,7 +356,7 @@ def status() -> dict:
                 "reserve": reserve,
                 "watch_shut_out": reserve >= cap,  # the reserve leaves the watch passes no page
             }
-            sources = _sources(store, now, local)
+            sources = _sources(store, now, local, ZoneInfo(cfg.fantasy_day_tz))
             chrome = store.value(tested_chrome.VERSION_KEY)
             alerts = [
                 {
@@ -411,11 +411,13 @@ def _last_season(record: str | None) -> dict | None:
     }
 
 
-def _sources(store: StateStore, now: datetime, local: ZoneInfo) -> dict | None:
+def _sources(
+    store: StateStore, now: datetime, local: ZoneInfo, fantasy_tz: ZoneInfo
+) -> dict | None:
     """Each post source's latest line over the last week's watch passes (``adds_sources``),
     the most recently read first, each with when it was read: a pass that stopped before a
     source keeps that source's earlier line, and a ``not read`` (BBM, no add call) keeps the
-    last real read."""
+    last real read, unless it failed before the daemon's latest start (``health.as_of``)."""
     events = store.events(now - timedelta(days=7), [health.EVENT])
     if not events:
         return None
@@ -427,10 +429,15 @@ def _sources(store: StateStore, now: datetime, local: ZoneInfo) -> dict | None:
                 if old is None or health.supersedes(raw.get("status"), old[1].get("status")):
                     latest[str(raw["source"])] = (e["at"], raw)
     newest = sorted(latest.values(), key=lambda line: line[0], reverse=True)
-    return {
-        "at": events[-1]["at"].astimezone(local).isoformat(),
-        "lines": [{**raw, "at": at.astimezone(local).isoformat()} for at, raw in newest],
-    }
+    started = health.started_at(store.value(health.STARTED))
+    lines = []
+    for at, raw in newest:
+        h = health.SourceHealth.from_json(raw)
+        stood = health.as_of(h, at.astimezone(local), started, now, fantasy_tz) if h else None
+        if stood is not None and stood is not h:
+            raw = stood.to_json()  # a failure from before the restart: not read since
+        lines.append({**raw, "at": at.astimezone(local).isoformat()})
+    return {"at": events[-1]["at"].astimezone(local).isoformat(), "lines": lines}
 
 
 @mcp.tool()

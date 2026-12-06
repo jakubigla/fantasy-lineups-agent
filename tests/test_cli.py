@@ -615,6 +615,29 @@ def test_status_says_when_an_earlier_pass_read_a_source_the_last_did_not(capsys)
     ) in capsys.readouterr().out
 
 
+def test_status_counts_a_failure_from_before_the_daemons_start_as_not_read(capsys, monkeypatch):
+    from lineups_agent import chat_server as cs
+    from lineups_agent.signals import health
+    from lineups_agent.state import StateStore
+
+    tz = ZoneInfo("Europe/Warsaw")
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 6, 9, 30, tzinfo=tz))
+    x = {"source": "X", "status": "ok", "count": 1, "reason": ""}
+    down = {"source": "BBM", "status": "failed", "count": 0, "reason": "Playwright error"}
+    idle = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+    failed, last = datetime(2026, 12, 5, 10, 16, tzinfo=tz), datetime(2026, 12, 6, 0, 45, tzinfo=tz)
+    st = StateStore(paths.state_db())
+    st.log("adds_sources", {"fdate": "2026-12-05", "sources": [x, down]}, failed)
+    st.log("adds_sources", {"fdate": "2026-12-05", "sources": [x, idle]}, last)
+    st.set_value(health.STARTED, datetime(2026, 12, 5, 21, 0, tzinfo=tz).isoformat())
+    st.close()
+    assert cli.main(["status"]) == 0
+    assert (  # now 6 Dec in Los Angeles too: 10:16 was an earlier fantasy night
+        f"adds sources: last read {last.isoformat()}: X: 1 post; BBM: not read since the "
+        f"restart (last read failed at Sat 10:16: Playwright error) (read {failed.isoformat()})\n"
+    ) in capsys.readouterr().out
+
+
 def test_status_prints_how_far_last_season_has_come(capsys):
     from lineups_agent.state import StateStore
 

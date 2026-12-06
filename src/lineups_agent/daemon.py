@@ -84,6 +84,7 @@ from lineups_agent.scheduler import (
     night_of,
     plan_events,
 )
+from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.state import StateStore
 from lineups_agent.yahoo.parsers import ParseError
@@ -370,6 +371,7 @@ class Daemon:
         beats = threading.Thread(
             target=self._beat_while, args=(stop_beats,), name="heartbeat", daemon=True
         )
+        self._record_start()
         self._heartbeat()
         beats.start()
         try:
@@ -388,6 +390,12 @@ class Daemon:
             beats.join(timeout=5)
             self._caffeinate.release()
             log.info("daemon stopped")
+
+    def _record_start(self) -> None:
+        """When this run started, as a state value: a source's failure read before it is shown
+        as not read since the restart (``signals.health.as_of``). Never raises."""
+        with contextlib.suppress(Exception):
+            self._store.set_value(health.STARTED, self._now().isoformat())
 
     def _beat_while(self, stop: threading.Event) -> None:
         """The heartbeat thread: a beat when one is due, until ``stop`` is set."""

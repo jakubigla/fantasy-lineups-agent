@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -10,7 +11,15 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.events import link_posts
 from lineups_agent.models import SocialPost
 from lineups_agent.signals.bluesky import Bluesky
-from lineups_agent.signals.health import SourceHealth, first_line, report, supersedes
+from lineups_agent.signals.health import (
+    SourceHealth,
+    as_of,
+    first_line,
+    read_when,
+    report,
+    started_at,
+    supersedes,
+)
 from lineups_agent.signals.posts import X_SOURCES, PostSource, collect, x_source
 from lineups_agent.signals.social import Social, SocialSettings
 from lineups_agent.signals.x_api import XApi, XSettings
@@ -208,3 +217,70 @@ def test_a_line_recorded_before_units_counts_posts():
 )
 def test_a_not_read_line_never_takes_the_place_of_a_real_read(new, old, takes_its_place):
     assert supersedes(new, old) is takes_its_place
+
+
+# -- a failure from before the daemon's restart (#105) ----------------------------------------
+
+WARSAW, LA = ZoneInfo("Europe/Warsaw"), ZoneInfo("America/Los_Angeles")
+FAILED_AT = datetime(2026, 12, 5, 10, 16, tzinfo=WARSAW)  # fantasy date 5 Dec in LA
+STARTED = datetime(2026, 12, 5, 21, 0, 23, tzinfo=WARSAW)
+LATER = datetime(2026, 12, 6, 0, 45, tzinfo=WARSAW)  # still 5 Dec in LA
+BBM_DOWN = SourceHealth("BBM", "failed", 0, "Playwright Sync API inside the asyncio loop", "player")
+
+
+def test_a_failure_read_before_the_daemons_latest_start_is_not_read_since_the_restart():
+    stood = as_of(BBM_DOWN, FAILED_AT, STARTED, LATER, LA)
+    assert stood == SourceHealth(
+        "BBM",
+        "not read",
+        0,
+        "since the restart (last read failed at Sat 10:16: Playwright Sync API inside the "
+        "asyncio loop)",
+        "player",
+    )
+    assert stood.line == (
+        "BBM: not read since the restart (last read failed at Sat 10:16: Playwright Sync API "
+        "inside the asyncio loop)"
+    )
+    assert not stood.failing
+    gave = replace(BBM_DOWN, count=3)  # what a failed read gave is not what it gives now
+    assert as_of(gave, FAILED_AT, STARTED, LATER, LA).count == 0
+
+
+def test_a_failure_read_since_the_start_or_with_no_start_recorded_stays_failing():
+    assert as_of(BBM_DOWN, STARTED, STARTED, LATER, LA) is BBM_DOWN  # read as it started
+    assert as_of(BBM_DOWN, LATER, STARTED, LATER, LA) is BBM_DOWN
+    assert as_of(BBM_DOWN, FAILED_AT, None, LATER, LA) is BBM_DOWN
+
+
+@pytest.mark.parametrize(
+    "h",
+    [
+        SourceHealth("BBM", "off", 0, "needs login"),  # an owner step whatever the start
+        SourceHealth("X", "ok", 3),
+        SourceHealth("BBM", "not read", 0, "no add call"),
+    ],
+)
+def test_only_a_failed_line_from_before_the_start_changes(h):
+    assert as_of(h, FAILED_AT, STARTED, LATER, LA) is h
+
+
+def test_a_line_read_on_an_earlier_local_day_or_fantasy_night_names_its_day():
+    assert read_when(FAILED_AT, STARTED, LA) == "10:16"  # the same day and night
+    # Sun 01:17 in Warsaw is still 5 Dec in LA: the local day alone names it (verifier, F1)
+    assert read_when(FAILED_AT, datetime(2026, 12, 6, 1, 17, tzinfo=WARSAW), LA) == "Sat 10:16"
+    # the chat's now is UTC: 23:30 on Sat in UTC is already Sun 00:30 in Warsaw
+    assert read_when(FAILED_AT, datetime(2026, 12, 5, 23, 30, tzinfo=UTC), LA) == "Sat 10:16"
+    # Sat 08:30 in Warsaw is 4 Dec in LA, seen Sat 10:00 (5 Dec there): the night alone names it
+    early = datetime(2026, 12, 5, 8, 30, tzinfo=WARSAW)
+    assert read_when(early, datetime(2026, 12, 5, 10, 0, tzinfo=WARSAW), LA) == "Sat 08:30"
+    stood = as_of(BBM_DOWN, FAILED_AT, STARTED, datetime(2026, 12, 5, 22, 0, tzinfo=WARSAW), LA)
+    assert stood.reason.startswith("since the restart (last read failed at 10:16: ")
+
+
+@pytest.mark.parametrize(
+    ("value", "start"),
+    [(None, None), ("", None), ("someday", None), (STARTED.isoformat(), STARTED)],
+)
+def test_the_daemons_start_reads_back_from_its_state_value(value, start):
+    assert started_at(value) == start

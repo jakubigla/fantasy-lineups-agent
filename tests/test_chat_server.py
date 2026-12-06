@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from helpers import ISAAC, VUCEVIC, WCJ, nba_game, nba_line, orlando_seasons
@@ -9,6 +10,7 @@ from lineups_agent import chat_server as cs
 from lineups_agent import paths
 from lineups_agent.config import Limits
 from lineups_agent.gains_map import GainsMap, rebuild
+from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore
 from lineups_agent.state import StateStore
 
@@ -456,6 +458,47 @@ def test_status_keeps_bbms_last_real_read_over_a_pass_without_an_add_call():
     st.close()
     (line,) = cs.status()["adds"]["sources"]["lines"]
     assert line["status"] == "ok" and datetime.fromisoformat(line["at"]) == now - timedelta(hours=1)
+
+
+# A BBM failure at 10:16, the daemon restarted at 21:00, then passes without an add call (#105).
+WARSAW = ZoneInfo("Europe/Warsaw")
+BBM_DOWN = {"source": "BBM", "status": "failed", "count": 0, "reason": "Playwright error"}
+BBM_IDLE = {"source": "BBM", "status": "not read", "count": 0, "reason": "no add call"}
+BBM_LOGIN = {"source": "BBM", "status": "off", "count": 0, "reason": "needs login"}
+
+
+def restarted(monkeypatch, *passes: tuple[int, int, dict]) -> list[dict]:
+    """``status()``'s source lines after BBM passes at (hour, minute) on 5 Dec, the daemon
+    started at 21:00 and read at 00:45 on 6 Dec (5 Dec in Los Angeles)."""
+    monkeypatch.setattr(cs, "_now", lambda: datetime(2026, 12, 6, 0, 45, tzinfo=WARSAW))
+    st = StateStore(paths.state_db())
+    for hour, minute, line in passes:
+        at = datetime(2026, 12, 5, hour, minute, tzinfo=WARSAW)
+        st.log("adds_sources", {"fdate": "2026-12-05", "sources": [line]}, at)
+    st.set_value(health.STARTED, datetime(2026, 12, 5, 21, 0, tzinfo=WARSAW).isoformat())
+    st.close()
+    return cs.status()["adds"]["sources"]["lines"]
+
+
+def test_status_shows_a_failure_from_before_the_daemons_start_as_not_read_since_the_restart(
+    monkeypatch,
+):
+    (line,) = restarted(monkeypatch, (10, 16, BBM_DOWN), (12, 7, BBM_IDLE), (21, 6, BBM_IDLE))
+    assert line["status"] == "not read"
+    assert line["line"] == (
+        "BBM: not read since the restart (last read failed at Sat 10:16: Playwright error)"
+    )
+    assert datetime.fromisoformat(line["at"]) == datetime(2026, 12, 5, 10, 16, tzinfo=WARSAW)
+
+
+def test_status_keeps_a_failure_read_since_the_daemons_start_failing(monkeypatch):
+    (line,) = restarted(monkeypatch, (10, 16, BBM_IDLE), (21, 6, BBM_DOWN), (23, 45, BBM_IDLE))
+    assert {k: v for k, v in line.items() if k != "at"} == BBM_DOWN
+
+
+def test_status_keeps_a_login_needed_from_before_the_daemons_start_for_the_owner(monkeypatch):
+    (line,) = restarted(monkeypatch, (10, 16, BBM_LOGIN), (21, 6, BBM_IDLE))
+    assert {k: v for k, v in line.items() if k != "at"} == BBM_LOGIN
 
 
 def test_status_says_how_far_last_season_has_come():

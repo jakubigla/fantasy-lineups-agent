@@ -50,6 +50,7 @@ from lineups_agent.dashboard.model import (
 )
 from lineups_agent.engine.hints import Hint
 from lineups_agent.models import Backup, Beneficiaries, Gain
+from lineups_agent.signals import health
 
 ARROWS = {"sit": "↓", "start": "↑", "shift": "↔", "il": "⇄"}
 MOVE_WORDS = {"sit": "benched", "start": "started", "shift": "moved", "il": "IL swap"}
@@ -598,19 +599,21 @@ def _said(v: SourceHealthView) -> str:
     return v.health.line.removeprefix(f"{v.health.source}: ")
 
 
-def _health_source(v: SourceHealthView, now: datetime) -> str:
+def _health_source(v: SourceHealthView, cp: Cockpit) -> str:
+    """One source in the side panel, its times dated as the "Source down" card dates them."""
     h = v.health
     tone = " bad" if h.failing else ""
     carried = ", an earlier night: not read yet tonight" if v.carried else ""
     earlier = "".join(
         f'<span class="dim">Earlier: {_e(f.line)}, {_e(_passes(f.passes))}, the last at '
-        f"{_e(_when(f.last, now))}</span>"
+        f"{_e(health.read_when(f.last, cp.now, cp.fantasy_tz))}</span>"
         for f in v.earlier
     )
     return (
         f'<li class="src{tone}"><span class="who"><span class="lamp {_source_lamp(v)}" '
         f'aria-hidden="true"></span>{_e(h.source)}</span><span class="said">{_e(_said(v))}</span>'
-        f'<span class="dim">read at {_e(_when(v.at, now))}{carried}</span>{earlier}</li>'
+        f'<span class="dim">read at {_e(health.read_when(v.at, cp.now, cp.fantasy_tz))}{carried}'
+        f"</span>{earlier}</li>"
     )
 
 
@@ -681,7 +684,7 @@ def _needs_you(cp: Cockpit) -> str:
             cards.append(
                 '<div class="need need-src"><span class="need-k">Source down</span>'
                 f'<span class="need-t">{_e(v.health.source)} failing since '
-                f"{_e(_when(v.since or v.at, cp.now))}</span>"
+                f"{_e(health.read_when(v.since or v.at, cp.now, cp.fantasy_tz))}</span>"
                 f'<span class="need-s">{_e(_said(v))}</span></div>'
             )
     for lg in cp.leagues:
@@ -993,7 +996,7 @@ def _side_panel(cp: Cockpit, v: LeagueView) -> str:
     if v.roto:
         parts.append(_drop_short(v))
     if any(s.health.failing for s in cp.source_health):
-        items = "".join(_health_source(s, cp.now) for s in cp.source_health)
+        items = "".join(_health_source(s, cp) for s in cp.source_health)
         parts.append(f'<div class="box"><h2>Sources</h2><ul class="src-health">{items}</ul></div>')
     return f'<aside class="side-col" aria-label="This league tonight">{"".join(parts)}</aside>'
 
