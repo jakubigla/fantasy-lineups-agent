@@ -1389,7 +1389,7 @@ BOSTONS = {"Brandon Boston Jr.": "LAL", "Jaylen Brown": "BOS", "Mikel Brown Jr."
     [
         ("Washington: Johnson (ankle) is out tonight", WASHINGTONS, ()),
         ("Johnson is out for Washington", WASHINGTONS, ()),
-        ("Mavericks at Washington: Davis (knee) is out", WASHINGTONS, ("Anthony Davis",)),
+        ("Mavericks at Washington: Davis (knee) is out", WASHINGTONS, ()),
         ("Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ()),
         ("Mavs: Washington (ankle) is out tonight", {"P.J. Washington": "DAL"}, ()),
         (
@@ -1401,6 +1401,8 @@ BOSTONS = {"Brandon Boston Jr.": "LAL", "Jaylen Brown": "BOS", "Mikel Brown Jr."
         ("Boston: Brown (ankle) is out", BOSTONS, ()),
         ("Boston (ankle) is out tonight", BOSTONS, ()),
         ("Boston sits tonight per Coach B", BOSTONS, ()),
+        ("Dallas-Washington: Davis (knee) is out", {"P.J. Washington": "DAL"}, ()),
+        ("Mavs' Washington (ankle) is out", {"P.J. Washington": "DAL"}, ()),
     ],
 )
 def test_a_surname_that_is_a_team_name_alone_names_neither_him_nor_the_team(text, players, linked):
@@ -1421,6 +1423,53 @@ def test_a_surname_that_is_a_team_name_names_him_after_his_first_name_or_initial
     text, players, linked
 ):
     assert linked_players(text, players) == linked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mavericks at Washington: Johnson (ankle) is out",
+        "Dallas at Washington: Johnson (ankle) is out",
+        "Mavs at Washington: Johnson (ankle) is out",
+        "Mavericks-Washington preview: Johnson (ankle) is out",
+        "Dallas-Washington: Johnson (ankle) is out",
+        "Johnson (ankle) is out for Washington tonight against the Mavericks",
+    ],
+)
+def test_a_lone_team_word_surname_may_name_its_team_so_namesakes_on_both_teams_link_nobody(text):
+    assert linked_players(text, WASHINGTONS) == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "players", "linked"),
+    [
+        (
+            "Mavericks at Washington: Davis (knee) is out",
+            {"P.J. Washington": "DAL", "Anthony Davis": "DAL", "Jalen Davis": "LAL"},
+            ("Anthony Davis",),
+        ),
+        (
+            "Washington: Johnson (ankle) is out",
+            {"P.J. Washington": "DAL", "Tre Johnson": "WAS"},
+            ("Tre Johnson",),
+        ),
+        (
+            "Mavs: P. Washington and Johnson are out",
+            WASHINGTONS,
+            ("P.J. Washington", "Morez Johnson Jr."),
+        ),
+    ],
+)
+def test_a_lone_team_word_surname_blocks_no_surname_without_a_namesake_on_its_team(
+    text, players, linked
+):
+    assert linked_players(text, players) == linked
+
+
+def test_a_surname_with_a_team_word_inside_still_masks_it_against_namesakes():
+    players = {"Alan Hart-Phoenix": "MIA", "Jalen Williams": "OKC", "Mark Williams": "PHX"}
+    text = "Thunder: Hart-Phoenix and Williams start"
+    assert linked_players(text, players) == ("Jalen Williams",)
 
 
 BLACKS = {"Anthony Black": "ORL", "Leaky Black": "CHA"}
