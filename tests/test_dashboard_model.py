@@ -1613,6 +1613,38 @@ def test_a_starter_out_after_the_owners_rostered_out_keeps_him_the_owners(store)
     assert (q.team, q.yours, q.reason) == ("", False, "")
 
 
+def may_miss(player: str, team: str = "AAA") -> dict:
+    return {"kind": "may_miss", "player": player, "team": team, "reason": f"{player} may miss"}
+
+
+def test_out_tonight_lists_the_may_misses_standing_after_the_absences_the_add_calls_saw(store):
+    decision(store, "2001", "x", inputs={"events": [absent("starter_out", "Player J")]})
+    old = [may_miss("Player Gone")]
+    log(store, "adds_may_miss", {"fdate": NIGHT, "standing": old}, 1, "roto")
+    standing = [
+        may_miss("Player Q", "BBB"),
+        may_miss("player j"),  # the add calls saw him out tonight: that one stands for him
+        may_miss("Player P", "BBB"),
+        may_miss(""),  # no player: left out
+        "not an entry",
+    ]
+    log(store, "adds_may_miss", {"fdate": NIGHT, "standing": standing}, 2, "roto")
+    out = build(store).out_tonight
+    assert [(a.player, a.team, a.yours, a.may_miss) for a in out] == [
+        ("Player J", "AAA", False, False),
+        ("Player P", "BBB", False, True),
+        ("Player Q", "BBB", False, True),
+    ]
+    assert out[1].reason == "Player P may miss"
+
+
+def test_the_latest_may_miss_event_stands_even_with_none_left_or_no_night_decided(store):
+    log(store, "adds_may_miss", {"fdate": NIGHT, "standing": [may_miss("Player Q")]}, 0, "roto")
+    assert [a.player for a in build(store).out_tonight] == ["Player Q"]
+    log(store, "adds_may_miss", {"fdate": NIGHT, "standing": "not a list"}, 1, "roto")
+    assert build(store).out_tonight == ()
+
+
 def test_no_decided_night_is_no_one_out(store):
     log(store, "adds_pass", {"fdate": NIGHT, "result": "ok"}, 0, "roto")
     assert build(store).out_tonight == ()

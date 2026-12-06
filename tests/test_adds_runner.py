@@ -71,15 +71,17 @@ from lineups_agent.models import (
     Beneficiaries,
     Event,
     Gain,
+    NbaBoxScore,
     SocialPost,
     Source,
     WebRead,
     WhoGains,
 )
 from lineups_agent.runner import agent_added
-from lineups_agent.scheduler import Slate
+from lineups_agent.scheduler import Slate, fantasy_date
 from lineups_agent.signals import health
 from lineups_agent.signals.nba_history import BoxScoreStore, PastSeasonResult
+from lineups_agent.signals.nba_injuries import report_url
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore, watch_pages
 from lineups_agent.yahoo import urls
@@ -4006,3 +4008,180 @@ def test_a_pass_lists_claims_with_the_same_league_size_cut_as_the_candidates(hom
     decide_pass(recorded.inputs, this, Adviser(), timeout_s=5)
     assert seen["pool"] == 13 * LEAGUE.num_teams
     assert set(seen["lines"]) == {p.person_id for p in parse_boxscore(BOX).players if p.played}
+
+
+# --- the may_miss event, standing across nights (#147) ---------------------------------------
+
+# The morning the saved injury report was published (08:00 ET): its 07:30 slot is the latest.
+REPORT_AT = datetime(2026, 12, 6, 14, 0, tzinfo=WARSAW)
+SAVED_REPORT = report_url(datetime(2026, 12, 6, 7, 30, tzinfo=ZoneInfo("America/New_York")))
+TURNER_OUT_REPORT = (
+    "may miss his team's next games, {}; NBA injury report of 06 Dec 07:30 ET: "
+    "Out: Injury/Illness - Right MCL Sprain"
+)
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    """No NBA event tonight: a pass reads no Yahoo page, whatever the box score shows."""
+    monkeypatch.setattr(adds_runner, "detect", lambda games, history, **kw: ())
+
+
+def turner_regular(w: World) -> None:
+    """Myles Turner (MIL; the saved report lists him Out for 6 Dec) a regular of the map whose
+    backup is Mitchell Robinson, and the owner's hint that Bobby Portis gains too."""
+    entry, _ = turner_rostered_out()
+    GainsMap(w.history.path).replace([entry], {"MIL": {TURNER: "Myles Turner"}}, NOW)
+    HintStore(paths.hints_file()).add("Myles Turner", "Bobby Portis", FDATE, {})
+    w.transport.injuries = {SAVED_REPORT: INJURIES}
+
+
+def mil_game(game_id: str, tip: datetime, turner_plays: bool) -> NbaBoxScore:
+    """The recorded Bucks box score as a later game, Turner inactive unless he plays."""
+    b = parse_boxscore(BOX)
+    out = {"played": False, "minutes": 0.0, "status": "INACTIVE"}
+    players = tuple(
+        p if p.person_id != TURNER or turner_plays else replace(p, **out) for p in b.players
+    )
+    return replace(
+        b, game=replace(b.game, game_id=game_id, tip=tip.astimezone(UTC)), players=players
+    )
+
+
+def test_the_saved_report_listing_a_regular_out_gives_a_may_miss_standing_across_nights(
+    home, quiet
+):
+    """#87 acceptance 1 and 3. Reference: the report's own row (Myles Turner, MIL, Out for 6
+    Dec, Injury/Illness - Right MCL Sprain) and the box scores the test adds."""
+    w = World(home)
+    turner_regular(w)
+    first = w.run(now=REPORT_AT)
+    assert "NBA report: 65 players" in [h.line for h in first.source_health]
+    (e,) = first.may_miss
+    assert (e.kind, e.player, e.team) == ("may_miss", "Myles Turner", "MIL")
+    assert e.reason == TURNER_OUT_REPORT.format("no game missed yet")
+    assert e.beneficiaries == ("Mitchell Robinson", "Bobby Portis")
+    assert w.yahoo.log == []  # it reads no Yahoo page: nothing decides on it here
+    (recorded,) = load_night(home / "nights", fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz))
+    out = json.loads((recorded.path / "result.json").read_text())
+    assert [m["key"] for m in out["may_miss"]] == [e.key]
+
+    # The next night: the report is not read again (none published since), and his team
+    # played without him: it stands, one game missed.
+    w.history.add(mil_game("0022600400", datetime(2026, 12, 7, 1, 0, tzinfo=UTC), False))
+    second = w.run(now=REPORT_AT + timedelta(days=1))
+    (e2,) = second.may_miss
+    assert e2.key == e.key and e2.reason == TURNER_OUT_REPORT.format("1 game missed")
+    # A night he plays ends it.
+    w.history.add(mil_game("0022600401", datetime(2026, 12, 8, 1, 0, tzinfo=UTC), True))
+    assert w.run(now=REPORT_AT + timedelta(days=2)).may_miss == ()
+    assert json.loads(w.store.value(adds_runner.STANDING)) == []
+
+
+def test_fourteen_days_with_no_game_and_no_source_end_a_may_miss(home, quiet):
+    w = World(home)
+    turner_regular(w)
+    assert len(w.run(now=REPORT_AT).may_miss) == 1
+    assert len(w.run(now=REPORT_AT + timedelta(days=13)).may_miss) == 1
+    assert w.run(now=REPORT_AT + timedelta(days=14)).may_miss == ()
+
+
+IRVING = 202681  # NBA.com's person id; Dallas in the box scores of 5 Dec 2026
+IRVING_POST = (
+    "May: Kyrie Irving suffered a back contusion after diving into the stands for a loose ball. "
+    "Irving had 16 PTS on 6-19 FG in 30 MIN tonight."
+)
+
+
+def test_the_irving_post_read_as_an_underdognba_post_gives_a_may_miss(home, quiet):
+    """#87 acceptance 2. Reference: the post's text and the account list (UnderdogNBA is
+    one of ``x_filtered_accounts``)."""
+    irving = post(60, IRVING_POST)
+    w = World(home, posts=(irving,))
+    entry, _ = turner_rostered_out()
+    found = replace(entry.found, out=("Kyrie Irving",))
+    regular = replace(entry, person_id=IRVING, player="Kyrie Irving", team="DAL", found=found)
+    GainsMap(w.history.path).replace([regular], {}, NOW)
+    (e,) = w.run().may_miss
+    assert (e.player, e.team) == ("Kyrie Irving", "DAL")
+    assert e.reason == (
+        "may miss his team's next games, no game missed yet; post 60 by UnderdogNBA "
+        f'({irving.posted_at:%d %b %H:%M} UTC): "{IRVING_POST}"'
+    )
+    # The same words from an account the agent does not read raise nothing.
+    w2 = World(home / "other", posts=(replace(irving, author="someone"),))
+    GainsMap(w2.history.path).replace([regular], {}, NOW)
+    assert w2.run().may_miss == ()
+
+
+def test_the_night_summary_and_the_cockpit_show_a_may_miss_with_its_source(home, quiet):
+    w = World(home)
+    turner_regular(w)
+    w.run(now=REPORT_AT)
+    w.run(now=REPORT_AT + timedelta(minutes=17))  # unchanged: logged once
+    fdate = fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz)
+    logged = w.store.events(REPORT_AT - timedelta(days=1), [adds_runner.MAY_MISS])
+    assert len(logged) == 1
+    lines = summary_lines(w.store.events(REPORT_AT - timedelta(days=1)), fdate, WARSAW)
+    expected = TURNER_OUT_REPORT.format("no game missed yet")
+    assert f"Myles Turner (MIL) {expected}; Mitchell Robinson, Bobby Portis gain" in lines
+    snap = dashboard.snapshot(w.store, COCKPIT_STATUS, REPORT_AT, WARSAW, on_ac=lambda: True)
+    (absence,) = dashboard.build(snap).out_tonight
+    assert (absence.player, absence.team, absence.may_miss, absence.yours) == (
+        "Myles Turner",
+        "MIL",
+        True,
+        False,
+    )
+    assert absence.reason == expected
+    # The next fantasy date logs it again, so that night's summary has it too.
+    w.run(now=REPORT_AT + timedelta(days=1))
+    assert len(w.store.events(REPORT_AT - timedelta(days=1), [adds_runner.MAY_MISS])) == 2
+
+
+def test_a_starter_out_the_add_calls_saw_takes_the_may_misss_place_that_night(home, nba):
+    """Tonight's box score makes Turner a starter_out (he left early, Kyle Kuzma his backup)
+    while the report's may_miss for him stands: the night shows the starter_out the add call
+    saw, and the may_miss stays."""
+    w = World(home)
+    turner_regular(w)
+    fdate = fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz)
+    yahoo = Yahoo()
+    yahoo.pages[urls.team(LID, "5", fdate)] = yahoo.pages[TEAM_PAGE]
+    result = w.run(yahoo, now=REPORT_AT)
+    assert w.adviser.packets  # the add call saw it
+    assert any(e.kind == "starter_out" and e.player == "Myles Turner" for e in result.events)
+    assert [e.player for e in result.may_miss] == ["Myles Turner"]  # it stands
+    lines = summary_lines(w.store.events(REPORT_AT - timedelta(days=1)), fdate, WARSAW)
+    assert not any("may miss" in line for line in lines)
+    snap = dashboard.snapshot(w.store, COCKPIT_STATUS, REPORT_AT, WARSAW, on_ac=lambda: True)
+    (absence,) = dashboard.build(snap).out_tonight
+    assert not absence.may_miss and absence.reason.startswith("left early")
+
+
+def test_with_the_map_empty_or_unreadable_the_may_misses_kept_stay_as_they_are(
+    home, quiet, monkeypatch, caplog
+):
+    w = World(home)
+    turner_regular(w)
+    w.run(now=REPORT_AT)
+    kept = w.store.value(adds_runner.STANDING)
+
+    def locked(self):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(GainsMap, "all", locked)
+    assert w.run(now=REPORT_AT + timedelta(days=20)).may_miss == ()
+    assert "who-gains map unreadable (database is locked); no may_miss tonight" in caplog.text
+    monkeypatch.setattr(GainsMap, "all", lambda self: [])
+    assert w.run(now=REPORT_AT + timedelta(days=20)).may_miss == ()
+    assert w.store.value(adds_runner.STANDING) == kept
+
+
+def test_may_misses_kept_in_another_shape_are_dropped_and_the_pass_goes_on(home, quiet, caplog):
+    w = World(home)
+    turner_regular(w)
+    w.store.set_value(adds_runner.STANDING, json.dumps([{"player": "Myles Turner"}]))
+    (e,) = w.run(now=REPORT_AT).may_miss
+    assert e.player == "Myles Turner"
+    assert "may_miss state unreadable" in caplog.text

@@ -33,7 +33,10 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
 - Worth a claim: the waiver players the night's watch passes listed in a league
   (``engine.adds.claims``), each once, as first seen. The agent never claims one.
 - Out tonight: the regulars the night's add calls saw out (``starter_out``, and
-  ``rostered_out`` on the owner's roto rosters, marked his), from each decision's ``inputs``.
+  ``rostered_out`` on the owner's roto rosters, marked his), from each decision's ``inputs``;
+  then those who may miss their team's next games (``may_miss``, ``engine.may_miss``) as the
+  watch's latest ``adds_may_miss`` event left them standing, each with its source and games
+  missed, unless the add calls saw him out that night.
 - Who gains (``who_gains``): the who-gains map (``gains_map``) by NBA team, each regular with
   his top teammates by value and his position backups, and the owner's hints
   (``engine.hints``) beside them, read only; the night's absences paired with their entries.
@@ -80,6 +83,7 @@ KINDS = (
     "lineup_write_confirmed",
     "add_drop",
     health.EVENT,
+    "adds_may_miss",
 )
 ACCOUNTS = ("h2h", "roto")
 # Alerts shown in full: the ones the owner must act on (design.md, Quiet by default).
@@ -542,12 +546,14 @@ class Header:
 @dataclass(frozen=True)
 class Absence:
     """A player the night's add calls saw out: a ``starter_out``, or a ``rostered_out`` on
-    the owner's own roto roster (``yours``)."""
+    the owner's own roto roster (``yours``); or one who may miss his team's next games
+    (``may_miss``), whose reason gives its source and his games missed."""
 
     player: str
     team: str  # NBA.com's tricode
     yours: bool
     reason: str
+    may_miss: bool = False
 
 
 @dataclass(frozen=True)
@@ -705,11 +711,16 @@ def build(snap: Snapshot) -> Cockpit:
 
 def _out_tonight(events: Sequence[dict], night: date | None) -> tuple[Absence, ...]:
     """Each player out on ``night`` as the night's add calls saw him (the events in each
-    decision's ``inputs``), once: his, when any of them is a ``rostered_out``."""
+    decision's ``inputs``), once: his, when any of them is a ``rostered_out``; then each
+    ``may_miss`` the latest ``adds_may_miss`` event left standing, but one the add calls saw
+    out."""
     tonight = night.isoformat() if night else None
     found: dict[tuple[str, str], Absence] = {}
+    standing: list = []
     for e in events:
         p = e["payload"]
+        if e["kind"] == "adds_may_miss":
+            standing = p.get("standing") if isinstance(p.get("standing"), list) else []
         if e["kind"] != "adds_decision" or p.get("fdate") != tonight:
             continue
         raw = p.get("inputs") if isinstance(p.get("inputs"), dict) else {}
@@ -720,7 +731,16 @@ def _out_tonight(events: Sequence[dict], night: date | None) -> tuple[Absence, .
             key = (normalize_name(player), team)
             yours = x["kind"] == "rostered_out" or (key in found and found[key].yours)
             found[key] = Absence(player, team, yours, str(x.get("reason") or ""))
-    return tuple(sorted(found.values(), key=lambda a: (not a.yours, a.team, a.player)))
+    seen = sorted(found.values(), key=lambda a: (not a.yours, a.team, a.player))
+    more: dict[tuple[str, str], Absence] = {}
+    for x in standing:
+        if not isinstance(x, dict) or not x.get("player"):
+            continue
+        player, team = str(x["player"]), str(x.get("team") or "")
+        key = (normalize_name(player), team)
+        if key not in found:
+            more[key] = Absence(player, team, False, str(x.get("reason") or ""), may_miss=True)
+    return (*seen, *sorted(more.values(), key=lambda a: (a.team, a.player)))
 
 
 # -- leagues -------------------------------------------------------------------------------

@@ -42,6 +42,9 @@ __all__ = [
     "LeagueInfo",
     "Lineup",
     "LinkedPost",
+    "MayMiss",
+    "MissSource",
+    "MissSourceKind",
     "Move",
     "NbaBoxScore",
     "NbaGame",
@@ -65,8 +68,16 @@ __all__ = [
 ScoringKind = Literal["h2h", "roto"]
 ChoiceKind = Literal["overflow", "late_swap", "roto_margin"]
 EventKind = Literal[
-    "starter_out", "rostered_out", "returning", "lineup_change", "breakout", "trending"
+    "starter_out",
+    "rostered_out",
+    "may_miss",
+    "returning",
+    "lineup_change",
+    "breakout",
+    "trending",
 ]
+# What raised a ``may_miss`` (``engine.may_miss``): the NBA's injury report, or a post.
+MissSourceKind = Literal["report", "post"]
 Availability = Literal["FA", "W"]
 # A player's status on the NBA's official injury report (``signals/nba_injuries``).
 InjuryStatus = Literal["Out", "Doubtful", "Questionable", "Probable", "Available"]
@@ -297,7 +308,9 @@ class Event:
     Yahoo-wide add activity (``engine.trends``), where ``person_id`` is the Yahoo player id,
     ``team`` Yahoo's tricode and ``game_id`` empty; ``rostered_out``: a regular on the owner's
     roto roster whom Yahoo shows out (``engine.events.rostered_out``), where ``game_id`` is the
-    fantasy date, so it is one event a night."""
+    fantasy date, so it is one event a night; ``may_miss``: a regular who may miss his team's
+    next games (``engine.may_miss``), where ``game_id`` is the date it was first raised (UTC),
+    so it is one event for as long as it stands."""
 
     kind: EventKind
     player: str  # the NBA player the event is about
@@ -305,11 +318,11 @@ class Event:
     team: str  # tricode
     game_id: str
     reason: str  # one line for Claude and the summary
-    # Who stands to gain: his backups for ``starter_out`` and ``rostered_out``, the player
-    # himself for the other kinds. NBA names, best first, the owner's hints last.
+    # Who stands to gain: his backups for ``starter_out``, ``rostered_out`` and ``may_miss``,
+    # the player himself for the other kinds. NBA names, best first, the owner's hints last.
     beneficiaries: tuple[str, ...]
-    # ``starter_out`` and ``rostered_out``: how the backups were found, with what they did
-    # when he was out.
+    # ``starter_out``, ``rostered_out`` and ``may_miss``: how the backups were found, with
+    # what they did when he was out.
     gains: "Beneficiaries | None" = None
     # Of ``beneficiaries``, those the owner's hints name (``engine.hints``): never cut.
     hinted: tuple[str, ...] = ()
@@ -318,6 +331,33 @@ class Event:
     def key(self) -> str:
         """Stable across passes, so a later pass can tell it has seen this event."""
         return f"{self.kind}:{self.person_id}:{self.game_id}"
+
+
+@dataclass(frozen=True)
+class MissSource:
+    """What raised a ``may_miss``: the NBA's injury report (``ref`` its URL, ``text`` his
+    status and reason there) or a post (``ref`` its id, ``text`` its text, ``author`` its
+    handle)."""
+
+    kind: MissSourceKind
+    at: datetime  # aware: when the report was published, or the post posted
+    ref: str
+    text: str
+    author: str = ""
+
+
+@dataclass(frozen=True)
+class MayMiss:
+    """A regular of the who-gains map who may miss his team's next games
+    (``engine.may_miss``), as it stands across nights."""
+
+    person_id: int
+    player: str
+    team: str  # NBA.com's tricode, his team in the map
+    since: datetime  # aware: the time of the first source that raised it
+    source: MissSource  # the latest source that raised it
+    listed: bool  # a report has listed him Out or Doubtful since it was raised
+    missed: tuple[str, ...]  # the game ids of his team's final games he has missed since
 
 
 @dataclass(frozen=True)

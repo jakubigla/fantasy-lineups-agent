@@ -42,6 +42,10 @@ who-gains map, ``gains_map``) on the owner's roster whom Yahoo shows out (``OUT_
 his backups the map's entry as it stands: the learned gains and the position backups, in
 ``Beneficiaries.ordered`` order. ``with_hints`` adds the owner's hints (``engine.hints``) to both
 kinds of absence.
+
+``may_miss_events`` turns the ``may_miss``es standing (``engine.may_miss``) into events the same
+way: the map's entry, then the owner's hints, with the source and his games missed in the
+reason.
 """
 
 import re
@@ -49,7 +53,8 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import UTC, date
+from zoneinfo import ZoneInfo
 
 from lineups_agent.engine.eligibility import OUT_STATUSES
 from lineups_agent.engine.hints import Hint
@@ -65,6 +70,7 @@ from lineups_agent.models import (
     Event,
     EventKind,
     LinkedPost,
+    MayMiss,
     NbaBoxScore,
     NbaGame,
     NbaPlayerLine,
@@ -79,12 +85,15 @@ __all__ = [
     "EventThresholds",
     "detect",
     "link_posts",
+    "may_miss_events",
+    "miss_reason",
     "night_key",
     "rostered_out",
     "with_hints",
 ]
 
 ABSENCES = frozenset({"starter_out", "rostered_out"})  # the kinds whose backups gain
+_EASTERN = ZoneInfo("America/New_York")  # the injury report's own time
 
 
 def night_key(key: str) -> str:
@@ -495,6 +504,53 @@ def rostered_out(
                 team=entry.team,
                 game_id=fdate.isoformat(),
                 reason=f"out by Yahoo's status ({row.status}) on the owner's own roster",
+                beneficiaries=_plus([x.name for x in entry.found.ordered()], named),
+                gains=entry.found,
+                hinted=named,
+            )
+        )
+    return tuple(events)
+
+
+def _games(n: int) -> str:
+    return "no game missed yet" if n == 0 else f"{n} game{'s' * (n != 1)} missed"
+
+
+def miss_reason(m: MayMiss) -> str:
+    """A ``may_miss``'s line for Claude, the summary and the cockpit: its latest source (the
+    report's time, Eastern, with his status and reason there; or the post's account, id and
+    text) and his games missed."""
+    s = m.source
+    if s.kind == "report":
+        said = f"NBA injury report of {s.at.astimezone(_EASTERN):%d %b %H:%M} ET: {s.text}"
+    else:
+        text = " ".join(s.text.split())
+        said = f'post {s.ref} by {s.author} ({s.at.astimezone(UTC):%d %b %H:%M} UTC): "{text}"'
+    return f"may miss his team's next games, {_games(len(m.missed))}; {said}"
+
+
+def may_miss_events(
+    standing: Sequence[MayMiss], regulars: Sequence[WhoGains], hints: Sequence[Hint]
+) -> tuple[Event, ...]:
+    """A ``may_miss`` for each of ``standing`` (``engine.may_miss``) whose regular has an
+    entry in ``regulars`` (the who-gains map) by person and team: his backups the entry's, as
+    for a ``rostered_out``, then the owner's ``hints`` for him. Keyed by the date it was first
+    raised, so it is one event for as long as it stands."""
+    entries = {(w.person_id, w.team): w for w in regulars}
+    events: list[Event] = []
+    for m in standing:
+        entry = entries.get((m.person_id, m.team))
+        if entry is None:
+            continue
+        named = _hinted(hints, m.player, m.team)
+        events.append(
+            Event(
+                kind="may_miss",
+                player=m.player,
+                person_id=m.person_id,
+                team=m.team,
+                game_id=m.since.astimezone(UTC).date().isoformat(),
+                reason=miss_reason(m),
                 beneficiaries=_plus([x.name for x in entry.found.ordered()], named),
                 gains=entry.found,
                 hinted=named,

@@ -1,0 +1,343 @@
+"""The may_miss event (engine/may_miss.py, events.may_miss_events): raised by the injury report
+or a post, standing across nights until he plays, the report clears him, or 14 days pass.
+Players and backups are made up; the teams are NBA tricodes, as the report and box scores
+give them."""
+
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from lineups_agent.engine import may_miss
+from lineups_agent.engine.events import may_miss_events
+from lineups_agent.engine.hints import Hint
+from lineups_agent.models import (
+    Backup,
+    Beneficiaries,
+    Gain,
+    InjuryReport,
+    InjuryRow,
+    MayMiss,
+    MissSource,
+    NbaBoxScore,
+    NbaGame,
+    NbaPlayerLine,
+    SocialPost,
+    WhoGains,
+)
+
+ET = ZoneInfo("America/New_York")
+ALEX, BEN = 9001, 9002
+PUBLISHED = datetime(2026, 12, 6, 7, 30, tzinfo=ET)
+ACCOUNTS = ("UnderdogNBA", "ShamsCharania", "redrock_bball")
+URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-12-06_07_30AM.pdf"
+
+
+def gain(name: str) -> Gain:
+    return Gain(
+        9100, name, 5, 9, "medium", 9.5, 0.03, 6.0, 2.0, 1.5, 0.4, 0.2, 1.1, 0.8, 0.04, None
+    )
+
+
+def entry(pid: int = ALEX, player: str = "Alex Fakename", team: str = "MIL") -> WhoGains:
+    found = Beneficiaries(
+        (player,),
+        "learned",
+        (gain("Carl Backupson"),),
+        "learned from 5 games",
+        backups=(Backup(9200, "Dan Benchley", "C", 12.0, 0, 0),),
+    )
+    return WhoGains(pid, player, team, found, 5, 9, 4, 20, "medium")
+
+
+REGULARS = (entry(), entry(BEN, "Ben Madeup", "DAL"))
+
+
+def row(player="Alex Fakename", team="MIL", status="Out", day=6, reason="Injury - Ankle"):
+    return InjuryRow(player, team, date(2026, 12, day), status, reason)
+
+
+def report(*rows: InjuryRow, at: datetime = PUBLISHED) -> InjuryReport:
+    return InjuryReport(at, URL, rows)
+
+
+def post(text: str, at: datetime, author: str = "UnderdogNBA", source: str = "x") -> SocialPost:
+    return SocialPost(source, author, "2129087793553117328", text, "https://x.com/p", at)
+
+
+def line(pid: int, minutes: float, team: str = "MIL") -> NbaPlayerLine:
+    played = minutes > 0
+    return NbaPlayerLine(
+        pid, "x", team, True, None, "ACTIVE" if played else "INACTIVE", None, None, False,
+        played, minutes, *([0] * 13),
+    )  # fmt: skip
+
+
+def box(gid: str, tip: datetime, *players: NbaPlayerLine, status: int = 3) -> NbaBoxScore:
+    game = NbaGame(gid, status, "Final", 4, "", tip.astimezone(UTC), "MIL", "BOS")
+    return NbaBoxScore(game, players)
+
+
+def update(standing=(), *, rep=None, posts=(), games=(), now=PUBLISHED, regulars=REGULARS):
+    return may_miss.update(
+        standing, regulars, report=rep, posts=posts, accounts=ACCOUNTS, games=games, now=now
+    )
+
+
+NIGHT1 = PUBLISHED + timedelta(hours=12)  # his team's next game tips the evening after
+NIGHT2 = NIGHT1 + timedelta(days=1)
+
+
+# --- raised -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["Out", "Doubtful"])
+def test_the_report_listing_a_regular_out_or_doubtful_for_his_next_game_raises_it(status):
+    (m,) = update(rep=report(row(status=status, reason="Injury/Illness - Right MCL Sprain")))
+    assert (m.person_id, m.player, m.team) == (ALEX, "Alex Fakename", "MIL")
+    assert m.source == MissSource(
+        "report", PUBLISHED, URL, f"{status}: Injury/Illness - Right MCL Sprain"
+    )
+    assert m.since == PUBLISHED and m.listed and m.missed == ()
+
+
+@pytest.mark.parametrize("status", ["Questionable", "Probable", "Available"])
+def test_a_report_status_that_does_not_say_he_misses_raises_nothing(status):
+    assert update(rep=report(row(status=status))) == ()
+
+
+def test_only_his_teams_next_game_counts_and_only_a_regular_of_that_team():
+    rep = report(
+        row(status="Questionable", day=6),
+        row(status="Out", day=7),  # a later game
+        row(player="Ben Madeup", team="MIL"),  # a regular of DAL, not MIL
+        row(player="Ed Nobody", team="MIL"),  # no regular at all
+        row(player="Ben Madeup", team="DAL", day=8),  # DAL's next game, out
+    )
+    (m,) = update(rep=rep)
+    assert (m.player, m.team) == ("Ben Madeup", "DAL")
+
+
+IRVINGLIKE = (
+    "May: Ben Madeup suffered a back contusion after diving into the stands for a loose ball. "
+    "Madeup had 16 PTS on 6-19 FG in 30 MIN tonight."
+)
+
+
+def test_a_post_from_a_read_account_naming_a_regular_with_an_injury_word_raises_it():
+    at = datetime(2026, 12, 5, 5, 37, tzinfo=UTC)
+    (m,) = update(posts=(post(IRVINGLIKE, at),), now=at)
+    assert (m.player, m.team, m.listed) == ("Ben Madeup", "DAL", False)
+    assert m.source == MissSource("post", at, "2129087793553117328", IRVINGLIKE, "UnderdogNBA")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename (ankle) is OUT tonight",
+        "Alex Fakename won’t return with a hamstring issue",
+        "Alex Fakename left the game",
+        "Alex Fakename is day-to-day",
+        "Alex Fakename will get an MRI",
+        "Alex Fakename sprained his ankle",
+    ],
+)
+def test_each_injury_word_raises_it_whole_and_in_any_case(text):
+    assert [m.player for m in update(posts=(post(text, PUBLISHED),))] == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename is questionable tonight",
+        "Alex Fakename will play and is available",
+        "Alex Fakename worked out-of-position minutes",  # out only inside a word
+        "Alex Fakename's workout went well",
+        "Alex Fakename strainer",
+    ],
+)
+def test_a_post_without_an_injury_word_raises_nothing(text):
+    assert update(posts=(post(text, PUBLISHED),)) == ()
+
+
+@pytest.mark.parametrize(
+    "author, source",
+    [("someone_else", "x"), ("UnderdogNBA", "bluesky"), ("r/fantasybball", "reddit")],
+)
+def test_a_post_from_another_account_or_source_raises_nothing(author, source):
+    assert update(posts=(post("Alex Fakename (ankle) is out", PUBLISHED, author, source),)) == ()
+
+
+def test_a_read_account_matches_in_any_case():
+    text = "Alex Fakename (ankle) is out"
+    assert len(update(posts=(post(text, PUBLISHED, "underdognba"),))) == 1
+
+
+def test_news_he_has_already_played_through_raises_nothing():
+    played = box("g1", PUBLISHED + timedelta(hours=12), line(ALEX, 30))
+    assert update(rep=report(row()), games=(played,), now=NIGHT2) == ()
+    # A game that tipped before the news is not playing through it.
+    before = box("g0", PUBLISHED - timedelta(hours=8), line(ALEX, 30))
+    assert len(update(rep=report(row()), games=(before,))) == 1
+
+
+# --- standing -----------------------------------------------------------------------------------
+
+
+def raised() -> MayMiss:
+    (m,) = update(rep=report(row()))
+    return m
+
+
+def test_it_stands_the_next_night_with_each_game_he_missed_counted_once():
+    m = raised()
+    missed = box("g1", NIGHT1, line(ALEX, 0), line(9100, 34))
+    absent = replace(box("g2", NIGHT2), players=(line(9100, 30),))  # not in the box at all
+    earlier = box("g0", PUBLISHED - timedelta(hours=8), line(9100, 20))  # before it was raised
+    live = box("g3", NIGHT2 + timedelta(days=1), status=2)  # not final yet
+    other = replace(missed, game=replace(missed.game, game_id="g4", home="NYK", away="BOS"))
+    (after,) = update((m,), games=(missed, earlier, live, other), now=NIGHT1 + timedelta(hours=4))
+    assert after.missed == ("g1",) and after.source == m.source and after.since == m.since
+    (later,) = update((after,), games=(absent,), now=NIGHT2 + timedelta(hours=4))
+    assert later.missed == ("g1", "g2")  # counted over the nights, once each
+
+
+def test_a_night_he_plays_ends_it():
+    m = raised()
+    played = box("g1", NIGHT1, line(ALEX, 24))
+    assert update((m,), games=(played,), now=NIGHT1 + timedelta(hours=4)) == ()
+    dnp = box("g1", NIGHT1, replace(line(ALEX, 0), played=True))  # no minutes: not played
+    assert len(update((m,), games=(dnp,), now=NIGHT1 + timedelta(hours=4))) == 1
+
+
+def test_fourteen_days_without_a_source_or_a_game_end_it():
+    m = raised()
+    assert len(update((m,), now=PUBLISHED + timedelta(days=14) - timedelta(seconds=1))) == 1
+    assert update((m,), now=PUBLISHED + timedelta(days=14)) == ()
+
+
+def test_a_later_source_keeps_it_standing_from_its_own_time_with_its_first_time_kept():
+    m = raised()
+    later = PUBLISHED + timedelta(days=10)
+    (again,) = update((m,), rep=report(row(day=16), at=later), now=later)
+    assert again.since == PUBLISHED and again.source.at == later
+    assert len(update((again,), now=PUBLISHED + timedelta(days=20))) == 1
+    assert update((again,), now=later + timedelta(days=14)) == ()
+
+
+def test_an_older_source_than_the_one_it_stands_on_changes_nothing():
+    m = raised()
+    old = post("Alex Fakename (ankle) is out", PUBLISHED - timedelta(hours=2))
+    assert update((m,), posts=(old,)) == (m,)
+
+
+def test_a_report_after_a_post_marks_it_listed_and_keeps_it():
+    at = PUBLISHED - timedelta(hours=6)
+    (m,) = update(posts=(post("Alex Fakename (ankle) is out", at),), now=at)
+    assert not m.listed
+    (listed,) = update((m,), rep=report(row()))
+    assert listed.listed and listed.since == at and listed.source.kind == "report"
+
+
+@pytest.mark.parametrize("status", ["Available", "Probable"])
+def test_a_later_report_that_clears_him_ends_it(status):
+    m = raised()
+    later = PUBLISHED + timedelta(days=1)
+    assert update((m,), rep=report(row(status=status, day=7), at=later), now=later) == ()
+
+
+def test_a_later_report_that_still_has_him_questionable_keeps_it():
+    m = raised()
+    later = PUBLISHED + timedelta(days=1)
+    assert (
+        len(update((m,), rep=report(row(status="Questionable", day=7), at=later), now=later)) == 1
+    )
+
+
+def test_a_later_report_that_drops_him_after_listing_him_ends_it():
+    m = raised()
+    later = PUBLISHED + timedelta(days=1)
+    teammate = row(player="Fred Other", day=7)
+    assert update((m,), rep=report(teammate, at=later), now=later) == ()
+    # A report with no line of his team's says nothing of him.
+    elsewhere = row(player="Fred Other", team="BOS", day=7)
+    assert len(update((m,), rep=report(elsewhere, at=later), now=later)) == 1
+
+
+def test_a_report_that_never_listed_him_does_not_end_a_posts_may_miss():
+    at = PUBLISHED - timedelta(hours=6)
+    (m,) = update(posts=(post("Alex Fakename (ankle) is out", at),), now=at)
+    teammate = row(player="Fred Other")
+    assert update((m,), rep=report(teammate)) == (m,)
+
+
+def test_a_report_no_later_than_its_source_clears_nothing():
+    later = PUBLISHED + timedelta(hours=1)
+    (m,) = update(posts=(post("Alex Fakename (ankle) is out", later),), now=later)
+    assert update((m,), rep=report(row(status="Available")), now=later) == (m,)
+
+
+def test_one_no_longer_a_regular_of_that_team_ends():
+    m = raised()
+    assert update((m,), regulars=(entry(BEN, "Ben Madeup", "DAL"),)) == ()
+    traded = (entry(team="BOS"),)
+    assert update((m,), regulars=traded) == ()
+
+
+def test_the_standing_come_back_by_team_then_name():
+    rep = report(row(), row(player="Ben Madeup", team="DAL"))
+    assert [m.team for m in update(rep=rep)] == ["DAL", "MIL"]
+
+
+# --- kept in state ------------------------------------------------------------------------------
+
+
+def test_one_reads_back_from_its_json_as_it_was():
+    at = datetime(2026, 12, 5, 5, 37, tzinfo=UTC)
+    (m,) = update(posts=(post(IRVINGLIKE, at),), now=at)
+    m = replace(m, missed=("g1",))
+    assert may_miss.from_json(may_miss.to_json(m)) == m
+    assert may_miss.from_json(may_miss.to_json(raised())) == raised()
+
+
+def test_a_json_of_another_shape_is_refused():
+    raw = may_miss.to_json(raised())
+    with pytest.raises(ValueError):
+        may_miss.from_json({**raw, "source": {**raw["source"], "kind": "tweet"}})
+    with pytest.raises(KeyError):
+        may_miss.from_json({k: v for k, v in raw.items() if k != "listed"})
+
+
+# --- as events ----------------------------------------------------------------------------------
+
+
+def test_its_event_has_the_maps_backups_then_the_owners_hints_and_its_source():
+    m = replace(raised(), missed=("g1", "g2"))
+    hint = Hint(1, "Alex Fakename", "Gus Hinted", team="MIL")
+    other = Hint(2, "Alex Fakename", "Hal Elsewhere", team="BOS")
+    (e,) = may_miss_events((m,), REGULARS, (hint, other))
+    assert (e.kind, e.player, e.person_id, e.team) == ("may_miss", "Alex Fakename", ALEX, "MIL")
+    assert e.key == f"may_miss:{ALEX}:2026-12-06"
+    assert e.beneficiaries == ("Carl Backupson", "Dan Benchley", "Gus Hinted")
+    assert e.hinted == ("Gus Hinted",) and e.gains == REGULARS[0].found
+    assert e.reason == (
+        "may miss his team's next games, 2 games missed; NBA injury report of 06 Dec 07:30 ET: "
+        "Out: Injury - Ankle"
+    )
+
+
+def test_a_posts_event_names_the_post_and_a_first_game_missed():
+    at = datetime(2026, 12, 5, 5, 37, tzinfo=UTC)
+    (m,) = update(posts=(post("Ben Madeup (back)\nis out", at),), now=at)
+    (e,) = may_miss_events((replace(m, missed=("g1",)),), REGULARS, ())
+    assert e.reason == (
+        "may miss his team's next games, 1 game missed; post 2129087793553117328 by "
+        'UnderdogNBA (05 Dec 05:37 UTC): "Ben Madeup (back) is out"'
+    )
+    (fresh,) = may_miss_events((m,), REGULARS, ())
+    assert fresh.reason.startswith("may miss his team's next games, no game missed yet; ")
+
+
+def test_one_with_no_entry_in_the_map_is_no_event():
+    assert may_miss_events((raised(),), (entry(BEN, "Ben Madeup", "DAL"),), ()) == ()
