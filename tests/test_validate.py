@@ -10,8 +10,10 @@ from lineups_agent.config import AddsConfig
 from lineups_agent.engine.adds import Candidate, droppable_rows
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import (
+    NO_SECOND_SOURCE,
     NO_SOURCE,
     NO_WINDOW_SOURCE,
+    add_sources,
     check_sources,
     diff,
     form_fields,
@@ -468,21 +470,72 @@ def test_urls_are_compared_without_scheme_case_trailing_slash_or_fragment(url, n
 # --- an add judged over an absence's window (#148) -------------------------------------------
 
 WINDOW_KEY = "may_miss:9001:2026-12-05"
-SAID = MissSource("post", datetime(2026, 12, 6, 4, tzinfo=UTC), "77", "Starman out", "UnderdogNBA")
+REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-12-06_07_30AM.pdf"
+SAID = MissSource(
+    "report", datetime(2026, 12, 6, 12, 30, tzinfo=UTC), REPORT_URL, "Out: Injury/Illness - Ankle"
+)
 NEXT = (
     WindowGame("g6", date(2026, 12, 6), "BEE", True),
     WindowGame("g8", date(2026, 12, 8), "CAT", False),
 )
-WINDOW = Window(WINDOW_KEY, "Sam Starman", "MIL", NEXT, SAID)
+# The injury report lists him Out: its source alone may back an add over it.
+WINDOW = Window(WINDOW_KEY, "Sam Starman", "MIL", NEXT, SAID, listed=True)
 IN_WINDOW = (replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, NEXT),)),)
 WINDOW_PACKET = {**PACKET, "windows": [{"ref": WINDOW_KEY}, "junk"]}
-FROM_ABSENCE = Source("absence", WINDOW_KEY, "UnderdogNBA: Starman out")
+FROM_ABSENCE = Source("absence", WINDOW_KEY, "NBA injury report: Starman Out")
 
 
 def test_a_window_add_citing_its_absences_source_passes():
-    # The absence's source alone backs it: the report or the post, no other needed.
+    # The report listing him Out backs it alone, no other source needed.
     answer = _answer(sources=(FROM_ABSENCE,))
     assert _check(answer, candidates=IN_WINDOW, packet=WINDOW_PACKET) == []
+
+
+# The verifier's posts on PR #163 that say nothing of a coming absence, yet each raised a
+# may_miss under the post rule of the day: only a post says he is out.
+FALSE_POSTS = (
+    "Sam Starman can't play defense against this Knicks frontcourt",
+    "Sam Starman exited briefly with ankle soreness but returned and finished with 20 points",
+)
+
+
+def _post_only(text: str) -> tuple[Candidate, ...]:
+    said = MissSource("post", datetime(2026, 12, 6, 4, tzinfo=UTC), "77", text, "UnderdogNBA")
+    window = Window(WINDOW_KEY, "Sam Starman", "MIL", NEXT, said)  # not listed
+    return (replace(CANDIDATES[0], windows=(CandidateWindow(window, NEXT),)),)
+
+
+@pytest.mark.parametrize("text", FALSE_POSTS)
+def test_a_window_only_a_post_raised_needs_a_fetched_page_that_says_he_is_out(text):
+    post_only = _post_only(text)
+    alone = _answer(sources=(FROM_ABSENCE,))
+    assert _check(alone, candidates=post_only, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    # Another post in the packet or a projection is no second source: only a page the call
+    # fetched (or a search in it returned) is.
+    packet = {**WINDOW_PACKET, "projections": [{"ref": "w1:ros"}]}
+    other = _answer(sources=(FROM_ABSENCE, FROM_POST, Source("projection", "w1:ros", "x")))
+    assert _check(other, candidates=post_only, packet=packet) == [NO_SECOND_SOURCE]
+    invented = Source("web", "https://news.example.com/made-up", "Starman out a week")
+    unread = _answer(sources=(FROM_ABSENCE, invented), web=FETCHED)
+    assert _check(unread, candidates=post_only, packet=WINDOW_PACKET) == [NO_SECOND_SOURCE]
+    page = _answer(sources=(FROM_ABSENCE, Source("web", NEWS, "Starman out a week")), web=FETCHED)
+    assert _check(page, candidates=post_only, packet=WINDOW_PACKET) == []
+    # Without the absence's own source, the page alone is not enough either.
+    bare = _answer(sources=(Source("web", NEWS, "Starman out a week"),), web=FETCHED)
+    assert _check(bare, candidates=post_only, packet=WINDOW_PACKET) == [NO_WINDOW_SOURCE]
+
+
+def test_a_listed_window_cited_beside_a_post_only_one_needs_no_second_source():
+    raised = _post_only(FALSE_POSTS[1])[0].windows[0]
+    listed = Window("may_miss:9002:2026-12-05", "Other Star", "MIL", NEXT, SAID, listed=True)
+    both = (replace(CANDIDATES[0], windows=(raised, CandidateWindow(listed, NEXT))),)
+    packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": listed.event}]}
+    on_report = _answer(sources=(Source("absence", listed.event, "Out"),))
+    assert _check(on_report, candidates=both, packet=packet) == []
+    # Citing only the post-only one, he still needs the page.
+    assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=both, packet=packet) == [
+        NO_SECOND_SOURCE
+    ]
 
 
 def test_an_absences_source_backs_no_add_but_one_over_its_window():
@@ -552,3 +605,14 @@ def test_an_absence_source_is_verified_only_against_a_window_in_the_packet():
     sources = (FROM_ABSENCE, Source("absence", "may_miss:1:2026-12-01", "not in the packet"))
     assert [s.verified for s in check_sources(sources, WINDOW_PACKET, ())] == [True, False]
     assert [s.verified for s in check_sources(sources, PACKET, ())] == [False, False]
+
+
+def test_an_adds_absence_source_is_verified_only_for_a_window_he_has_a_game_in():
+    other = Source("absence", "may_miss:9002:2026-12-05", "Other Star out")
+    packet = {**WINDOW_PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": other.ref}]}
+    sources = (FROM_POST, FROM_ABSENCE, other)
+    marked = add_sources(sources, packet, (), IN_WINDOW[0])
+    assert [s.verified for s in marked] == [True, True, False]
+    idle = replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, ()),))
+    assert [s.verified for s in add_sources(sources, packet, (), idle)] == [True, False, False]
+    assert [s.verified for s in add_sources(sources, packet, (), None)] == [True, False, False]

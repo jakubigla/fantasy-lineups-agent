@@ -32,7 +32,7 @@ from lineups_agent.config import AddsConfig, ClaudeConfig
 from lineups_agent.engine import events as nba_events
 from lineups_agent.engine.adds import Candidate, Estimate, SeasonLine, candidates
 from lineups_agent.engine.droppable import Droppable
-from lineups_agent.engine.validate import NO_SOURCE, NO_WINDOW_SOURCE
+from lineups_agent.engine.validate import NO_SECOND_SOURCE, NO_SOURCE, NO_WINDOW_SOURCE
 from lineups_agent.engine.window import CandidateWindow, SlotPace, Window, WindowGame
 from lineups_agent.models import (
     AddAnswer,
@@ -967,12 +967,15 @@ REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-11
 REPORTED = MissSource(
     "report", datetime(2026, 11, 28, 22, 30, tzinfo=UTC), REPORT_URL, "Out: Injury/Illness - MCL"
 )
+# Made-up games: not the Bucks' real schedule after 28 Nov.
 MIL_NEXT = (
     WindowGame("g2", date(2026, 11, 30), "BOS", True),
     WindowGame("g3", date(2026, 12, 2), "NYK", False),
     WindowGame("g4", date(2026, 12, 3), "CHI", False),
 )
-TURNER_WINDOW = Window(TURNER_KEY, "Myles Turner", "MIL", MIL_NEXT, REPORTED, date(2026, 12, 4))
+TURNER_WINDOW = Window(
+    TURNER_KEY, "Myles Turner", "MIL", MIL_NEXT, REPORTED, date(2026, 12, 4), listed=True
+)
 PACE = (
     SlotPace("PG", 30, 82, 22, True),
     SlotPace("C", 20, 82, 22, False),
@@ -998,6 +1001,7 @@ def test_the_packet_frames_an_absence_over_its_window_with_his_games_gain_and_pa
                 {"date": "2026-12-03", "opponent": "CHI", "home": False},
             ],
             "returns": "2026-12-04",
+            "listed": True,
             "source": {
                 "kind": "report",
                 "at": REPORTED.at.isoformat(),
@@ -1028,11 +1032,11 @@ def test_the_packet_frames_an_absence_over_its_window_with_his_games_gain_and_pa
 def test_a_window_with_no_gain_or_pace_known_says_so_and_a_post_source_is_capped():
     (ware,) = candidates(EVENTS, FREE_AGENTS, [NOV28])
     said = MissSource("post", REPORTED.at, "9" * 300, "x" * 2000, "a" * 300)
-    window = replace(TURNER_WINDOW, source=said, returns=None)
+    window = replace(TURNER_WINDOW, source=said, returns=None, listed=False)
     ware = replace(ware, windows=(CandidateWindow(window, ()),))
     packet = build_add_packet((ware,), roster().rows[1:], False, (), NOW)
     (shown,) = packet["windows"]
-    assert shown["returns"] is None
+    assert (shown["returns"], shown["listed"]) == (None, False)
     source = shown["source"]
     assert len(source["ref"]) == len(source["author"]) == MAX_POST_FIELD_CHARS
     assert len(source["untrusted_text"]) == MAX_POST_CHARS
@@ -1058,6 +1062,37 @@ def test_an_add_over_a_window_stands_on_its_absences_source_and_its_games():
     # A page the call read backs an add, but not one judged over the window.
     news = decide(FakeAdviser(answer()), windows=windows)
     assert news.add is None and news.problems == (NO_WINDOW_SOURCE,)
+
+
+def test_an_add_over_a_window_only_a_post_raised_needs_a_page_that_says_he_is_out():
+    said = MissSource("post", REPORTED.at, "77", "Turner exited with a sore knee", "UnderdogNBA")
+    windows = {TURNER_KEY: replace(TURNER_WINDOW, source=said, listed=False)}
+    alone = decide(FakeAdviser(answer(sources=FROM_REPORT, web=())), windows=windows)
+    assert alone.add is None and alone.problems == (NO_SECOND_SOURCE,)
+    both = decide(FakeAdviser(answer(sources=(*FROM_REPORT, *FROM_NEWS))), windows=windows)
+    assert both.add == WARE and both.problems == ()
+    assert [s.verified for s in both.sources] == [True, True]
+
+
+def test_an_absence_source_of_a_window_he_has_no_game_in_is_recorded_unverified():
+    other = replace(EVENTS[0], player="Other Star", person_id=9002)
+    # Ware is out on 30 Nov, the other window's only game: no game of his in it.
+    idle = Window(other.key, "Other Star", "MIL", MIL_NEXT[:1], REPORTED, listed=True)
+    report = InjuryReport(
+        REPORTED.at,
+        REPORT_URL,
+        (InjuryRow("Kel'el Ware", "MIL", MIL_NEXT[0].day, "Out", "Injury/Illness - Ankle"),),
+    )
+    cited = (*FROM_REPORT, Cited("absence", other.key, "Other Star out"))
+    decision = decide(
+        FakeAdviser(answer(sources=cited, web=())),
+        events=(*EVENTS, other),
+        windows={TURNER_KEY: TURNER_WINDOW, other.key: idle},
+        report=report,
+    )
+    assert decision.add == WARE and decision.problems == ()
+    assert {w["ref"] for w in decision.packet["windows"]} == {TURNER_KEY, other.key}
+    assert [s.verified for s in decision.sources] == [True, False]
 
 
 def test_an_add_over_a_window_he_has_no_game_in_is_refused():

@@ -4689,5 +4689,29 @@ def test_a_starter_out_with_his_may_miss_behind_it_takes_its_place_and_its_windo
     assert d.decision.add.yahoo_id == KUZMA and d.decision.events == (starter.key,)
 
 
+def test_a_rostered_out_with_his_may_miss_behind_it_takes_its_place_and_its_window(home, quiet):
+    """Yahoo shows Turner out on the owner's roster while the report's may_miss for him
+    stands: the league decides on the rostered_out alone, judged over the may_miss's window."""
+    fdate = fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz)
+    rostered = f"rostered_out:{TURNER}:{fdate.isoformat()}"
+    said = window_answer(Source("absence", rostered, "Turner out: MCL sprain"))
+    w = World(home, adviser=Adviser(said))
+    yahoo = turner_with_kuzma(w)
+    yahoo.pages[urls.team(LID, "5", fdate)] = turner_rostered_out()[1]
+    keep_schedule(w)
+    result = w.run(yahoo, now=REPORT_AT)
+    assert [e.key for e in result.may_miss] == [TURNER_MAY_MISS]  # it stands behind it
+    packet = w.adviser.packets[-1]
+    assert [e["key"] for e in packet["events"]] == [rostered]
+    (window,) = packet["windows"]
+    assert (window["ref"], window["source"]["ref"], window["games"]) == (
+        rostered,
+        SAVED_REPORT,
+        WINDOW_DAYS,
+    )
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA and d.decision.events == (rostered,)
+
+
 def test_a_team_page_without_its_maximum_games_box_gives_no_pace():
     assert adds_runner._games_played("<html><body></body></html>") == {}

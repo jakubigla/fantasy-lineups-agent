@@ -24,7 +24,7 @@ from lineups_agent.engine.adds import (
 )
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.events import link_posts
-from lineups_agent.engine.validate import add_blocked, check_sources, validate_add
+from lineups_agent.engine.validate import add_blocked, add_sources, check_sources, validate_add
 from lineups_agent.engine.window import SlotPace, Window
 from lineups_agent.models import (
     IL_SLOTS,
@@ -237,7 +237,7 @@ def decide_add(
         answer.reason,
         events=keys,
         packet=packet,
-        sources=check_sources(answer.sources, packet, answer.web),
+        sources=add_sources(answer.sources, packet, answer.web, chosen),
         cut=cut,
         source_unchecked=not check_source,
     )

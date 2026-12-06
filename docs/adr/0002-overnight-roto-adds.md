@@ -47,9 +47,18 @@ with at most one drop, and the drop only from the owner's droppable list.
   capped, nothing is added. Doing nothing is the fallback, and no lineup is left unset because
   of this feature.
 - **An add needs a verified outside source** (#73): a post in the packet, a page the call
-  itself fetched or a search in it returned, or a projection in the packet, each checked
-  against the packet and the call's own tool log. The minutes history and Yahoo's box scores
-  and ranks are context and never count. With none, no add: "no source backs it".
+  itself fetched or a search in it returned, a projection in the packet, or an absence (#148):
+  the ref of a window in the packet, whose source is the NBA's injury report or the post that
+  says the player is out. Each is checked against the packet and the call's own tool log. The
+  minutes history and Yahoo's box scores and ranks are context and never count. With none, no
+  add: "no source backs it".
+- **An add judged over an absence's window** (#148) needs a game of the candidate's in it and
+  a verified absence source citing a window he has a game in; an absence source backs no other
+  add. It stands on that source alone only when the injury report lists the player out or
+  doubtful. A window only a post raised also needs a page the call fetched or a search in it
+  returned that says he is out (the owner's rule of 6 Dec 2026, while the post rule's
+  precision is unmeasured): "only a post says he is out, and no page the call fetched backs
+  the absence it is judged over".
 - **A guard shape tied to the validated pair.** The guard gets a new `[add_drop_post]` shape:
   roto account, own team, and the add and drop ids exactly the pair validate registered with
   the session for that one request. The add/drop confirmation page GET is allowed in its exact

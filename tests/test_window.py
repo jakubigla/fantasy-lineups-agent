@@ -121,7 +121,7 @@ def test_a_starter_out_the_report_still_lists_out_takes_the_report_as_its_source
     assert w.source == MissSource(
         "report", REPORT.published, REPORT.url, "Doubtful: Injury/Illness - Ankle"
     )
-    assert w.games == FOX_NEXT_4
+    assert (w.games, w.listed) == (FOX_NEXT_4, True)
 
 
 def test_no_window_without_a_may_miss_or_the_report_listing_him_out_for_one_of_its_games():
@@ -167,6 +167,33 @@ def test_the_report_naming_his_return_cuts_the_window_before_that_game():
         [event()], standing=[standing()], report=available, schedule=SCHEDULE, now=NOW, n=4
     ).values()
     assert (w.games, w.returns) == ((), date(2026, 12, 6))
+
+
+def test_a_return_listed_for_a_game_before_the_window_does_not_cut_it():
+    # Probable for last night's game (5 Dec, over before NOW), hurt in it, then a post: the
+    # report's row for that game names no return from this absence.
+    before = report(("Sam Starman", "FOX", 5, "Probable"))
+    (w,) = windows(
+        [event()], standing=[standing()], report=before, schedule=SCHEDULE, now=NOW, n=4
+    ).values()
+    assert (w.games, w.returns) == (FOX_NEXT_4, None)
+
+
+def test_a_window_is_listed_only_when_the_injury_report_lists_him_out_or_doubtful():
+    def one(m: MayMiss, r: InjuryReport | None = None) -> Window:
+        (w,) = windows([event()], standing=[m], report=r, schedule=SCHEDULE, now=NOW, n=4).values()
+        return w
+
+    said = MissSource("report", REPORT.published, REPORT.url, "Out: Injury/Illness - Ankle")
+    # Only a post says it: not listed, even with the report out for a game already over.
+    assert one(standing()).listed is False
+    assert one(standing(), report(("Sam Starman", "FOX", 5, "Out"))).listed is False
+    assert one(standing(), report(("Sam Starman", "FOX", 6, "Questionable"))).listed is False
+    # The report its source, a report listing him since it was raised, or the report the
+    # pass read listing him Out or Doubtful for one of its games.
+    assert one(standing(said)).listed is True
+    assert one(replace(standing(), listed=True)).listed is True
+    assert one(standing(), report(("Sam Starman", "FOX", 8, "Doubtful"))).listed is True
 
 
 def test_with_no_schedule_kept_a_window_has_no_game():

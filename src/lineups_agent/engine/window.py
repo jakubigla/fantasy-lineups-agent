@@ -9,6 +9,12 @@ on or after its first game the report lists him ``Available`` or ``Probable`` fo
 names his return. Game dates are Eastern, as the report's are. A candidate's games in it
 (``his_games``) are those the report does not list him ``Out`` or ``Doubtful`` for.
 
+A window is ``listed`` when the NBA's injury report lists him ``Out`` or ``Doubtful``: its
+source is the report, a report has listed him since his ``may_miss`` was raised
+(``MayMiss.listed``), or the report the pass read lists him so for one of its games. One raised
+only by a post is not: an add over it needs a second source that says he is out (#148, the
+owner's rule; ``validate.validate_add``).
+
 ``slot_paces`` gives the league's games-played pace per slot type against its Max Games Played
 (the team page's Maximum Games box), as the roto planner reads it (``roto.slot_pace``); a slot
 type over pace counts a candidate's games there at none (``counted``).
@@ -71,6 +77,7 @@ class Window:
     games: tuple[WindowGame, ...]  # his team's next games, by tip
     source: MissSource  # what says he is out: the report or the post
     returns: date | None = None  # the game date the report lists him back for, if any
+    listed: bool = False  # the injury report lists him Out or Doubtful, not only a post
 
 
 @dataclass(frozen=True)
@@ -150,9 +157,11 @@ def windows(
         listed = next((r for r in rows if r.status in MISSES_GAME and r.game_date in days), None)
         if miss is not None:
             source = miss.source
+            on_report = miss.listed or source.kind == "report" or listed is not None
         elif e.kind == "starter_out" and listed is not None and report is not None:
             text = f"{listed.status}: {listed.reason}"
             source = MissSource("report", report.published, report.url, text)
+            on_report = True
         else:
             continue
         back = min(
@@ -162,7 +171,7 @@ def windows(
         kept = tuple(
             _game(g, e.team) for g, d in zip(games, days, strict=True) if not back or d < back
         )
-        found[e.key] = Window(e.key, e.player, e.team, kept, source, back)
+        found[e.key] = Window(e.key, e.player, e.team, kept, source, back, on_report)
     return found
 
 

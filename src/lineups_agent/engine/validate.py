@@ -24,9 +24,11 @@ from lineups_agent.models import (
 )
 
 __all__ = [
+    "NO_SECOND_SOURCE",
     "NO_SOURCE",
     "NO_WINDOW_SOURCE",
     "add_blocked",
+    "add_sources",
     "check_sources",
     "diff",
     "form_fields",
@@ -37,6 +39,9 @@ __all__ = [
 
 NO_SOURCE = "no source backs it"
 NO_WINDOW_SOURCE = "no source of the absence it is judged over (the report or the post) backs it"
+NO_SECOND_SOURCE = (
+    "only a post says he is out, and no page the call fetched backs the absence it is judged over"
+)
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -191,6 +196,27 @@ def check_sources(
     return tuple(replace(s, verified=verified(s)) for s in sources)
 
 
+def _played(candidate: Candidate | None) -> set[str]:
+    """The windows (event keys) ``candidate`` has a game in."""
+    spans = candidate.windows if candidate is not None else ()
+    return {w.window.event for w in spans if w.games}
+
+
+def add_sources(
+    sources: Sequence[Source],
+    packet: Mapping,
+    web: Sequence[WebRead],
+    candidate: Candidate | None,
+) -> tuple[Source, ...]:
+    """``check_sources`` for an add of ``candidate``: an ``absence`` source is verified only
+    when it cites a window he has a game in. Another absence's source backs nothing of his."""
+    played = _played(candidate)
+    return tuple(
+        s if s.kind != "absence" or s.ref in played else replace(s, verified=False)
+        for s in check_sources(sources, packet, web)
+    )
+
+
 def validate_add(
     answer: AddAnswer,
     league: LeagueInfo,
@@ -217,7 +243,11 @@ def validate_add(
     An add whose candidate gains in an absence's window (``Candidate.windows``, #148) is judged
     over it: he must have a game in one of them, and, with a packet, a verified ``absence``
     source must cite one he has a game in (``NO_WINDOW_SOURCE``), on top of every other check.
-    An ``absence`` source backs no other add: for ``NO_SOURCE`` it counts only so.
+    An ``absence`` source backs no other add: for ``NO_SOURCE`` it counts only so
+    (``add_sources``). It stands alone only for a window the NBA's injury report lists him
+    ``Out`` or ``Doubtful`` for (``Window.listed``); one only a post raised also needs a
+    verified ``web`` source, a page the call fetched or a search in it returned, that says he
+    is out (``NO_SECOND_SOURCE``; the owner's rule on #148).
 
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
@@ -245,17 +275,22 @@ def validate_add(
         problems.append(f"add {add} is already on the roster")
     chosen = next((c for c in candidates if c.agent.yahoo_id == add), None)
     spans = chosen.windows if chosen is not None else ()
-    played = {w.window.event for w in spans if w.games}
-    cited = check_sources(answer.sources, packet, answer.web) if packet is not None else ()
-    # An absence's source backs only an add judged over its window, never another candidate.
-    backing = [s for s in cited if s.verified and (s.kind != "absence" or s.ref in played)]
+    played = _played(chosen)
+    cited = add_sources(answer.sources, packet, answer.web, chosen) if packet is not None else ()
+    backing = [s for s in cited if s.verified]
+    absences = {s.ref for s in backing if s.kind == "absence"}
     if packet is not None and not backing:
         problems.append(NO_SOURCE)
     if spans and not played:
         outs = ", ".join(f"{w.window.out}'s" for w in spans)
         problems.append(f"add {add} has no game in the window of {outs} absence")
-    elif played and packet is not None and not any(s.kind == "absence" for s in backing):
+    elif played and packet is not None and not absences:
         problems.append(NO_WINDOW_SOURCE)
+    elif played and packet is not None:
+        # Only a post says he is out: a page the call fetched must say so too.
+        listed = any(w.window.listed for w in spans if w.window.event in absences)
+        if not listed and not any(s.kind == "web" for s in backing):
+            problems.append(NO_SECOND_SOURCE)
 
     drop = answer.drop_id
     if drop is None:
