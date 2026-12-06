@@ -89,6 +89,7 @@ __all__ = [
     "miss_reason",
     "night_key",
     "rostered_out",
+    "team_city",
     "with_hints",
 ]
 
@@ -765,6 +766,13 @@ _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 def _team(tricode: str) -> str:
     code = tricode.strip().upper()
     return _TEAM_SPELLINGS.get(code, code)
+
+
+def team_city(tricode: str) -> str:
+    """The team's city as a post writes it ("Milwaukee", "Los Angeles"), which names it to
+    ``link_posts``; "" for a tricode of no team."""
+    names = _TEAMS.get(_team(tricode))
+    return names[0].title() if names else ""
 
 
 @dataclass(frozen=True)

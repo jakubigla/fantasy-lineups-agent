@@ -9,9 +9,12 @@ when
   earliest game date the report holds for his team; or
 - an X post from one of the accounts the agent reads (``[adds] x_accounts`` and
   ``x_filtered_accounts``) names him (``events.link_posts``: his full name, or a surname the
-  post's team makes his) and says it of him: a sentence (or line) of the post that names him
-  holds one of ``INJURY_WORDS`` and none of ``PLAYS_WORDS``. "Starters: A, B. C out." raises
-  only C; "A (ankle sprain) will play Saturday." raises nobody.
+  post's team makes his) and says it of him: his part of a sentence (or line) of the post
+  (``_says_out``: cut at commas and before ``PART_WORDS``) holds one of ``INJURY_WORDS``,
+  or a plays word negated ("not available", "won't play"), and none of ``PLAYS_WORDS``.
+  "Starters: A, B. C out." raises only C; "A starts with B out" only B; "A (ankle sprain)
+  will play Saturday.", "A not listed on injury report" and "A fouled out" (``IDIOMS``)
+  nobody.
 
 A source raises him only if he has not played (a box score line with minutes) in a game that
 tipped after it: news he has already played through raises nothing. One pass's sources count
@@ -41,7 +44,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from lineups_agent.engine.events import link_posts
+from lineups_agent.engine.events import link_posts, team_city
 from lineups_agent.models import (
     InjuryReport,
     InjuryRow,
@@ -56,7 +59,9 @@ from lineups_agent.names import normalize_name
 
 __all__ = [
     "DAYS",
+    "IDIOMS",
     "INJURY_WORDS",
+    "PART_WORDS",
     "PLAYS_WORDS",
     "from_json",
     "still_standing",
@@ -107,31 +112,139 @@ PLAYS_WORDS = (
 )
 
 
-def _words(words: Sequence[str]) -> re.Pattern[str]:
-    alternatives = "|".join(re.escape(w) for w in words)
+# Words that start a part of a sentence of its own: "A starts with B out" says B is out, not A.
+PART_WORDS = (
+    "with",
+    "while",
+    "so",
+    "if",
+    "when",
+    "after",
+    "but",
+    "because",
+    "since",
+    "until",
+    "though",
+    "although",
+)
+# Phrases where "out" says nothing of him missing a game ("fouled out in 18 minutes", "last
+# time out", "busted out of his slump"): read as no word at all.
+IDIOMS = (
+    "fouled out",
+    "foul out",
+    "fouls out",
+    "time out",
+    "plays out",
+    "busted out",
+    "broke out",
+    "out of his",
+    "streamed out",
+    "stretching it out",
+)
+
+
+def _words(words: Sequence[str]) -> str:
+    return "|".join(re.escape(w).replace(r"\ ", r"\s+") for w in words)
+
+
+def _whole(alternatives: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w'-])(?:{alternatives})(?![\w'-])", re.IGNORECASE)
 
 
-_INJURY = _words(INJURY_WORDS)
-_PLAYS = _words(PLAYS_WORDS)
-# A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr.",
-# "vs." or a capital initial ("P.J. Washington").
-_SENTENCE = re.compile(r"(?<!\bJr)(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
+_INJURY = _whole(_words(INJURY_WORDS))
+_PLAYS = _whole(_words(PLAYS_WORDS))
+_IDIOM = _whole(_words(IDIOMS))
+_SUBORDINATE = _words(PART_WORDS)
+# Off the injury report, he plays: "(ankle) not listed on injury report for Sunday".
+_CLEARED = _whole(r"(?:not\s+(?:listed\s+)?on|off|removed\s+from)\s+(?:the\s+)?injury\s+report")
+_REPORT = _whole(r"injury\s+report")  # the report itself names no injury
+# A word that he plays, negated, says he is out: "not available", "will not be available",
+# "won't play", "is not expected to play".
+_NEGATED = _whole(
+    rf"(?:not|never|won't|can't|cannot|isn't)\s+(?:be\s+)?(?:play|playing|{_words(PLAYS_WORDS)})"
+)
+_CUT = re.compile(rf"(?<![\w'-])(?=(?:{_SUBORDINATE})(?![\w'-]))", re.IGNORECASE)
+_LEADS = re.compile(rf"\s*(?:{_SUBORDINATE})(?![\w'-])", re.IGNORECASE)
+# A part that starts with a capitalised word, after one of those or not, is about a person or
+# team it names: one the map lacks when it names no regular ("A (ankle) out, Fred Other (knee)
+# probable", "A gains if Fred is out").
+_ANOTHER = re.compile(rf"\s*(?:(?i:{_SUBORDINATE})\s+|(?!(?i:{_SUBORDINATE})(?![\w'-])))[A-Z]")
+_ASIDE = re.compile(r"\([^)]*\)")  # "(ankle)"
+# A word in lower case, other than those of a list or a name: a part without one is a name.
+_PLAIN_WORD = re.compile(r"(?<![\w'])(?!(?:and|jr)(?![\w'-]))[a-z]")
+# A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
+# case), "vs." or a capital initial ("P.J. Washington").
+_SENTENCE = re.compile(r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])[.!?;]\s+|\n+")
 
 
-def _says_out(text: str, player: str) -> bool:
-    """Whether a sentence of ``text`` that names ``player`` (his full name, or his surname: the
-    post as a whole has already named him) holds an injury word and no word that he plays."""
-    name = normalize_name(player).split()
-    while len(name) > 1 and name[-1] in {"jr", "sr", "ii", "iii", "iv"}:
-        name.pop()
-    surname = f" {name[-1]} "
-    for sentence in _SENTENCE.split(text.replace("’", "'")):
-        if surname not in f" {normalize_name(sentence)} ":
-            continue
-        if _INJURY.search(sentence) and not _PLAYS.search(sentence):
-            return True
-    return False
+def _status(text: str) -> str:
+    """``text`` with its phrases read as the words they mean: a clearance as "cleared to play",
+    the report's name as "report", a negated plays word as "out", an idiom as nothing."""
+    text = _CLEARED.sub(" cleared to play ", text)
+    text = _REPORT.sub(" report ", text)
+    text = _NEGATED.sub(" out ", text)
+    return _IDIOM.sub(" ", text)
+
+
+def _says(text: str) -> bool | None:
+    """True when ``text`` (read by ``_status``) says he is out: an injury word and no plays
+    word; False when it says he plays, or holds no injury word; None when it holds neither."""
+    if _PLAYS.search(text):
+        return False
+    return True if _INJURY.search(text) else None
+
+
+def _named(post: SocialPost, clause: str, players: Mapping[str, str]) -> tuple[str, ...]:
+    """Those of ``players`` that ``clause`` names, each as ``link_posts`` reads it with his
+    team named (the post as a whole has named him already): "Fakename (ankle) out vs.
+    Boston" names Alex Fakename of the Bucks, "Bo Fakename" never does."""
+    return tuple(
+        name
+        for name, team in players.items()
+        if link_posts([replace(post, text=f"{clause}\n{team_city(team)}")], {name: team})
+    )
+
+
+def _parts(sentence: str) -> list[str]:
+    """``sentence`` cut at each comma, and before each word that starts a part of its own."""
+    return [p for clause in sentence.split(",") for p in _CUT.split(clause) if p.strip()]
+
+
+def _says_out(post: SocialPost, players: Mapping[str, str]) -> set[str]:
+    """Those of ``players`` (the post names each; name to team) a sentence of the post says
+    are out.
+
+    A sentence is cut into parts at commas and before "with", "while", "so", "if", "when",
+    "after", "but" and the like. Each part is the player it names (``_named``); one that names
+    none is the player the last part before it named (the first named player's before any),
+    or nobody's when it starts with a capitalised word, as a part about another player
+    does. His parts say he is out when they hold an injury word and no plays word. When
+    they hold neither and are only his name, an item of a list ("Out: A, B"), the rest of the
+    sentence decides, less the parts "with", "while" and the like start that name another
+    player. "Starters: A, B. C out." says C; "A (ankle) out, B (knee) probable" says A; "A
+    starts with B out" and "A, with B out" say B; "A (ankle sprain) will play" says nobody."""
+    out: set[str] = set()
+    for sentence in _SENTENCE.split(post.text.replace("’", "'")):
+        parts = _parts(sentence)
+        named = [_named(post, p, players) for p in parts]
+        who = next((n for n in named if n), ())
+        mine: dict[str, list[str]] = {}
+        for part, names in zip(parts, named, strict=True):
+            who = names or (() if _ANOTHER.match(part) else who)
+            for name in who:
+                mine.setdefault(name, []).append(part)
+        for name, own in mine.items():
+            said = _says(_status(", ".join(own)))
+            if said is None and not _PLAIN_WORD.search(_ASIDE.sub(" ", " ".join(own))):
+                rest = [
+                    p
+                    for p, names in zip(parts, named, strict=True)
+                    if not (names and name not in names and _LEADS.match(p))
+                ]
+                said = _says(_status(", ".join(rest)))
+            if said:
+                out.add(name)
+    return out
 
 
 def _next_game(report: InjuryReport) -> dict[str, list[InjuryRow]]:
@@ -186,13 +299,14 @@ def _raised(
     news = [p for p in posts if p.source == "x" and p.author.lower() in handles]
     by_name = {normalize_name(e.player): e for e in regulars.values()}
     named = {e.player: e.team for e in regulars.values()}
-    # ponytail: one sentence naming two regulars and an injury word raises both ("A starts
-    # with B out"); a rule over the words between name and injury if it raises the wrong one.
+    # ponytail: one part naming two regulars and an injury word raises both ("A replaces B
+    # (ankle) tonight"), and an injury word his part uses of no game ("his short games came
+    # in foul trouble or injury") raises him; a rule over the words between name and injury
+    # if one raises the wrong player.
     for linked in link_posts(news, named):
         p = linked.post
-        for name in linked.players:
-            if not _says_out(p.text, name):
-                continue
+        his = {name: named[name] for name in linked.players}
+        for name in sorted(_says_out(p, his)):
             source = MissSource("post", p.posted_at, p.post_id, p.text, p.author)
             found.append((by_name[normalize_name(name)], source))
     return found

@@ -460,3 +460,113 @@ def test_a_source_at_the_time_of_the_report_that_ended_it_stays_ended():
     found = update((raised(),), rep=report(row(status="Available"), at=later), now=later)
     same = post("Alex Fakename (ankle) is out", later)
     assert may_miss.still_standing(update(found, posts=(same,), now=later)) == ()
+
+
+# --- the sentence rule: whose sentence, and what it says ----------------------------------------
+
+MIL2 = (REGULARS[0], entry(BEN, "Ben Madeup", "MIL"))
+
+
+def said(text: str, regulars=MIL2) -> list[str]:
+    return [m.player for m in update(posts=(post(text, PUBLISHED),), regulars=regulars)]
+
+
+@pytest.mark.parametrize("word", may_miss.PLAYS_WORDS)
+def test_each_plays_word_says_he_plays_whatever_injury_the_sentence_names(word):
+    assert said(f"Alex Fakename (ankle sprain) {word} Saturday") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename (calf strain) is not available tonight.",
+        "Alex Fakename (calf) will not be available Saturday.",
+        "Alex Fakename won't play Saturday",
+        "Alex Fakename will not play Saturday",
+        "Alex Fakename can't play tonight",
+        "Alex Fakename cannot play tonight",
+        "Alex Fakename isn't playing tonight",
+        "Alex Fakename is never expected to play again this season",
+    ],
+)
+def test_a_negated_plays_word_says_he_is_out(text):
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "not listed on injury report",
+        "not on injury report",
+        "not on the injury report",
+        "off the injury report",
+        "removed from the injury report",
+    ],
+)
+def test_off_the_injury_report_he_plays(phrase):
+    assert said(f"Alex Fakename (ankle sprain) {phrase} for Sunday.") == []
+
+
+def test_the_injury_reports_name_names_no_injury():
+    assert said("Bucks injury report: Alex Fakename (ankle) questionable") == []
+
+
+@pytest.mark.parametrize("idiom", may_miss.IDIOMS)
+def test_an_idioms_out_says_nothing(idiom):
+    assert said(f"Alex Fakename {idiom} again") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename will play tonight. Bo Fakename (ankle) is out.",  # another Fakename
+        "Alex Fakename will play. Alan Fakename (ankle) is out.",  # his first name's initial
+        "Alex Fakename will play. Smith-Fakename (ankle) is out",  # a longer surname
+    ],
+)
+def test_a_sentence_naming_another_player_of_his_surname_is_not_his(text):
+    assert said(text, REGULARS) == []
+
+
+def test_a_possessive_names_him():
+    assert said("Alex Fakename's ankle sprain will keep him out Saturday.") == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text", ["BEN MADEUP JR. OUT TONIGHT (KNEE)", "Ben Madeup jr. (knee) is out"]
+)
+def test_a_suffix_in_any_case_does_not_end_his_sentence(text):
+    regulars = (REGULARS[0], entry(BEN, "Ben Madeup Jr.", "MIL"))
+    assert said(text, regulars) == ["Ben Madeup Jr."]
+
+
+@pytest.mark.parametrize(
+    "text, raised_",
+    [
+        ("Bucks: Alex Fakename (ankle) out, Ben Madeup (knee) probable.", ["Alex Fakename"]),
+        ("Bucks: Alex Fakename (ankle) - OUT, Ben Madeup (knee) - available", ["Alex Fakename"]),
+        ("Alex Fakename is out, Ben Madeup is a fringe stream", ["Alex Fakename"]),
+        ("Out tonight: Alex Fakename, Ben Madeup", ["Alex Fakename", "Ben Madeup"]),
+        ("Out: Fred Other, Alex Fakename and Ben Madeup", ["Alex Fakename", "Ben Madeup"]),
+        ("Out: Fred Other (knee), Alex Fakename (ankle)", ["Alex Fakename"]),
+        ("Alex Fakename, who sprained his ankle Friday, will sit", ["Alex Fakename"]),
+        ("sidelined again, Alex Fakename (ankle) misses Saturday", ["Alex Fakename"]),
+        ("Alex Fakename (ankle) out, Fred Other (knee) probable", ["Alex Fakename"]),
+        ("Ben Madeup gets a boost if Fred Other is out", []),
+        ("Maybe Ben Madeup with Alex Fakename out", ["Alex Fakename"]),
+        ("Bucks play Saturday with Alex Fakename (ankle) ruled out", ["Alex Fakename"]),
+        ("Alex Fakename will sit, with an ankle sprain", ["Alex Fakename"]),
+    ],
+)
+def test_each_player_of_a_sentence_has_his_own_part_of_it(text, raised_):
+    assert said(text) == raised_
+
+
+def test_a_suffix_in_lower_case_still_leaves_his_part_only_his_name():
+    regulars = (REGULARS[0], entry(BEN, "Ben Madeup Jr.", "MIL"))
+    assert said("Out: Fred Other, Ben Madeup jr.", regulars) == ["Ben Madeup Jr."]
+
+
+@pytest.mark.parametrize("word", may_miss.PART_WORDS)
+def test_a_part_starting_with_a_word_of_its_own_is_the_player_it_names(word):
+    assert said(f"Ben Madeup is a hold {word} Alex Fakename (ankle) is out") == ["Alex Fakename"]
