@@ -564,7 +564,9 @@ def _trend_from(raw: dict) -> TrendPlayer:
 
 
 def _droppable_from(raw: dict) -> Droppable:
-    return Droppable(**{**raw, "until": _day(raw["until"])})
+    return Droppable(
+        **{**raw, "until": _day(raw["until"]), "shows_from": _day(raw.get("shows_from"))}
+    )
 
 
 def _answer_json(answer: AddAnswer | NoAnswer) -> dict:
@@ -1564,7 +1566,7 @@ class AddsWatcher:
         """Droppable upkeep after a whole-roster read: retire who left the team. Never
         raises: a broken droppable file must not stop a pass."""
         try:
-            gone = self._droppable.retire(league.league_id, [r.name for r in page.rows])
+            gone = self._droppable.retire(league.league_id, [r.name for r in page.rows], page.date)
         except Exception as e:  # noqa: BLE001 - upkeep is best effort
             log.warning("droppable upkeep failed for %s: %s", league.league_id, e)
             return

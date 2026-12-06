@@ -87,7 +87,7 @@ class LiveWriter:
         if not result.saved:
             return Written(f"not saved: {result.problem}", sent=True)
         try:
-            self._droppable.mark_agent_added(lid, add.name)
+            self._droppable.mark_agent_added(lid, add.name, on)
         except Exception as exc:  # noqa: BLE001 - the save stands; the owner can list him
             log.warning("adds: could not list %s as droppable in %s: %s", add.name, lid, exc)
         return Written("saved", sent=True, saved=True)

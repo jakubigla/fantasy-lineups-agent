@@ -1529,6 +1529,17 @@ def test_lineup_passes_retire_droppable_players_who_left_the_team(make, tmp_path
     assert retired["payload"]["player"] == "Gone Player"
 
 
+def test_a_lineup_pass_read_before_an_agent_add_shows_keeps_him_listed(make, tmp_path):
+    # A Daily-Tomorrow league: the add shows on the next day's page, not on FD's (#135).
+    store = DroppableStore(tmp_path / "d.json")
+    store.mark_agent_added("83009", "Added Today", FD + timedelta(days=1))
+    h = make(dt(2026, 11, 25, 13, 0), droppable=store)
+    h.roster_rows["83009"] = ["Stays"]
+    h.run(dt(2026, 11, 25, 13, 5))
+    assert [e.player for e in store.all(FD)] == ["Added Today"]
+    assert h.events("droppable_retired") == []
+
+
 # --- a watch pass never holds up a lineup check ----------------------------------------------
 
 

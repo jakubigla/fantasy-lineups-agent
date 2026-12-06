@@ -1008,7 +1008,7 @@ def test_a_recording_names_no_league(home):
 def test_a_watch_pass_retires_a_listed_player_who_left_the_team(home):
     w = World(home)
     w.droppable.add(LID, "Gone Player", FDATE)
-    w.droppable.retire(LID, ["Gone Player"])  # seen on the roster once
+    w.droppable.retire(LID, ["Gone Player"], FDATE)  # seen on the roster once
     w.run()
     assert [e.player for e in w.droppable.all(FDATE)] == ["Aaron Nesmith"]
     retired = w.store.events(NOW - timedelta(days=1), ["droppable_retired"])
@@ -1117,7 +1117,9 @@ def test_the_lock_serialises_the_daemon_and_the_plugin(home):
     plugin.add(LID, "First", FDATE)
     done = threading.Event()
     with plugin._locked():
-        t = threading.Thread(target=lambda: (daemon.mark_agent_added(LID, "Added"), done.set()))
+        t = threading.Thread(
+            target=lambda: (daemon.mark_agent_added(LID, "Added", FDATE), done.set())
+        )
         t.start()
         assert not done.wait(0.3)
         entries, next_id = plugin._load()
@@ -1740,6 +1742,26 @@ def test_a_weekly_league_is_never_saved(home):
     (d,) = result.decisions
     assert (d.outcome, d.sent) == ("not sent: the league changes rosters weekly", False)
     assert not any(m == "SUBMIT" for m, _ in yahoo.log)
+
+
+def test_a_kept_add_in_a_tomorrow_league_stays_listed_through_todays_read(home):
+    # Roster changes take effect tomorrow: today's team page, read again by the next pass,
+    # can't show the added player yet, so it must not retire him (#135).
+    tomorrow = replace(LEAGUE, deadline="tomorrow")
+    w = live_world(home)
+    yahoo = LiveYahoo()
+    first = w.run(yahoo, cfg=LIVE, opener=Opener(yahoo, leagues=(tomorrow,)))
+    assert first.decisions[0].outcome == "saved"
+    assert ("SUBMIT", f"{LID}/5 {FDATE + timedelta(days=1)}") in yahoo.log
+    (listed,) = [e for e in w.droppable.all(FDATE) if e.player == "Kyle Kuzma"]
+    assert (listed.added_by, listed.shows_from) == ("agent", FDATE + timedelta(days=1))
+    again = LiveYahoo()
+    w.run(again, cfg=LIVE, opener=Opener(again, leagues=(tomorrow,)), now=NOW + timedelta(hours=1))
+    assert ("GET", urls.team(LID, "5", FDATE)) in again.log  # today's page, without him
+    assert [e.player for e in w.droppable.all(FDATE) if e.player == "Kyle Kuzma"] == ["Kyle Kuzma"]
+    last = load_night(home / "nights", FDATE)[-1]  # the recording keeps the day he shows
+    (recorded,) = [e for e in last.inputs.droppable if e.player == "Kyle Kuzma"]
+    assert recorded.shows_from == FDATE + timedelta(days=1)
 
 
 def test_a_kept_save_stands_when_the_droppable_list_or_the_counter_fails(home, monkeypatch):

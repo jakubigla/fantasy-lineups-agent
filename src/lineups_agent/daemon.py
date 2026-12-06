@@ -879,7 +879,8 @@ class Daemon:
     def _roster_seen(self, league: LeagueInfo, page: TeamPage) -> None:
         """Droppable upkeep on every team page a lineup pass reads."""
         assert self._droppable is not None
-        for entry in self._droppable.retire(league.league_id, [r.name for r in page.rows]):
+        rows = [r.name for r in page.rows]
+        for entry in self._droppable.retire(league.league_id, rows, page.date):
             self._log(
                 "droppable_retired",
                 {"league": league.league_id, "player": entry.player, "id": entry.id},
