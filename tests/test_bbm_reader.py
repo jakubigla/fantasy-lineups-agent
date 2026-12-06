@@ -24,6 +24,7 @@ from lineups_agent.bbm.reader import (
 from lineups_agent.bbm.source import BbmStateError
 from lineups_agent.browser.session import BrowserBusy, NeedsLogin, PageBudgetExceeded
 from lineups_agent.models import BbmProjections
+from lineups_agent.signals import health
 from lineups_agent.state import StateStore
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bbm"
@@ -250,6 +251,48 @@ def test_a_read_that_fails_now_reports_its_own_status_over_a_remembered_one(stor
     bbm.enter, bbm.fail = BrowserBusy(), {}
     read = reader(store, bbm, now=NOW + timedelta(minutes=10))
     assert read() is None and read.status == "could not read BBM: browser busy in another session"
+
+
+def test_a_failure_kept_from_before_a_restart_is_read_again(store, monkeypatch):
+    # The owner ships a parser fix for a changed BBM layout and restarts the daemon: the next
+    # add call tries the fixed code, not the failure kept from the old one (#153).
+    bbm = Bbm(monkeypatch, day=ParseError("daily", "no player table"))
+    reader(store, bbm)()
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).isoformat())
+    bbm.fail, requests, later = {}, [], NOW + timedelta(minutes=15)
+    bbm.reads.clear()
+    read = reader(store, bbm, now=later, requests=requests)
+    got = read()
+    assert bbm.opened == 2 and len(requests) == 1
+    assert bbm.reads == [("day", LEAGUE, FDATE), ("ros", LEAGUE, None)]
+    assert got == BbmProjections(DAILY.rows, later, ROS.rows, later)
+    assert read.status == OK
+    assert bbm_reader.health(read.status, LEAGUE, got).line == f"BBM: {len(DAILY.rows)} players"
+
+
+@pytest.mark.parametrize(
+    "started",
+    [(NOW - timedelta(minutes=1)).isoformat(), NOW.isoformat(), None, "not a time"],
+    ids=["started-before-the-failure", "started-as-it-failed", "no-start", "start-unreadable"],
+)
+def test_a_failure_with_no_restart_after_it_is_kept(store, monkeypatch, started):
+    bbm = Bbm(monkeypatch, day=ParseError("daily", "no player table"))
+    first = reader(store, bbm)
+    first()
+    if started is not None:
+        store.set_value(health.STARTED, started)
+    bbm.fail = {}
+    read = reader(store, bbm, now=NOW + timedelta(minutes=15))
+    assert read() is None and bbm.opened == 1 and read.status == first.status
+
+
+def test_a_page_read_before_a_restart_is_kept(store, monkeypatch):
+    bbm = Bbm(monkeypatch)
+    reader(store, bbm)()
+    store.set_value(health.STARTED, (NOW + timedelta(minutes=10)).isoformat())
+    read = reader(store, bbm, now=NOW + timedelta(minutes=15))
+    assert read() == BbmProjections(DAILY.rows, NOW, ROS.rows, NOW)
+    assert bbm.opened == 1 and read.status == OK
 
 
 # --- its source health line (#74) -----------------------------------------------------------
