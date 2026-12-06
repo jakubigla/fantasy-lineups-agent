@@ -101,8 +101,8 @@ TEAMS = {
     "Utah Jazz": "UTA",
     "Washington Wizards": "WAS",
 }
-# Spaces dropped and lower-cased, so a name drawn as "Oklahoma CityThunder" still reads.
-_TEAM_KEYS = {"".join(name.split()).lower(): code for name, code in TEAMS.items()}
+# Spaces dropped, so a name drawn in pieces split anywhere ("Oklahoma CityThunder") still reads.
+_TEAM_KEYS = {"".join(name.split()): code for name, code in TEAMS.items()}
 
 # The header's labels, in order, each naming one column by its first word's position.
 _COLUMNS = ("date", "time", "matchup", "team", "player", "status", "reason")
@@ -225,7 +225,7 @@ def _published(line: str) -> datetime | None:
 
 
 def _team(cell: str, ctx: _Context) -> str:
-    code = _TEAM_KEYS.get("".join(cell.split()).lower())
+    code = _TEAM_KEYS.get("".join(cell.split()))
     if code is None:
         raise SourceError(f"{UNREADABLE}: unknown team {cell!r}")
     if ctx.matchup is None or code not in ctx.matchup:
@@ -282,7 +282,7 @@ def parse_report(data: bytes, url: str) -> InjuryReport:
         for line in _lines(pieces):
             joined = _text(line)
             if (at := _published(joined)) is not None:
-                published = published or at
+                published = at  # every page's title names the same time
                 continue
             if _FOOTER.fullmatch(joined):
                 continue

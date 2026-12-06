@@ -187,6 +187,32 @@ def test_a_built_report_reads_as_the_saved_one_does():
     )
 
 
+def test_cells_drawn_off_their_marks_still_read_where_the_report_means_them():
+    data = pdf(
+        [
+            *title(),
+            *header(),
+            (20.0, 452, "12/06/2026"),  # left of the first label: the first column
+            (201.0, 452, "OKC@DAL"),
+            (265.0, 452, "Oklahoma"),  # a team name broken anywhere
+            (300.0, 452, "CityThunder"),
+            (426.0, 452, "Holmgren,"),
+            (466.0, 452, "Chet"),
+            (583.7, 452.6, "Out"),  # 2 points left of its label, half a point lower
+            (426.0, 420, "Holmgren,"),  # the same player for a later game
+            (466.0, 420, "Chet"),
+            (587.0, 420, "Out"),
+            (24.0, 420, "12/07/2026"),
+        ]
+    )
+    report = parse_report(data, "u")
+    assert [(r.player, r.team, r.game_date.day, r.status) for r in report.rows] == [
+        ("Chet Holmgren", "OKC", 6, "Out"),
+        ("Chet Holmgren", "OKC", 7, "Out"),
+    ]
+    assert report.players == 1  # one player, two games
+
+
 @pytest.mark.parametrize(
     ("at", "hour"), [("12/06/26 12:00 AM", 0), ("12/06/26 12:00 PM", 12), ("12/06/26 09:45 PM", 21)]
 )
@@ -206,6 +232,11 @@ def test_the_report_time_reads_twelve_hour_eastern(at, hour):
         (one_row(status=""), "status None for Irving, Kyrie"),
         (one_row(team="Dallas Stars"), "unknown team 'Dallas Stars'"),
         (one_row(team="Miami Heat"), "Miami Heat is not in its matchup"),
+        (one_row(team="dallas mavericks"), "unknown team 'dallas mavericks'"),
+        (
+            pdf([*title(), *header(), *line(452, team="Dallas Mavericks", player="Irving, Kyrie")]),
+            "Dallas Mavericks is not in its matchup",  # a team before any matchup
+        ),
         (one_row(date="2026-12-06"), "game date '2026-12-06'"),
         (one_row(matchup="DAL vs BOS"), "matchup 'DAL vs BOS'"),
         (pdf([*title(), *header(), *line(452, player="Irving, Kyrie", status="Out")]), "before"),

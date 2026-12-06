@@ -182,6 +182,14 @@ def test_search_queries_refuse_no_keywords_and_one_keyword_over_the_limit():
         search_queries(["UnderdogNBA"], ("k" * QUERY_LIMIT,))
 
 
+def test_a_query_of_exactly_the_limit_is_one_query():
+    base = len(search_queries(["UnderdogNBA"], ("k",))[0]) - 1
+    exact = ("k" * (QUERY_LIMIT - base),)
+    assert [len(q) for q in search_queries(["UnderdogNBA"], exact)] == [QUERY_LIMIT]
+    two = ("a", "b" * (QUERY_LIMIT - base - len(" OR a")))
+    assert [len(q) for q in search_queries(["UnderdogNBA"], two)] == [QUERY_LIMIT]
+
+
 def test_keywords_past_the_limit_are_split_in_order_over_full_queries():
     many = tuple(f"keyword{n:02d}" for n in range(60))  # 60 x 13 characters with " OR "
     queries = search_queries(["UnderdogNBA", "ShamsCharania"], many)
