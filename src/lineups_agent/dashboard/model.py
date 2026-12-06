@@ -14,9 +14,11 @@ Pure apart from ``snapshot``, which reads the state DB. No HTTP and no HTML here
   an add are grouped by reason.
 - Every card is an action the agent took: a dry run when it was logged in shadow, else on
   Yahoo, rejected by Yahoo, unconfirmed (an add Yahoo may have kept) or not sent, as the
-  writer logged it. A verified lineup save no plan card covers (``lineup_write`` before
-  ``plan_detail`` existed, or one whose detail failed) and the owner's supervised add/drops
-  (``add_drop``) show beside them.
+  writer logged it. A lineup card is on Yahoo only by a verified save of its own pass (one
+  ``at``); when that save is a re-planned retry with other moves, the card shows the moves
+  Yahoo kept beside the plan it rejected. A verified lineup save no plan card covers
+  (``lineup_write`` before ``plan_detail`` existed, or one whose detail failed) and the
+  owner's supervised add/drops (``add_drop``) show beside them.
 - The night's sources (``adds_sources``, ``signals/health.py``): each source as it stands
   (``health.standing``, as in ``lineups status``), with its failures earlier that night; a
   line from an earlier night is marked carried.
@@ -154,8 +156,8 @@ class LineupCard:
     fdate: date
     at: datetime
     live: bool
-    saved: bool  # live only: a verified save for this league and date followed the plan
-    rejected: bool  # live only: a save followed the plan and was not verified
+    saved: bool  # live only: a verified save of its pass
+    rejected: bool  # live only: its pass sent a save and none was verified
     moves: tuple[MoveView, ...]
     rows: tuple[RowView, ...]
     detailed: bool  # False: recorded before reasons were logged (moves only)
@@ -166,7 +168,15 @@ class LineupCard:
     replaced: int  # older different plans for this league and date
     replaced_judged: Judged | None  # the owner's verdict on a plan this one replaced
     verdict: Judged | None
+    # the moves Yahoo kept, when its pass saved a re-planned retry with other moves than
+    # ``moves`` (the plan Yahoo rejected)
+    retried: tuple[MoveView, ...] = ()
     kind: Literal["lineup"] = "lineup"
+
+    @property
+    def shown_moves(self) -> tuple[MoveView, ...]:
+        """What the card stands for: the moves on Yahoo after a retry, else the plan's."""
+        return self.retried or self.moves
 
     @property
     def outcome(self) -> Outcome:
@@ -354,6 +364,11 @@ class ReasonGroup:
     @property
     def plain(self) -> str:
         return plain_reason(self.reason)
+
+    @property
+    def detail(self) -> str | None:
+        """The full text, when it says more than ``plain`` and its "no add: " prefix."""
+        return None if self.reason.removeprefix("no add: ") == self.plain else self.reason
 
 
 @dataclass(frozen=True)
@@ -932,19 +947,15 @@ def _lineup_cards(
     tz: ZoneInfo,
 ) -> list[LineupCard]:
     plans: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
-    writes: dict[tuple[str, str, str], list[datetime]] = defaultdict(list)
-    tried: dict[tuple[str, str, str], list[datetime]] = defaultdict(list)  # any save sent
+    tried: set[tuple[str, str, str, datetime]] = set()  # any save sent, by pass
     for e in events:
         p = e["payload"]
         where = (p.get("account", ""), p.get("league", ""), p.get("fdate", ""))
         if e["kind"] in ("plan_detail", "shadow_moves") and p.get("moves"):
             plans[where].append(e)
-        elif (e["kind"] == "lineup_write" and p.get("verified")) or (
-            e["kind"] == "lineup_write_confirmed"
-        ):
-            writes[where].append(e["at"])
-        if e["kind"] == "lineup_write":
-            tried[where].append(e["at"])
+        elif e["kind"] == "lineup_write":
+            tried.add((*where, e["at"]))
+    verified = {_save_key(e): moves for e, moves in _kept(events)}  # by pass
     cards = []
     for (account, league, fdate), group in plans.items():
         keys = [lineup_key(account, league, fdate, e["payload"]["moves"]) for e in group]
@@ -957,8 +968,15 @@ def _lineup_cards(
         older_judged = [judged[k] for k in older if k in judged]
         live = detail is not None and p.get("shadow") is False
         rows = _rows(p.get("rows") or (), tz) if detail else ()
-        saved = live and any(at >= chosen["at"] for at in writes[(account, league, fdate)])
-        sent = live and any(at >= chosen["at"] for at in tried[(account, league, fdate)])
+        at = latest["at"]  # its pass: runner._log stamps one ``now`` per pass
+        kept_moves = verified.get((account, league, fdate, at)) if live else None
+        saved = kept_moves is not None
+        sent = live and (account, league, fdate, at) in tried
+        retried = (
+            _moves(kept_moves, {})
+            if kept_moves is not None and lineup_key(account, league, fdate, kept_moves) != key
+            else ()
+        )
         by_id = {r.id: r.name for r in rows}
         kept = p.get("kept") or {}
         cards.append(
@@ -968,7 +986,7 @@ def _lineup_cards(
                 league=league,
                 league_name=_name(names, account, league),
                 fdate=date.fromisoformat(fdate),
-                at=latest["at"],
+                at=at,
                 live=live,
                 saved=saved,
                 rejected=sent and not saved,
@@ -982,6 +1000,7 @@ def _lineup_cards(
                 replaced=len(older),
                 replaced_judged=max(older_judged, key=lambda j: j.at) if older_judged else None,
                 verdict=judged.get(key),
+                retried=retried,
             )
         )
     return cards
@@ -1220,38 +1239,49 @@ def _add_cards(
 # -- the owner's add/drops --------------------------------------------------------------------
 
 
-def _saves(events: Sequence[dict], cards: Sequence[Card]) -> list[LineupSave]:
-    """The verified lineup saves no plan card covers, newest first: a ``lineup_write`` Yahoo
-    kept, or one a ``lineup_write_confirmed`` later found kept. A live card tagged saved
-    covers every save of its league and date from its plan on."""
-    covered: dict[tuple[str, str, str], datetime] = {
-        (c.account, c.league, c.fdate.isoformat()): c.at
-        for c in cards
-        if isinstance(c, LineupCard) and c.saved
-    }
+def _kept(events: Sequence[dict]) -> list[tuple[dict, list[dict]]]:
+    """Each verified lineup save, with the moves Yahoo kept: a ``lineup_write`` Yahoo kept, or
+    the write a ``lineup_write_confirmed`` later found kept."""
     out = []
     sent: dict[tuple, dict] = {}  # the last write per league, date and attempt
     for e in events:
         p, kind = e["payload"], e["kind"]
-        where = (p.get("account", ""), p.get("league", ""), p.get("fdate", ""))
+        where = (p.get("account", ""), p.get("league", ""), p.get("fdate", ""), p.get("attempt"))
         if kind == "lineup_write":
-            sent[(*where, p.get("attempt"))] = p
-            kept = p if p.get("verified") else None
-        elif kind == "lineup_write_confirmed":
-            kept = sent.get((*where, p.get("attempt")))
-        else:
-            continue
-        if kept is None or (where in covered and e["at"] >= covered[where]):
-            continue
-        out.append(
-            LineupSave(
-                at=e["at"],
-                account=where[0],
-                league=where[1],
-                fdate=date.fromisoformat(where[2]),
-                moves=_moves(kept.get("moves") or (), {}),
-            )
+            sent[where] = p
+            if p.get("verified"):
+                out.append((e, p.get("moves") or []))
+        elif kind == "lineup_write_confirmed" and where in sent:
+            out.append((e, sent[where].get("moves") or []))
+    return out
+
+
+def _save_key(e: dict) -> tuple[str, str, str, datetime]:
+    """A save's pass: what a plan card must match to be saved by it."""
+    p = e["payload"]
+    return (p.get("account", ""), p.get("league", ""), p.get("fdate", ""), e["at"])
+
+
+def _saves(events: Sequence[dict], cards: Sequence[Card]) -> list[LineupSave]:
+    """The verified lineup saves no plan card covers, newest first. A live card tagged saved
+    covers only the save of its own pass (a re-planned retry's included): a later pass's save
+    (one whose plan detail failed) is its own entry."""
+    covered = {
+        (c.account, c.league, c.fdate.isoformat(), c.at)
+        for c in cards
+        if isinstance(c, LineupCard) and c.saved
+    }
+    out = [
+        LineupSave(
+            at=e["at"],
+            account=key[0],
+            league=key[1],
+            fdate=date.fromisoformat(key[2]),
+            moves=_moves(moves, {}),
         )
+        for e, moves in _kept(events)
+        if (key := _save_key(e)) not in covered
+    ]
     return sorted(out, key=lambda s: s.at, reverse=True)
 
 
