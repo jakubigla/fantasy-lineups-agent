@@ -585,9 +585,11 @@ def _words(text: str) -> list[_Word]:
     return out
 
 
-def _phrases(text: str) -> list[list[_Word]]:
+def _phrases(text: str) -> list[tuple[list[_Word], str]]:
+    """The phrases of ``text``, each with the separator after it ("" after the last)."""
     text = _NAME_DOT.sub(r"\1", _POSSESSIVE.sub("", _plain(text)))
-    return [_words(part) for part in _SEPARATORS.split(text)]
+    parts = re.split(f"({_SEPARATORS.pattern})", text)
+    return [(_words(parts[k]), "".join(parts[k + 1 : k + 2])) for k in range(0, len(parts), 2)]
 
 
 # The 30 teams by the tricode Yahoo and NBA.com both use: city, nickname and its short forms,
@@ -646,6 +648,12 @@ _TEAM_WORDS = frozenset(word for names in _TEAMS.values() for n in names for wor
 # A team's name, as its words' keys: a surname that is one ("Washington", "Boston") is
 # ambiguous alone.
 _TEAM_KEYS = frozenset(tuple(w.key for w in n) for names in _TEAM_NAMES.values() for n in names)
+# A word right before a team's name in a game or a move ("against Washington", "traded to
+# Washington"), as ``normalize_name`` spells it.
+_TEAM_CONTEXT = frozenset(
+    {"against", "vs", "v", "at", "for", "to", "from", "over"}
+    | {"beat", "beats", "beating", "host", "hosts", "hosting", "visit", "visits"}
+)
 # A suffix after a surname is not part of it ("Jaren Jackson Jr." is "Jackson").
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 
@@ -697,6 +705,16 @@ def _initials(holder: _Holder) -> set[str]:
 def _team_surname(holder: _Holder) -> bool:
     """Whether his surname is a team's name ("Washington", "Boston")."""
     return tuple(w.key for w in holder.surname) in _TEAM_KEYS
+
+
+def _initialled(holder: _Holder) -> list[tuple[_Word, ...]]:
+    """His surname right after his first name's capital initial ("P. Washington")."""
+    return [(_Word(c, True), *holder.surname) for c in _initials(holder)]
+
+
+def _named_in_full(holder: _Holder) -> tuple[tuple[_Word, ...], ...]:
+    """What surely names him: his full name, with or without his suffix, or his initial."""
+    return (*_full_names(holder.name), *_initialled(holder))
 
 
 def _another_name(word: _Word, holder: _Holder) -> bool:
@@ -752,29 +770,51 @@ def _in(target: Sequence[_Word], phrases: Sequence[Sequence[_Word]]) -> bool:
     return any(next(_at(target, words), None) is not None for words in phrases)
 
 
+def _as_team(holder: _Holder, phrases: Sequence[tuple[Sequence[_Word], str]]) -> bool:
+    """Whether his surname, not after his first name or its initial, stands where a team's
+    name does: right after a word of a game or a move ("against Washington", "vs.
+    Washington", "@ Washington", "won't play for Washington"), or right before a colon, as
+    a label ("Washington: Johnson is out")."""
+    his = _initials(holder) | set(holder.first)
+    for p, (words, after) in enumerate(phrases):
+        before, between = phrases[p - 1] if p else ([], "")
+        for i in _at(holder.surname, words):
+            if i and words[i - 1].key in his:
+                continue
+            if i:
+                game = words[i - 1].key in _TEAM_CONTEXT
+            else:  # the word before, across its dot ("vs."), or "@"
+                dotted = between == "." and before and before[-1].key in _TEAM_CONTEXT
+                game = bool(dotted) or "@" in between
+            label = i + len(holder.surname) == len(words) and after.startswith(":")
+            if game or label:
+                return True
+    return False
+
+
 def _teams_named(
     phrases: Sequence[Sequence[_Word]],
     listed: Sequence[Sequence[_Word]],
-    later: Sequence[tuple[Sequence[Sequence[_Word]], Sequence[_Word]]] = (),
+    later: Sequence[_Holder] = (),
 ) -> set[str]:
     """The teams the phrases name, leaving out a team's name that starts inside a ``listed``
     name there: "Washington" in "P.J. Washington", or alone as his surname, and "Orlando"
     in "Orlando Robinson" name no team. Another occurrence outside every listed name still
-    names it ("Orlando Robinson scores 20 vs Orlando"). Each of ``later``, a player's names
-    and his surname, also leaves out his surname once one of those names came before it in
-    the post: "P.J. Washington is out; Johnson starts with Washington sidelined"."""
+    names it ("Orlando Robinson scores 20 vs Orlando"). Each of ``later`` also leaves out
+    his surname once his full name or initial came before it in the post: "P.J. Washington
+    is out; Johnson starts with Washington sidelined"."""
     named = set()
-    known: set[int] = set()  # the ``later`` players a past phrase named
+    known: set[str] = set()  # the ``later`` players a past phrase named
     for words in phrases:
         listed_at = {i + k for name in listed for i in _at(name, words) for k in range(len(name))}
-        for n, (forms, surname) in enumerate(later):
-            starts = [i for form in forms for i in _at(form, words)]
-            if n in known or starts:
-                since = -1 if n in known else min(starts)
+        for h in later:
+            starts = [i for form in _named_in_full(h) for i in _at(form, words)]
+            if h.name in known or starts:
+                since = -1 if h.name in known else min(starts)
                 listed_at |= {
-                    i + k for i in _at(surname, words) if i > since for k in range(len(surname))
+                    i + k for i in _at(h.surname, words) if i > since for k in range(len(h.surname))
                 }
-                known.add(n)
+                known.add(h.name)
         for code, team in _TEAM_NAMES.items():
             for name in team:
                 if any(i not in listed_at for i in _at(name, words)):
@@ -814,10 +854,14 @@ def link_posts(
     so a surname only one player has links him only if he plays for it. With P.J.
     Washington listed, "Washington: Johnson is out" and "Mavericks at Washington: Johnson is
     out" link no Washington, and no Johnson unless the only one listed plays for the Wizards.
-    Once the post has named him by his full name or initial, a later lone use of his surname
-    is him, not the team: "P.J. Washington is out. Johnson starts with Washington sidelined"
-    links both (and so would "P.J. Washington is out. Johnson is out for Washington", the
-    Wizards' Johnson unlisted).
+    In a post that names no team, once it has named him by his full name or initial, a later
+    lone use of his surname is him, not the team: "P.J. Washington is out. Johnson starts
+    with Washington sidelined" links both. It stays the team when any lone use stands where
+    a team's name does, right after a word of a game or a move ("against", "vs", "at", "@",
+    "for", "to", "from", "over", "beat", "host", "visit" and their forms) or as a label
+    before a colon: "P.J. Washington scored 20 against Washington. Johnson starts" links no
+    Johnson off the Wizards. A post that names a team keeps the lone word ambiguous, after
+    his name too.
 
     Known limits (#82): a capitalised common word that starts a phrase ("Holiday slate",
     "Smart move"), or a surname in an all-caps post ("OUT TONIGHT: GREEN"), still names the
@@ -838,20 +882,21 @@ def link_posts(
             by_surname[tuple(w.key for w in holder.surname)].append(holder)
     holders = [h for same in by_surname.values() for h in same]
     teamed = [h for h in holders if _team_surname(h)]
-    initialled = {h.name: [(_Word(c, True), *h.surname) for c in _initials(h)] for h in teamed}
-    # Masks a team word that is surely a name; a lone surname that is a team's name is not,
-    # until his full name or initial came before it.
+    # Masks a team word that is surely a name; a lone surname that is a team's name is not.
     sure = (
         [form for forms in full.values() for form in forms]
         + [h.surname for h in holders if not _team_surname(h)]
-        + [form for forms in initialled.values() for form in forms]
+        + [form for h in teamed for form in _initialled(h)]
     )
-    later = [((*full[h.name], *initialled[h.name]), h.surname) for h in teamed]
     listed = sure + [h.surname for h in teamed]
     linked = []
     for post in posts:
-        phrases = _phrases(post.text)
+        split = _phrases(post.text)
+        phrases = [words for words, _ in split]
         named = _teams_named(phrases, listed)
+        # With no team named, his lone surname after his name is him, unless it stands
+        # where a team's name does.
+        later = [] if named else [h for h in teamed if not _as_team(h, split)]
         maybe = _teams_named(phrases, sure, later) - named
         found = {name for name, forms in full.items() if any(_in(f, phrases) for f in forms)}
         for same in by_surname.values():

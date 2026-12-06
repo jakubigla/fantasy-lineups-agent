@@ -1515,11 +1515,6 @@ def test_a_lone_team_word_surname_as_the_only_team_links_no_lone_holder_off_that
             ("P.J. Washington", "Morez Johnson Jr."),
         ),
         (
-            "Mavs: P.J. Washington is out. Davis starts with Washington sidelined",
-            WASHINGTONS,
-            ("P.J. Washington", "Anthony Davis"),
-        ),
-        (
             "Brandon Boston Jr. (ankle) is out. Brown starts with Boston sidelined",
             {"Brandon Boston Jr.": "LAL", "Mikel Brown Jr.": "BKN"},
             ("Brandon Boston Jr.", "Mikel Brown Jr."),
@@ -1539,6 +1534,88 @@ def test_a_lone_team_word_surname_after_his_full_name_is_him_not_the_team(text, 
 )
 def test_a_lone_team_word_surname_before_his_full_name_may_still_name_the_team(text):
     assert linked_players(text, DAL_ONLY) == ("P.J. Washington",)
+
+
+@pytest.mark.parametrize(
+    ("text", "linked"),
+    [
+        (
+            "P.J. Washington is out. Mavericks at Washington: Johnson (ankle) is out",
+            ("P.J. Washington",),
+        ),
+        (
+            "P.J. Washington (ankle) is out. Dallas at Washington: Johnson (ankle) is out",
+            ("P.J. Washington",),
+        ),
+        ("Mavs: P.J. Washington is out. Washington: Johnson (ankle) is out", ("P.J. Washington",)),
+        (
+            "Mavs: P.J. Washington is out. Davis starts with Washington sidelined",
+            ("P.J. Washington",),
+        ),
+    ],
+)
+def test_a_lone_team_word_surname_after_his_full_name_stays_ambiguous_when_the_post_names_a_team(
+    text, linked
+):
+    assert linked_players(text, WASHINGTONS) == linked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *(
+            f"P.J. Washington (ankle) is out {word} Washington tonight. Johnson starts"
+            for word in (
+                "against",
+                "vs",
+                "at",
+                "for",
+                "to",
+                "from",
+                "over",
+                "beat",
+                "beats",
+                "beating",
+                "host",
+                "hosts",
+                "hosting",
+                "visit",
+                "visits",
+            )
+        ),
+        "P.J. Washington scored 20 against Washington. Johnson starts",
+        "P.J. Washington (ankle) is out vs. Washington tonight; Johnson starts",
+        "P.J. Washington (ankle) is out v. Washington tonight; Johnson starts",
+        "P.J. Washington (ankle) is out @ Washington tonight; Johnson starts",
+        "P.J. Washington is questionable. Washington: Johnson (ankle) is out",
+        "P.J. Washington is questionable. Tonight in Washington: Johnson (ankle) is out",
+        "P.J. Washington plays tonight. Johnson (ankle) won't play for Washington",
+        "P.J. Washington is out. Johnson is out for Washington",
+    ],
+)
+def test_a_lone_team_word_surname_after_his_full_name_names_the_team_where_a_team_stands(text):
+    assert linked_players(text, DAL_ONLY) == ("P.J. Washington",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Neither a game word nor a label: the word before is not his team's context.
+        "P.J. Washington (ankle) is out. Johnson starts with Washington sidelined",
+        # A dot after a word that is not a game word.
+        "P.J. Washington (ankle) is out. Washington will miss two weeks; Johnson starts",
+        # His own name before a colon is him, not a label.
+        "P.J. Washington: out tonight. Johnson starts with Washington sidelined",
+        # A game word ends a question, not an abbreviation's dot ("vs.").
+        "P.J. Washington (ankle) is out. Who does Johnson start for? Washington sits",
+        # A separator after his surname that is not a colon.
+        "P.J. Washington (ankle) is out. Johnson replaces Washington, who sits two weeks",
+        # A colon after the phrase, not right after his surname.
+        "P.J. Washington is out. Johnson starts with Washington sidelined: big night",
+    ],
+)
+def test_a_lone_team_word_surname_after_his_full_name_away_from_a_team_context_is_him(text):
+    assert linked_players(text, DAL_ONLY) == ("P.J. Washington", "Morez Johnson Jr.")
 
 
 def test_a_lone_holder_still_links_when_the_post_may_name_no_team():
