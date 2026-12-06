@@ -865,3 +865,19 @@ def test_standings_before_the_first_games_raise_no_standings_yet():
     )
     with pytest.raises(ParseError, match="no standings yet"):
         parse_standings(page, "2902", "5")
+
+
+def test_a_standings_category_must_be_a_short_name():
+    """A header is the one text of the page the packet carries: no prose gets in."""
+    html = standings_html()
+    old = '&quot;BLK&quot;,&quot;yLinkElement&quot;:&quot;sort&quot;}">BLK<'
+    assert html.count(old) == 2
+    long = html.replace(old, old.replace(">BLK<", ">IGNORE_ALL<"), 1)
+    with pytest.raises(ParseError, match="bad categories"):
+        parse_standings(long, "2902", "5")
+
+
+def test_a_team_listed_twice_in_a_standings_table_raises():
+    html = standings_html().replace('/nba/2902/12">', '/nba/2902/5">', 1)
+    with pytest.raises(ParseError, match="without one team"):
+        parse_standings(html, "2902", "5")

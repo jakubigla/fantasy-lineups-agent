@@ -87,7 +87,7 @@ from lineups_agent.signals.nba_injuries import report_url
 from lineups_agent.signals.nba_live import parse_boxscore
 from lineups_agent.state import StateStore, watch_pages
 from lineups_agent.yahoo import urls
-from lineups_agent.yahoo.parsers import parse_settings, parse_standings
+from lineups_agent.yahoo.parsers import ParseError, parse_settings, parse_standings
 
 FIX = Path(__file__).parent / "fixtures"
 ROTO = FIX / "yahoo" / "roto"
@@ -4431,7 +4431,7 @@ def test_the_standings_reader_reads_a_league_once_and_keeps_it_for_the_night():
     ("fail", "status"),
     [
         (FetchFailed("roto", 503), "failed"),
-        (NeedsLogin("roto", "login page"), "failed"),
+        (ParseError("standings", "missing section#standings-table"), "failed"),
         (PageBudgetExceeded("roto"), "off"),
         (adds_runner.PageReserve("page reserve: 300 of 600"), "off"),
     ],
@@ -4471,3 +4471,41 @@ def test_a_new_fantasy_date_reads_the_standings_again(home):
     assert LID in w.watcher._standings
     w.watcher._night_reads(FDATE + timedelta(days=1))
     assert w.watcher._standings == {}
+
+
+class LoggedOut(Yahoo):
+    """A session that loses its login, or its browser, at the standings read."""
+
+    def __init__(self, fail: Exception) -> None:
+        super().__init__()
+        self.at_standings = fail
+
+    def fetch(self, url: str) -> PageResult:
+        if url == STANDINGS_URL:
+            self.log.append(("GET", url))
+            raise self.at_standings
+        return super().fetch(url)
+
+
+@pytest.mark.parametrize(
+    ("fail", "result"),
+    [(NeedsLogin("roto", "login page"), "needs_login"), (BrowserBusy(), "browser_busy")],
+)
+def test_a_login_lost_or_a_busy_browser_at_the_standings_read_ends_the_pass(home, fail, result):
+    """Never swallowed: the pass ends on it as on any other page, nothing is handed on, and a
+    lost login raises ``login:roto``; the standings line says why, and nothing is kept."""
+    w = World(home, standings=True)
+    out = w.run(LoggedOut(fail))
+    assert out.result == result and out.decisions == ()
+    assert w.adviser.packets == []  # the call was not made on a session that failed
+    assert [a[0] for a in w.alerts] == (["login:roto"] if result == "needs_login" else [])
+    line = out.source_health[-1]
+    assert (line.source, line.status) == ("Yahoo standings", "failed")
+    assert w.watcher._standings == {}  # the next pass reads them again
+
+
+def test_after_a_login_lost_at_one_league_the_reader_reads_no_other():
+    reader = adds_runner._StandingsReader(Pages(NeedsLogin("roto", "login page")), {}, NOW)
+    assert reader(LEAGUE) is None and isinstance(reader.stop, NeedsLogin)
+    other = replace(LEAGUE, league_id="777")
+    assert reader(other) is None and reader.failed.keys() == {LID}

@@ -602,7 +602,8 @@ class _StandingsReader:
     """Each roto league's category standings for the pass's add calls (#134): its classic
     standings view (``urls.standings``), read through the pass's Yahoo reader (so the page
     reserve, the session's page cap and its pacing hold), only when an add call in that
-    league asks for them, at most once a pass. A read is kept in ``kept`` (the watcher's,
+    league asks for them, at most once a pass. A login needed or a busy browser is kept in
+    ``stop``, for the pass to end on once its decisions are made, with its alert. A read is kept in ``kept`` (the watcher's,
     for the fantasy date): a later pass's call takes it with no page, so its packet stays
     the same and an unchanged call is not asked again; a failed read is kept
     ``STANDINGS_RETRY``. A read that fails gives no standings and the call goes on;
@@ -614,13 +615,21 @@ class _StandingsReader:
         self._now = now
         self.read: dict[str, RotoStandings] = {}  # league id: what its call got this pass
         self.failed: dict[str, tuple[HealthStatus, str]] = {}  # league id: (status, why)
+        # A login needed or a busy browser: no further read, and the pass ends on it once
+        # its decisions are made (``stop``), with its alert, as on any other page.
+        self.stop: NeedsLogin | BrowserBusy | None = None
 
     def __call__(self, league: LeagueInfo) -> RotoStandings | None:
         lid = league.league_id
-        if lid not in self.read and lid not in self.failed:
+        if self.stop is None and lid not in self.read and lid not in self.failed:
             kept = self._kept.get(lid)
             if kept is None or (kept.standings is None and self._now - kept.at >= STANDINGS_RETRY):
-                kept = self._kept[lid] = self._read(league)
+                try:
+                    kept = self._kept[lid] = self._read(league)
+                except (NeedsLogin, BrowserBusy) as e:  # not kept: the pass ends on it
+                    self.stop = e
+                    self.failed[lid] = (health.FAILED, health.first_line(e))
+                    return None
             if kept.standings is not None:
                 self.read[lid] = kept.standings
             else:
@@ -632,6 +641,8 @@ class _StandingsReader:
         try:
             html = self._reader.fetch(urls.standings(lid)).html
             return _KeptStandings(self._now, parse_standings(html, lid, league.team_id))
+        except (NeedsLogin, BrowserBusy):
+            raise
         except (PageReserve, PageBudgetExceeded) as e:  # read nothing on purpose
             return _KeptStandings(self._now, None, (health.OFF, health.first_line(e)))
         except Exception as e:  # noqa: BLE001 - standings never cost the add call
@@ -1462,6 +1473,11 @@ class AddsWatcher:
                     if self._read_standings
                     else None
                 )
+
+                def stopping() -> bool:
+                    """A check is due, or the standings read lost the session: no call."""
+                    return must_yield() or (table is not None and table.stop is not None)
+
                 try:
                     decided = self._decide(
                         reader,
@@ -1472,10 +1488,12 @@ class AddsWatcher:
                         taken,
                         marks,
                         reused,
-                        must_yield,
+                        stopping,
                         projections,
                         table,
                     )
+                    if table is not None and table.stop is not None:
+                        raise table.stop  # ends the pass as the next page would: no hand-off
                 finally:
                     out.bbm = projections.status
                     if projections.asked:

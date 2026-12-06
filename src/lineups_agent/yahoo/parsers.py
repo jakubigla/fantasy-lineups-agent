@@ -744,6 +744,9 @@ _POINTS = re.compile(r"\d+(?:\.\d+)?")
 # A total as the stats table shows it: "3,844", "472", ".463" (a tie marked "*").
 _STAT = re.compile(r"(\d{1,3}(?:,\d{3})*|\d+)|(\d*\.\d+)\*?")
 _NOT_HEADER = re.compile(r"[^\x21-\x7e]")  # Yahoo's sort icon (U+E004) and spaces
+# A category as a column names it (FG%, 3PTM, TO, A/T): short, so a header can carry no prose
+# into Claude's packet.
+_CATEGORY = re.compile(r"[A-Za-z0-9%/]{1,6}")
 
 
 def parse_standings(html: str, league_id: str, team_id: str) -> RotoStandings:
@@ -772,7 +775,8 @@ def parse_standings(html: str, league_id: str, team_id: str) -> RotoStandings:
     if points_head[-1] != "Total":
         raise ParseError(STANDINGS, f"{_POINTS_TABLE}: no Total column in {points_head!r}")
     categories = points_head[:-1]
-    if not categories or len(set(categories)) != len(categories):
+    bad = [c for c in categories if _CATEGORY.fullmatch(c) is None]
+    if not categories or bad or len(set(categories)) != len(categories):
         raise ParseError(STANDINGS, f"{_POINTS_TABLE}: bad categories {points_head!r}")
     missing = [c for c in categories if c not in stats_head]
     if missing:
@@ -862,8 +866,6 @@ def _standings_rows(
         if rank is None:
             raise ParseError(STANDINGS, f"{name}: bad rank {_norm(cells[0].text())!r}")
         rows[links[0]] = (int(rank.group(1)), text)
-    if len(rows) < 2:
-        raise ParseError(STANDINGS, f"{name}: {len(rows)} teams")
     return headers[2:], rows
 
 
