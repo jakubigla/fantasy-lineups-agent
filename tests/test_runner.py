@@ -2554,6 +2554,55 @@ def test_a_kept_save_reports_no_move_of_a_row_that_locked_before_it_moved(
     assert _moved(o.moves) == PX and o.landed == []
 
 
+def two_way_rows(p="BN", q="BN", x="PG", y="SG"):
+    """four_rows, but p and q may each play PG or SG."""
+    return form_page(
+        [
+            make_row("p", ("PG", "SG", "BN"), slot=p, tip="20:00", rank=1),
+            make_row("q", ("PG", "SG", "BN"), slot=q, tip="20:00", rank=2),
+            make_row("x", ("PG", "BN"), slot=x, status="O", tip="20:00", rank=50),
+            make_row("y", ("SG", "BN"), slot=y, status="O", tip="20:00", rank=60),
+        ],
+        {"PG": 1, "SG": 1, "BN": 2},
+    )
+
+
+@pytest.mark.parametrize(
+    ("p_retry", "retry_fails", "not_saved"),
+    [
+        ("SG", False, {("p", "PG", "SG"), ("q", "BN", "PG"), ("y", "SG", "BN")}),
+        ("SG", True, {("p", "PG", "SG"), ("q", "BN", "PG"), ("y", "SG", "BN")}),
+        ("BN", False, {("p", "PG", "BN"), ("q", "BN", "PG")}),
+    ],
+)
+def test_a_landed_move_of_a_row_the_failed_retry_moves_again_is_reported_as_landed(
+    store, notes, alerts, synthetic, monkeypatch, p_retry, retry_fails, not_saved
+):
+    # Yahoo keeps the first save's p BN->PG and x PG->BN; the re-plan moves p on, or
+    # back, and Yahoo doesn't keep that retry: p's BN->PG is still on Yahoo (#128 C2)
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
+    before = synthetic.add(two_way_rows())
+    partial = synthetic.add(two_way_rows(p="PG", x="BN"))
+    real, calls = runner._Pass._plan, []
+    retry = {"p": p_retry, "q": "PG", "x": "BN", "y": "BN" if p_retry == "SG" else "SG"}
+
+    def plan(self, t, page, saved, answer, starters):
+        out, read = real(self, t, page, saved, answer, starters)
+        calls.append(out)
+        # the rules re-plan of these rows converges, so the retry's plan is forced
+        return (replace(out, lineup=retry) if len(calls) == 2 else out), read
+
+    monkeypatch.setattr(runner._Pass, "_plan", plan)
+    second = FetchFailed("h2h", "timeout") if retry_fails else partial
+    session = SynSession(url(league), before, [(partial, before), (partial, second)])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 2 and not o.wrote
+    assert slots_sent(session.submitted[0])["p"] == "PG"
+    assert slots_sent(session.submitted[1])["p"] == p_retry
+    assert _moved(o.landed) == PX and _moved(o.moves) == not_saved
+
+
 def _records(store, alerts, session, o) -> dict:
     db = store._db
     return {

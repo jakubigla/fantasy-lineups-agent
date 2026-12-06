@@ -1073,15 +1073,16 @@ class _Pass:
         cap = self.cfg.limits.writes_per_league_day
         page, plan, saved = work.page, work.plan, work.saved
         sent = (page, plan)  # the page and plan submitted last
-        asked: Lineup = {}  # the slot the latest save sent asked each moved row for
-        held: Lineup | None = None  # the lineup on Yahoo, as last verified or re-read
+        asked: dict[str, set[str]] = {}  # every slot a save sent asked each moved row for
+        held: Lineup | None = None  # the lineup on Yahoo, as the last response or re-read shows
 
         def done(wrote: bool, problems: list[str]) -> _Written:
             last, last_plan = sent
             moves = diff(last, last_plan.lineup)
             if held is None:  # nothing sent
                 return _Written(wrote, problems, last, last_plan, moves, [])
-            on_yahoo = _landed(work.page, asked, held)
+            # a row Yahoo holds in a slot either save asked for it is the agent's move
+            on_yahoo = [m for m in diff(work.page, held) if m.to_slot in asked.get(m.yahoo_id, ())]
             if wrote:
                 return _Written(wrote, problems, last, last_plan, on_yahoo, [])
             rest = [m for m in moves if held.get(m.yahoo_id) != m.to_slot]
@@ -1107,7 +1108,8 @@ class _Pass:
                 return done(False, [f"same lineup rejected twice for {fdate}; not sent again"])
             self.store.bump(counter, fdate)
             sent = (page, plan)
-            asked |= {m.yahoo_id: m.to_slot for m in diff(page, plan.lineup)}
+            for m in diff(page, plan.lineup):
+                asked.setdefault(m.yahoo_id, set()).add(m.to_slot)
             failure: FetchFailed | None = None
             try:
                 result = self.session.submit_lineup(t.url, form_fields(page, plan.lineup))
