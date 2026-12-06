@@ -514,7 +514,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:26b5610efb8cb1850511f7074d9224ab255ba0a683687e99fe9937bd629878b2
+  content_hash: sha256:0788d4a4835b0af1d3922aedad33fa005277877f5e1aed660fd6f2a49f360362
 - kind: project-relative
   target: claude
   value: .claude/commands/fixture.md
@@ -541,7 +541,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:cad871ebe05add2ee8e4c448b7056384040a6c66f76eb4ac01625209a81b459b
+  content_hash: sha256:b9ad707c388a6130c6c75ee4f2b977b97e73444ddfa3a9c20b36e745b8208ace
 - kind: project-relative
   target: claude
   value: .claude/rules/commands.md
@@ -3133,7 +3133,7 @@ deployments:
   owners:
   - .
   active_owner: .
-  content_hash: sha256:77c6a8241e2bea71f4bb95752c2a385b0d2e4c8c421698779d5a4d83ae3b213d
+  content_hash: sha256:c30c5438f7e398bf261fcf06afe363407d03cde56b8e04f77063b757cf5b7313
 local_deployed_files:
 - .claude/agents/guard-reviewer.md
 - .claude/commands/fixture.md
@@ -3148,10 +3148,10 @@ local_deployed_files:
 - .claude/rules/tests.md
 - .codex/agents/guard-reviewer.toml
 local_deployed_file_hashes:
-  .claude/agents/guard-reviewer.md: sha256:26b5610efb8cb1850511f7074d9224ab255ba0a683687e99fe9937bd629878b2
+  .claude/agents/guard-reviewer.md: sha256:0788d4a4835b0af1d3922aedad33fa005277877f5e1aed660fd6f2a49f360362
   .claude/commands/fixture.md: sha256:e1ddfef7f7f3ce18e6259f645573c00da3696f97a1fda57e0584c3550ba5a1b4
   .claude/commands/release.md: sha256:57681ced63d22fc1c78fc90a5e9b46b5c151fc8387fe79783b5f430f640e91f3
-  .claude/rules/claude-code.md: sha256:cad871ebe05add2ee8e4c448b7056384040a6c66f76eb4ac01625209a81b459b
+  .claude/rules/claude-code.md: sha256:b9ad707c388a6130c6c75ee4f2b977b97e73444ddfa3a9c20b36e745b8208ace
   .claude/rules/commands.md: sha256:58143bb9e2dffd6be22fa73fb621323d565a166af83ef82e3c01a731562b11d8
   .claude/rules/conventions.md: sha256:6260917dcacbaeb44f2fbaa424f547bc978dd6d8c3a3d359d7be4b3a36d1aafb
   .claude/rules/design.md: sha256:86839abd362b571b68cf388225dfbd097a9fbe77b8ce428ff65ff59ed3e25bbd
@@ -3159,4 +3159,4 @@ local_deployed_file_hashes:
   .claude/rules/project.md: sha256:07595c3777082e74146fb50ae01ec32513ab719b67ae0ee9647cbe8cb013b6d3
   .claude/rules/safety.md: sha256:a53bce40a4566e01159c25afaeb713a1f93b0a8df8c4fd9c401897984404b332
   .claude/rules/tests.md: sha256:ca3be99e7326f0f207a25226ff726ea476022e80d12123addc3f212b0cbe392c
-  .codex/agents/guard-reviewer.toml: sha256:77c6a8241e2bea71f4bb95752c2a385b0d2e4c8c421698779d5a4d83ae3b213d
+  .codex/agents/guard-reviewer.toml: sha256:c30c5438f7e398bf261fcf06afe363407d03cde56b8e04f77063b757cf5b7313

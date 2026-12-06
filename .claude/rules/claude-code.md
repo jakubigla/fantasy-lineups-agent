@@ -12,7 +12,9 @@ paths:
     more than an own-team lineup or the registered roto add/drop. Use it on any change under
     `browser/`, `runner.py`, `engine/validate.py`, the adds write path (`adds_writer.py`,
     `adds_runner.py`, `adds_once.py`, `engine/droppable.py`, `engine/adds.py`) or how adds mode
-    is set (`lineups adds-mode`, `set_mode(target="adds")`).
+    is set (`lineups adds-mode`, `set_mode(target="adds")`, and any code that opens a session
+    with `adds_mode="live"`: `daemon.py`'s session factory and `_adds_yahoo`, `cli.py`'s
+    `adds-once`).
 - A hook runs `ruff check` on each Python file you edit and reports problems back. Fix them before
   you move on.
 - To try the plugin itself from this checkout, run `claude --plugin-dir .`, then `/mcp` to

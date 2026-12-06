@@ -116,8 +116,9 @@ an own-team lineup move, plus one-for-one IL swaps and, in the roto account in a
   more than once, pass `writes_per_league_day`, move a locked player, change IL by a net
   player, or write in shadow mode;
 - the adds write path (`adds_writer.py`, `adds_runner.py`, `adds_once.py`,
-  `engine/droppable.py`, `engine/adds.py`, `engine/validate.py`'s `validate_add`): an add/drop
-  outside the roto account or adds mode `live`, one not registered with `expect_add_drop` as
+  `engine/droppable.py`, `engine/adds.py`, `engine/validate.py`'s `validate_add`, and any code
+  that opens a session with `adds_mode="live"`: `daemon.py`'s session factory and `_adds_yahoo`,
+  `cli.py`'s `adds-once`): an add/drop outside the roto account or adds mode `live`, one not registered with `expect_add_drop` as
   the validated pair, an add that isn't a free agent, a drop not on the league's droppable list,
   an entry the droppable list keeps or gains wrongly, a save past the adds caps, or a rejected
   save sent again more than once;
@@ -161,5 +162,7 @@ The path of the file that lists known limitations, one line each.
 `.claude/agents/guard-reviewer.md`, for any change under `src/lineups_agent/browser/`,
 `runner.py`, `engine/validate.py`, `guard_rules.toml`, the adds write path (`adds_writer.py`,
 `adds_runner.py`, `adds_once.py`, `engine/droppable.py`, `engine/adds.py`) or how adds mode is
-set (`lineups adds-mode`, `set_mode(target="adds")`): its five checks (guard bypass, rule
-loosening, write safety, login handling, data leaks).
+set (`lineups adds-mode`, `set_mode(target="adds")`, and any code that opens a session with
+`adds_mode="live"`: `daemon.py`'s session factory and `_adds_yahoo`, `cli.py`'s `adds-once`):
+its six checks (guard bypass, rule loosening, write safety, adds safety, login handling, data
+leaks).
