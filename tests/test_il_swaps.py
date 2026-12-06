@@ -160,3 +160,28 @@ def test_held_il_rows_never_leave():
     assert find_swaps(p) == ()
     assert swapped_view(p) is p
     assert editable_ids(p) == ["cade", "x"]
+
+
+def test_one_held_swap_per_out_player_the_runners_hold_first():
+    # One out player (cade): allen would sit (held by the runner), ben has no game.
+    # Only one swap was possible, so one is held: allen's, whichever comes first.
+    ben = make_row("ben", ("SG", "BN", "IL"), slot="IL", tip=None, rank=70)
+    counts = COUNTS | {"IL": 2}
+    for rows in ((cade(slot="BN"), allen(), ben), (cade(slot="BN"), ben, allen())):
+        p = replace(make_page(rows, counts), held_il=frozenset({"allen"}))
+        assert held_swaps(p) == (ILSwap("cade", "allen", "IL"),)
+
+
+def test_a_held_swap_needs_an_out_player_left_unswapped():
+    # cade goes to IL for bo, who starts: allen's hold has no out player left.
+    bo = make_row("bo", ("C", "BN", "IL"), slot="IL", tip="20:00", rank=70)
+    p = make_page((cade(slot="BN"), allen(), bo), COUNTS | {"IL": 2})
+    p = replace(p, held_il=frozenset({"allen"}))
+    assert find_swaps(p) == (ILSwap("cade", "bo", "IL"),)
+    assert held_swaps(p) == ()
+
+
+def test_a_held_row_with_no_game_is_held_once():
+    dee = make_row("dee", ("PG", "BN", "IL"), slot="BN", status="O", rank=15)
+    p = replace(page(cade(slot="BN"), allen(tip=None), dee), held_il=frozenset({"allen"}))
+    assert held_swaps(p) == (ILSwap("cade", "allen", "IL"),)

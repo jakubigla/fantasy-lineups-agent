@@ -1637,7 +1637,7 @@ def test_out_player_goes_to_il_for_the_player_who_starts(store, notes, alerts, s
     session = FakeSession({url(league): synthetic.add(page)})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert digit_fields(session) == {"cade": "IL", "x": "PG", "bo": "C"}
-    assert o.wrote and held_lines(o) == ["IL swap held: ann would sit on the bench"]
+    assert o.wrote and held_lines(o) == []  # cade's one swap is made: none is held
 
 
 @pytest.fixture
@@ -1668,10 +1668,19 @@ def test_holds_add_up_until_a_player_starts(store, notes, alerts, synthetic, dea
     session = FakeSession({url(league): synthetic.add(page)})
     o = only(run(session, [league], store, notes, alerts), "L1")
     assert digit_fields(session) == {"cade": "IL", "x": "PG", "cy": "C"}
-    assert held_lines(o) == [
-        "IL swap held: ann would sit on the bench",
-        "IL swap held: bea would sit on the bench",
-    ]
+    assert held_lines(o) == []  # cade's one swap is made: none is held
+
+
+def test_one_out_player_gives_one_held_line(store, notes, alerts, synthetic):
+    # Only cade is out: allen would sit and bea has no game, but one swap was possible.
+    league = syn_league()
+    bea = make_row("bea", ("PG", "Util", "BN", "IL"), slot="IL", tip=None, rank=6)
+    page = cade_allen_page(cade="BN", extra=[starter(), bea], counts=IL_COUNTS | {"IL": 2})
+    session = FakeSession({url(league): synthetic.add(page)})
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert session.submitted == []
+    assert held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert [e["player"] for e in events(store, "il_swap_held")] == ["allen"]
 
 
 def test_claudes_answer_decides_the_hold_again(store, notes, alerts, synthetic, monkeypatch):
@@ -1695,6 +1704,103 @@ def test_claudes_answer_decides_the_hold_again(store, notes, alerts, synthetic, 
     assert adviser.calls and o.used_claude
     assert digit_fields(session) == {"cade": "IL", "x": "PG", "allen": "Util"}
     assert o.wrote and held_lines(o) == []
+
+
+def back_from_il_page(allen="IL", cade="Util", b="BN") -> TeamPage:
+    """cade is out in Util; b (rank 30) and allen, back from IL (rank 60), both play,
+    and x holds PG: the rules fill Util with b, so allen would sit."""
+    rows = [
+        make_row("cade", ("PG", "Util", "BN", "IL"), slot=cade, status="O", rank=10),
+        make_row("x", ("PG", "Util", "BN"), slot="PG", tip="20:00", rank=20),
+        make_row("b", ("PG", "Util", "BN"), slot=b, tip="20:00", rank=30),
+        make_row("allen", ("PG", "Util", "BN", "IL"), slot=allen, tip="20:00", rank=60),
+    ]
+    return form_page(rows, IL_COUNTS)
+
+
+@BOTH
+def test_claude_may_start_a_returning_player_the_rules_would_sit(
+    scoring, store, notes, alerts, synthetic
+):
+    # Claude is offered allen on BN, starts him (FakeAdviser reverses the candidates),
+    # and the swap his start makes goes ahead.
+    league = il_league(scoring)
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(allen="Util", cade="IL"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    ((packet, _, _),) = adviser.calls
+    (part,) = packet["leagues"]
+    assert [c["id"] for c in part["candidates"]] == ["b", "allen"]
+    assert part["open_slots"] == 1
+    assert digit_fields(session) == {"cade": "IL", "x": "PG", "b": "BN", "allen": "Util"}
+    assert o.used_claude and o.wrote and held_lines(o) == []
+
+
+def test_a_returning_player_claude_would_sit_stays_held(store, notes, alerts, synthetic):
+    # Claude keeps the rules' order: allen still sits, so his swap is held.
+    league = syn_league()
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(b="Util", cade="BN"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, agree=True)
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert adviser.calls and o.used_claude
+    assert digit_fields(session) == {"cade": "BN", "x": "PG", "b": "Util"}
+    assert o.wrote and held_lines(o) == ["IL swap held: allen would sit on the bench"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_without_claude_the_hold_stands(fail, store, notes, alerts, synthetic):
+    # No adviser, or one that fails: the rules plan, with allen's swap held.
+    league = syn_league()
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(b="Util", cade="BN"))
+    session = FakeSession({url(league): [page, after]})
+    adviser = FakeAdviser(store, fail=True) if fail else None
+    o = only(run(session, [league], store, notes, alerts, adviser=adviser), "L1")
+    assert digit_fields(session) == {"cade": "BN", "x": "PG", "b": "Util"}
+    assert o.wrote and held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert not o.used_claude
+    assert o.fallback_reason == ("timeout" if fail else "no_adviser")
+
+
+def test_an_error_around_claude_keeps_the_hold(store, notes, alerts, synthetic, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("packet bug")
+
+    monkeypatch.setattr(runner, "build_packet", broken)
+    league = syn_league()
+    page = synthetic.add(back_from_il_page())
+    after = synthetic.add(back_from_il_page(b="Util", cade="BN"))
+    session = FakeSession({url(league): [page, after]})
+    o = only(run(session, [league], store, notes, alerts, adviser=FakeAdviser(store)), "L1")
+    assert digit_fields(session) == {"cade": "BN", "x": "PG", "b": "Util"}
+    assert held_lines(o) == ["IL swap held: allen would sit on the bench"]
+    assert o.fallback_reason == "exit"  # a choice was open: allen's
+
+
+def test_claude_is_asked_about_the_held_plan_when_only_it_has_a_choice(
+    store, notes, alerts, synthetic, monkeypatch
+):
+    # The plan before the hold sits allen and leaves nothing to choose; the held one does.
+    league = syn_league()
+    nothing = KeptChoices(frozenset(), frozenset())
+
+    def plan(page, *a, **k):
+        lineup = {r.yahoo_id: r.slot for r in page.rows}
+        held = lineup["allen"] == "IL"
+        choice = ChoicePoint("overflow", "L1", ("x",), 1) if held else None
+        return Plan("L1", lineup, choice, nothing, ())
+
+    monkeypatch.setattr(runner, "plan_h2h", plan)
+    session = FakeSession({url(league): synthetic.add(cade_allen_page(cade="BN"))})
+    adviser = FakeAdviser(store)
+    o = only(run(session, [league], store, notes, alerts, SHADOW, adviser), "L1")
+    ((packet, _, _),) = adviser.calls
+    assert [c["id"] for c in packet["leagues"][0]["candidates"]] == ["x"]
+    assert o.used_claude and held_lines(o) == ["IL swap held: allen would sit on the bench"]
 
 
 def test_illegal_roster_swap_that_sits_goes_out_with_another_change(
@@ -2683,16 +2789,20 @@ def test_a_landed_move_of_a_row_the_failed_retry_moves_again_is_reported_as_land
     store.save_lineup("L1", FDATE, {"p": "BN", "q": "BN", "x": "PG", "y": "SG"})
     before = synthetic.add(two_way_rows())
     partial = synthetic.add(two_way_rows(p="PG", x="BN"))
-    real, calls = runner._Pass._plan, []
+    real, calls = runner._Pass._plans, []
     retry = {"p": p_retry, "q": "PG", "x": "BN", "y": "BN" if p_retry == "SG" else "SG"}
 
-    def plan(self, t, page, saved, answer, starters):
-        out, read = real(self, t, page, saved, answer, starters)
+    def plans(self, t, page, saved, answer, starters):
+        # every plan of the pass goes through _plans: the first read's, then the re-plan's
+        out = real(self, t, page, saved, answer, starters)
         calls.append(out)
+        if len(calls) != 2:
+            return out
         # the rules re-plan of these rows converges, so the retry's plan is forced
-        return (replace(out, lineup=retry) if len(calls) == 2 else out), read
+        (last, read) = out[-1]
+        return [*out[:-1], (replace(last, lineup=retry), read)]
 
-    monkeypatch.setattr(runner._Pass, "_plan", plan)
+    monkeypatch.setattr(runner._Pass, "_plans", plans)
     second = FetchFailed("h2h", "timeout") if retry_fails else partial
     session = SynSession(url(league), before, [(partial, before), (partial, second)])
     o = only(run(session, [league], store, notes, alerts), "L1")

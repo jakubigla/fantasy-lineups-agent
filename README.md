@@ -451,7 +451,8 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 > fantasy-lineups moves players between active slots and the bench, on your own teams. The
 > one IL change it makes is a swap: an out player whom Yahoo lets go to IL takes the slot of a
 > player there who is no longer out, in the same save, so IL never gains or loses a player.
-> It swaps only on a date the player coming back has a game and would start: Yahoo carries a
+> It swaps only on a date the player coming back has a game and would start (the rules start
+> him, or Claude does when he is one of a choice point's candidates): Yahoo carries a
 > lineup forward, so a swap that gains nothing that day could strand the out player in IL once
 > he is cleared. The nightly summary lists each swap it holds ("IL swap held: …").
 >
