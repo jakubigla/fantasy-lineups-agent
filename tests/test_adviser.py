@@ -1216,3 +1216,24 @@ def test_add_instructions_ask_for_sources_read_in_the_call_and_no_add_without_on
         "drop_reason",
     ):
         assert phrase in text, phrase
+
+
+def test_add_instructions_judge_an_absence_over_its_window_and_cite_its_source():
+    """#148: a may_miss or an absence the report still lists out is judged over its window."""
+    text = " ".join(ADD_INSTRUCTIONS.split())
+    for phrase in (
+        "An event of kind may_miss is a regular",
+        "judged over that window, his team's next games, not tonight",
+        "tonight's game being over is no reason against the add",
+        "games_that_count",
+        "can be added only with a game in it, citing its source",
+        "absence (ref: a window's ref in the packet",
+    ):
+        assert phrase in text, phrase
+
+
+def test_an_answer_may_cite_an_absence_source(fake_claude, store, tmp_path):
+    cited = {"kind": "absence", "ref": "may_miss:9001:2026-12-05", "says": "Starman out"}
+    exe = fake_claude(_add_answer(sources=[cited]))
+    out = _add_adviser(store, tmp_path, exe).decide("L1", ADD_PACKET, 90, TODAY)
+    assert [(s.kind, s.ref) for s in out.sources] == [("absence", "may_miss:9001:2026-12-05")]

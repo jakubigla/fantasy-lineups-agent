@@ -25,6 +25,7 @@ from lineups_agent.models import (
 
 __all__ = [
     "NO_SOURCE",
+    "NO_WINDOW_SOURCE",
     "add_blocked",
     "check_sources",
     "diff",
@@ -35,6 +36,7 @@ __all__ = [
 ]
 
 NO_SOURCE = "no source backs it"
+NO_WINDOW_SOURCE = "no source of the absence it is judged over (the report or the post) backs it"
 
 
 def validate(page: TeamPage, lineup: Lineup) -> list[str]:
@@ -169,16 +171,20 @@ def check_sources(
     A ``post`` must cite the URL of a post in ``packet`` (the packet Claude was sent); a
     ``web`` source a URL the call itself fetched or a search in it returned (``web``, its
     tool log), both compared by ``normalize_url``; a ``projection`` the ``ref`` of a
-    projection in ``packet``. An unverified source is kept, to be shown as unverified.
+    projection in ``packet``, an ``absence`` the ``ref`` of a window in it. An unverified
+    source is kept, to be shown as unverified.
     """
     posts = _normalized(_refs(packet, "posts", "url"))
     seen = _normalized(w.url for w in web)
-    projections = {r for r in _refs(packet, "projections", "ref") if isinstance(r, str)}
+    refs = {
+        kind: {r for r in _refs(packet, key, "ref") if isinstance(r, str)}
+        for kind, key in (("projection", "projections"), ("absence", "windows"))
+    }
     urls = {"post": posts, "web": seen}
 
     def verified(s: Source) -> bool:
-        if s.kind == "projection":
-            return s.ref in projections
+        if s.kind in refs:
+            return s.ref in refs[s.kind]
         url = normalize_url(s.ref)
         return url is not None and url in urls.get(s.kind, frozenset())
 
@@ -208,6 +214,10 @@ def validate_add(
     prompt prefers him, but which one goes is Claude's choice (ADR 0002, #132).
     ``add_blocked`` must hold nothing.
 
+    An add whose candidate gains in an absence's window (``Candidate.windows``, #148) is judged
+    over it: he must have a game in one of them, and, with a packet, a verified ``absence``
+    source must cite one he has a game in (``NO_WINDOW_SOURCE``), on top of every other check.
+
     ``packet`` is the packet Claude was sent: at least one of the answer's sources must
     check out against it and the call's tool log (``check_sources``), else ``NO_SOURCE``.
     Our own data (the minutes history, Yahoo's box scores and ranks) is no source. None
@@ -232,10 +242,19 @@ def validate_add(
         problems.append(f"add {add} is out ({listed.status})")
     if any(r.yahoo_id == add for r in page.rows):
         problems.append(f"add {add} is already on the roster")
-    if packet is not None and not any(
-        s.verified for s in check_sources(answer.sources, packet, answer.web)
-    ):
+    cited = check_sources(answer.sources, packet, answer.web) if packet is not None else ()
+    if packet is not None and not any(s.verified for s in cited):
         problems.append(NO_SOURCE)
+    chosen = next((c for c in candidates if c.agent.yahoo_id == add), None)
+    spans = chosen.windows if chosen is not None else ()
+    played = {w.window.event for w in spans if w.games}
+    if spans and not played:
+        outs = ", ".join(f"{w.window.out}'s" for w in spans)
+        problems.append(f"add {add} has no game in the window of {outs} absence")
+    elif played and packet is not None:
+        absences = {s.ref for s in cited if s.verified and s.kind == "absence"}
+        if not absences & played:
+            problems.append(NO_WINDOW_SOURCE)
 
     drop = answer.drop_id
     if drop is None:

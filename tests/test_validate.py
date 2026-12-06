@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -11,6 +11,7 @@ from lineups_agent.engine.adds import Candidate, droppable_rows
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.validate import (
     NO_SOURCE,
+    NO_WINDOW_SOURCE,
     check_sources,
     diff,
     form_fields,
@@ -18,7 +19,16 @@ from lineups_agent.engine.validate import (
     validate,
     validate_add,
 )
-from lineups_agent.models import AddAnswer, FormSnapshot, Move, Source, TeamPage, WebRead
+from lineups_agent.engine.window import CandidateWindow, Window, WindowGame
+from lineups_agent.models import (
+    AddAnswer,
+    FormSnapshot,
+    MissSource,
+    Move,
+    Source,
+    TeamPage,
+    WebRead,
+)
 from lineups_agent.yahoo.parsers import lineup_of, parse_team_page
 
 FIX = Path(__file__).parent / "fixtures/yahoo/h2h"
@@ -453,3 +463,72 @@ def test_a_packet_without_posts_or_projections_verifies_neither():
 )
 def test_urls_are_compared_without_scheme_case_trailing_slash_or_fragment(url, normal):
     assert normalize_url(url) == normal
+
+
+# --- an add judged over an absence's window (#148) -------------------------------------------
+
+WINDOW_KEY = "may_miss:9001:2026-12-05"
+SAID = MissSource("post", datetime(2026, 12, 6, 4, tzinfo=UTC), "77", "Starman out", "UnderdogNBA")
+NEXT = (
+    WindowGame("g6", date(2026, 12, 6), "BEE", True),
+    WindowGame("g8", date(2026, 12, 8), "CAT", False),
+)
+WINDOW = Window(WINDOW_KEY, "Sam Starman", "MIL", NEXT, SAID)
+IN_WINDOW = (replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, NEXT),)),)
+WINDOW_PACKET = {**PACKET, "windows": [{"ref": WINDOW_KEY}, "junk"]}
+FROM_ABSENCE = Source("absence", WINDOW_KEY, "UnderdogNBA: Starman out")
+
+
+def test_a_window_add_citing_its_absences_source_passes():
+    answer = _answer(sources=(FROM_ABSENCE,))
+    assert _check(answer, candidates=IN_WINDOW, packet=WINDOW_PACKET) == []
+    # The absence's source alone backs it: the report or the post, no other needed.
+    assert _check(answer, packet=WINDOW_PACKET) == []
+
+
+def test_a_window_add_with_no_source_of_its_absence_is_refused():
+    # A post in the packet backs an add, but not one judged over the window.
+    assert _check(candidates=IN_WINDOW, packet=WINDOW_PACKET) == [NO_WINDOW_SOURCE]
+    other = Source("absence", "may_miss:1:2026-12-01", "another absence")
+    packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": other.ref}]}
+    assert _check(_answer(sources=(FROM_POST, other)), candidates=IN_WINDOW, packet=packet) == [
+        NO_WINDOW_SOURCE
+    ]
+    # Cited, but no window in the packet holds it: unverified, so no source at all.
+    assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=IN_WINDOW) == [
+        NO_SOURCE,
+        NO_WINDOW_SOURCE,
+    ]
+
+
+def test_a_candidate_with_no_game_in_the_window_is_refused():
+    idle = (replace(CANDIDATES[0], windows=(CandidateWindow(WINDOW, ()),)),)
+    answer = _answer(sources=(FROM_ABSENCE,))
+    assert _check(answer, candidates=idle, packet=WINDOW_PACKET) == [
+        "add w1 has no game in the window of Sam Starman's absence"
+    ]
+    # The owner's own pair is held to it too: no packet, no source to check, but the games.
+    assert _check(answer, candidates=idle, packet=None) == [
+        "add w1 has no game in the window of Sam Starman's absence"
+    ]
+    assert _check(answer, candidates=IN_WINDOW, packet=None) == []
+
+
+def test_a_window_add_must_cite_a_window_he_has_games_in():
+    empty = Window("may_miss:9002:2026-12-05", "Other Star", "MIL", (), SAID)
+    both = (
+        replace(
+            CANDIDATES[0],
+            windows=(CandidateWindow(WINDOW, NEXT), CandidateWindow(empty, ())),
+        ),
+    )
+    packet = {**PACKET, "windows": [{"ref": WINDOW_KEY}, {"ref": empty.event}]}
+    idle = Source("absence", empty.event, "Other Star out")
+    assert _check(_answer(sources=(idle,)), candidates=both, packet=packet) == [NO_WINDOW_SOURCE]
+    assert _check(_answer(sources=(FROM_ABSENCE,)), candidates=both, packet=packet) == []
+
+
+def test_an_absence_source_is_verified_only_against_a_window_in_the_packet():
+    sources = (FROM_ABSENCE, Source("absence", "may_miss:1:2026-12-01", "not in the packet"))
+    assert [s.verified for s in check_sources(sources, WINDOW_PACKET, ())] == [True, False]
+    assert [s.verified for s in check_sources(sources, PACKET, ())] == [False, False]

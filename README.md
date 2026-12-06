@@ -287,6 +287,7 @@ subreddits = ["fantasybball"]         # Reddit through ScrapeCreators
 social_daily_calls = 50
 # bbm_league_id = "12345"             # the BBM league to read under; unset: BBM is not read
 bbm_daily_pages = 40                  # the bbm profile's own daily page cap
+absence_games = 4                     # an absence that may last is judged over his team's next games
 ```
 
 An unknown key in a table makes loading fail with an error.
@@ -309,8 +310,17 @@ nothing, and a teammate listed Questionable or GTD in the same line is not raise
 across nights until he plays, a later report lists him Available or Probable (or drops him after
 listing him), or 14 days pass with no source naming him again; one a report ended stays ended for
 the night's earlier posts. The cockpit's Who gains page and the night's summary show each with its
-source, his games missed and who gains; none starts an add decision.
-Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
+source, his games missed and who gains, and each is an event the add decisions weigh, as a player
+out tonight is (one out tonight takes its place that night).
+An absence that may last, a may_miss or a starter out tonight whom the report still lists out for
+one of his team's next games, is judged over a window: his team's next `absence_games` games
+(from the season schedule each day pass reads), fewer when the report lists him back sooner. For
+each backup Claude sees the window's games, his own (less any the report lists him out for), his
+learned gain while the player was out, and, per slot type he can fill, your games played against
+Max Games Played: a slot type over pace counts his games at none. Tonight's game being over is no
+reason against such an add, and it stands only on a game of his in the window and on the report
+or post that says the player is out, cited as its source.
+Only when a player is out, may miss games, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask
 Claude for at most one add (and one drop from that league's droppable list: Claude chooses

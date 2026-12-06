@@ -5,7 +5,7 @@ bench), free agents and a roster written here, and Claude faked."""
 import json
 import sys
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -23,15 +23,17 @@ from lineups_agent.adviser.packet import (
     PROJECTIONS_NOTE,
     STANDINGS_NOTE,
     WHILE_OUT_NOTE,
+    WINDOW_NOTE,
     _tag,
     build_add_packet,
     standings_view,
 )
 from lineups_agent.config import AddsConfig, ClaudeConfig
 from lineups_agent.engine import events as nba_events
-from lineups_agent.engine.adds import Candidate, SeasonLine, candidates
+from lineups_agent.engine.adds import Candidate, Estimate, SeasonLine, candidates
 from lineups_agent.engine.droppable import Droppable
-from lineups_agent.engine.validate import NO_SOURCE
+from lineups_agent.engine.validate import NO_SOURCE, NO_WINDOW_SOURCE
+from lineups_agent.engine.window import CandidateWindow, SlotPace, Window, WindowGame
 from lineups_agent.models import (
     AddAnswer,
     AnalystTag,
@@ -41,7 +43,10 @@ from lineups_agent.models import (
     BbmRow,
     Beneficiaries,
     Gain,
+    InjuryReport,
+    InjuryRow,
     LinkedPost,
+    MissSource,
     SocialPost,
     TeamPage,
     WebRead,
@@ -953,3 +958,121 @@ def test_an_unestimated_candidate_says_why_and_no_estimate_leaves_the_note_out()
     assert "while_out" not in adviser.packets[1]["candidates"][0]
     assert "while_out_note" not in adviser.packets[1]
     assert "owner_hints" not in adviser.packets[1]["events"][0]
+
+
+# --- an absence judged over its window (#148) ------------------------------------------------
+
+TURNER_KEY = "starter_out:1626167:0022600300"
+REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-11-28_05_30PM.pdf"
+REPORTED = MissSource(
+    "report", datetime(2026, 11, 28, 22, 30, tzinfo=UTC), REPORT_URL, "Out: Injury/Illness - MCL"
+)
+MIL_NEXT = (
+    WindowGame("g2", date(2026, 11, 30), "BOS", True),
+    WindowGame("g3", date(2026, 12, 2), "NYK", False),
+    WindowGame("g4", date(2026, 12, 3), "CHI", False),
+)
+TURNER_WINDOW = Window(TURNER_KEY, "Myles Turner", "MIL", MIL_NEXT, REPORTED, date(2026, 12, 4))
+PACE = (
+    SlotPace("PG", 30, 82, 22, True),
+    SlotPace("C", 20, 82, 22, False),
+    SlotPace("Util", 40, 82, 22, True),
+)
+FROM_REPORT = (Cited("absence", TURNER_KEY, "Turner out with an MCL sprain"),)
+
+
+def test_the_packet_frames_an_absence_over_its_window_with_his_games_gain_and_pace():
+    (ware,) = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    est = Estimate(TURNER_KEY, "Myles Turner", "learned", 90, 130, line="+4.1 reb, +6 min")
+    ware = replace(ware, estimates=(est,), windows=(CandidateWindow(TURNER_WINDOW, MIL_NEXT[1:]),))
+    packet = build_add_packet((ware,), roster().rows[1:], False, (), NOW, pace=PACE)
+    assert packet["window_note"] == WINDOW_NOTE
+    assert packet["windows"] == [
+        {
+            "ref": TURNER_KEY,
+            "out": "Myles Turner",
+            "team": "MIL",
+            "games": [
+                {"date": "2026-11-30", "opponent": "BOS", "home": True},
+                {"date": "2026-12-02", "opponent": "NYK", "home": False},
+                {"date": "2026-12-03", "opponent": "CHI", "home": False},
+            ],
+            "returns": "2026-12-04",
+            "source": {
+                "kind": "report",
+                "at": REPORTED.at.isoformat(),
+                "ref": REPORT_URL,
+                "author": "",
+                "untrusted_text": "Out: Injury/Illness - MCL",
+            },
+        }
+    ]
+    (cand,) = packet["candidates"]
+    assert cand["window"] == [
+        {
+            "ref": TURNER_KEY,
+            "games": 2,
+            "of": 3,
+            "dates": ["2026-12-02", "2026-12-03"],
+            "gain": "+4.1 reb, +6 min",
+            # A center: C within pace counts his games, Util over pace aside; PG is no slot of his.
+            "slot_pace": [
+                {"slot": "C", "played": 20, "max": 82, "expected": 22, "over_pace": False},
+                {"slot": "Util", "played": 40, "max": 82, "expected": 22, "over_pace": True},
+            ],
+            "games_that_count": 2,
+        }
+    ]
+
+
+def test_a_window_with_no_gain_or_pace_known_says_so_and_a_post_source_is_capped():
+    (ware,) = candidates(EVENTS, FREE_AGENTS, [NOV28])
+    said = MissSource("post", REPORTED.at, "9" * 300, "x" * 2000, "a" * 300)
+    window = replace(TURNER_WINDOW, source=said, returns=None)
+    ware = replace(ware, windows=(CandidateWindow(window, ()),))
+    packet = build_add_packet((ware,), roster().rows[1:], False, (), NOW)
+    (shown,) = packet["windows"]
+    assert shown["returns"] is None
+    source = shown["source"]
+    assert len(source["ref"]) == len(source["author"]) == MAX_POST_FIELD_CHARS
+    assert len(source["untrusted_text"]) == MAX_POST_CHARS
+    (his,) = packet["candidates"][0]["window"]
+    assert (his["games"], his["dates"], his["gain"]) == (0, [], None)
+    assert (his["slot_pace"], his["games_that_count"]) == (None, None)
+    plain = build_add_packet(candidates(EVENTS, FREE_AGENTS, [NOV28]), (), True, (), NOW)
+    assert "windows" not in plain and "window_note" not in plain
+    assert "window" not in plain["candidates"][0]
+
+
+def test_an_add_over_a_window_stands_on_its_absences_source_and_its_games():
+    windows = {TURNER_KEY: TURNER_WINDOW}
+    said = answer(sources=FROM_REPORT, web=())
+    fake = FakeAdviser(said)
+    decision = decide(fake, windows=windows, pace=PACE)
+    assert decision.add == WARE and decision.problems == ()
+    (packet,) = fake.packets
+    assert [w["ref"] for w in packet["windows"]] == [TURNER_KEY]
+    assert packet["candidates"][0]["window"][0]["games"] == 3
+    assert [s.verified for s in decision.sources] == [True]
+
+    # A page the call read backs an add, but not one judged over the window.
+    news = decide(FakeAdviser(answer()), windows=windows)
+    assert news.add is None and news.problems == (NO_WINDOW_SOURCE,)
+
+
+def test_an_add_over_a_window_he_has_no_game_in_is_refused():
+    report = InjuryReport(
+        REPORTED.at,
+        REPORT_URL,
+        tuple(
+            InjuryRow("Kel'el Ware", "MIL", g.day, "Out", "Injury/Illness - Ankle")
+            for g in MIL_NEXT
+        ),
+    )
+    decision = decide(
+        FakeAdviser(answer(sources=FROM_REPORT, web=())),
+        windows={TURNER_KEY: TURNER_WINDOW},
+        report=report,
+    )
+    assert decision.add is None
+    assert decision.problems == ("add w1 has no game in the window of Myles Turner's absence",)

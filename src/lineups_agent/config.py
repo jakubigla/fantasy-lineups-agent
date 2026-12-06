@@ -139,6 +139,10 @@ class AddsConfig:
     bbm_league_id: str | None = None
     # Basketball Monster pages a day, the bbm profile's own cap (Yahoo's is [limits]).
     bbm_daily_pages: int = 40
+    # An absence that may last (a may_miss, or a starter_out the injury report still lists
+    # out) is judged over his team's next this many games, fewer when the report names his
+    # return (#148).
+    absence_games: int = 4
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,7 @@ def _check_adds(adds: AddsConfig) -> AddsConfig:
         "page_reserve_margin": adds.page_reserve_margin,
         "reread_minutes": adds.reread_minutes,
         "bbm_daily_pages": adds.bbm_daily_pages,
+        "absence_games": adds.absence_games,
     }
     if adds.adds_per_night is not None:
         caps["adds_per_night"] = adds.adds_per_night

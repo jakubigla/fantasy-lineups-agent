@@ -437,8 +437,9 @@ class AddForm:
 
 
 Confidence = Literal["low", "medium", "high"]
-# A post handed to Claude in the packet, a web page, or an outside party's projection.
-SourceKind = Literal["post", "web", "projection"]
+# A post handed to Claude in the packet, a web page, an outside party's projection, or what
+# says a player is out for an absence's window (the injury report or a post, #148).
+SourceKind = Literal["post", "web", "projection", "absence"]
 WebReadKind = Literal["search", "fetch"]
 
 
@@ -448,7 +449,7 @@ class Source:
 
     kind: SourceKind
     # post: its URL as the packet gave it; web: the page's URL; projection: the packet's
-    # player id and scope for it.
+    # player id and scope for it; absence: the ref of a window in the packet.
     ref: str
     says: str  # one short line: what the source says
     # Set by ``engine.validate.check_sources`` against the packet and the call's own tool

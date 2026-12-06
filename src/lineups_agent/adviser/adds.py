@@ -25,12 +25,14 @@ from lineups_agent.engine.adds import (
 from lineups_agent.engine.droppable import Droppable
 from lineups_agent.engine.events import link_posts
 from lineups_agent.engine.validate import add_blocked, check_sources, validate_add
+from lineups_agent.engine.window import SlotPace, Window
 from lineups_agent.models import (
     IL_SLOTS,
     AddAnswer,
     BbmProjections,
     Event,
     FreeAgent,
+    InjuryReport,
     LeagueInfo,
     LinkedPost,
     NbaBoxScore,
@@ -98,6 +100,9 @@ def decide_add(
     must_yield: Callable[[], bool] | None = None,
     lines: Mapping[int, SeasonLine] | None = None,
     check_source: bool = True,
+    windows: Mapping[str, Window] | None = None,
+    report: InjuryReport | None = None,
+    pace: Sequence[SlotPace] = (),
 ) -> AddDecision:
     """At most one add for ``league``, checked against ``page`` and ``free_agents``, the
     team page and free-agent list just read.
@@ -117,6 +122,10 @@ def decide_add(
     ``check_source`` False is only for a replay of an answer kept before Claude cited
     sources: ``validate_add`` runs every check but the source one, and the decision says so
     (``source_unchecked``).
+    ``windows`` (by event key, ``engine.window.windows``) frame each absence that has one over
+    its games, each candidate's own as ``report`` (the injury report) leaves them, and
+    ``pace`` gives the league's games played per slot type for them: Claude judges such an
+    add over the window, and ``validate_add`` holds it to it.
     """
     lid = league.league_id
     cut: tuple[str, ...] = ()
@@ -145,7 +154,15 @@ def decide_add(
     blocked = add_blocked(league, page, adds_today=adds_today, adds_tonight=adds_tonight, caps=caps)
     if blocked:
         return none("no add: " + "; ".join(blocked))
-    screened = screen(events, free_agents, games, lines=lines, pool=league_pool(league))
+    screened = screen(
+        events,
+        free_agents,
+        games,
+        lines=lines,
+        pool=league_pool(league),
+        windows=windows,
+        report=report,
+    )
     found = screened.candidates
     cut = tuple(c.line() for c in screened.cut)
     if not found:
@@ -172,7 +189,15 @@ def decide_add(
     if must_yield is not None and must_yield():  # the read took long enough for a check
         raise Yielded
     packet = build_add_packet(
-        found, drops, open_spot, posts, now, table, added_tonight=added_tonight, projections=bbm
+        found,
+        drops,
+        open_spot,
+        posts,
+        now,
+        table,
+        added_tonight=added_tonight,
+        projections=bbm,
+        pace=pace,
     )
     answer = adviser.decide(lid, packet, timeout_s, now.date())
     if isinstance(answer, NoAnswer):

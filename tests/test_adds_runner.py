@@ -62,7 +62,7 @@ from lineups_agent.engine.adds import Claim
 from lineups_agent.engine.droppable import Droppable, DroppableStore
 from lineups_agent.engine.hints import HintStore
 from lineups_agent.engine.trends import TrendRule
-from lineups_agent.engine.validate import NO_SOURCE
+from lineups_agent.engine.validate import NO_SOURCE, NO_WINDOW_SOURCE
 from lineups_agent.gains_map import GainsMap, rebuild
 from lineups_agent.models import (
     AddAnswer,
@@ -4079,8 +4079,10 @@ def test_the_saved_report_listing_a_regular_out_gives_a_may_miss_standing_across
     assert (e.kind, e.player, e.team) == ("may_miss", "Myles Turner", "MIL")
     assert e.reason == TURNER_OUT_REPORT.format("no game missed yet")
     assert e.beneficiaries == ("Carl Backupson", "Gus Hinted")
-    assert w.yahoo.log == []  # it reads no Yahoo page: nothing decides on it here
-    (recorded,) = load_night(home / "nights", fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz))
+    # An event the add decides on (#148): the pass reads the league's team page.
+    fdate = fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz)
+    assert w.yahoo.log == [("GET", urls.team(LID, "5", fdate))]
+    (recorded,) = load_night(home / "nights", fdate)
     out = json.loads((recorded.path / "result.json").read_text())
     assert [m["key"] for m in out["may_miss"]] == [e.key]
 
@@ -4509,3 +4511,182 @@ def test_after_a_login_lost_at_one_league_the_reader_reads_no_other():
     assert reader(LEAGUE) is None and isinstance(reader.stop, NeedsLogin)
     other = replace(LEAGUE, league_id="777")
     assert reader(other) is None and reader.failed.keys() == {LID}
+
+
+# --- the add judged over the absence's window (#148) -----------------------------------------
+
+# Made-up Bucks games after the saved report (8:00 ET on 6 Dec), kept as a day pass's schedule
+# read keeps them; tonight's 19:30 ET game against Boston has not tipped yet.
+MIL_GAMES = (
+    ("0022600501", datetime(2026, 12, 7, 0, 30, tzinfo=UTC), "MIL", "BOS"),
+    ("0022600502", datetime(2026, 12, 9, 1, 0, tzinfo=UTC), "NYK", "MIL"),
+    ("0022600503", datetime(2026, 12, 11, 0, 0, tzinfo=UTC), "MIL", "CHI"),
+    ("0022600504", datetime(2026, 12, 12, 0, 30, tzinfo=UTC), "MIA", "MIL"),
+    ("0022600505", datetime(2026, 12, 14, 0, 0, tzinfo=UTC), "MIL", "ATL"),
+)
+WINDOW_DAYS = [
+    {"date": "2026-12-06", "opponent": "BOS", "home": True},
+    {"date": "2026-12-08", "opponent": "NYK", "home": False},
+    {"date": "2026-12-10", "opponent": "CHI", "home": True},
+    {"date": "2026-12-11", "opponent": "MIA", "home": False},
+]
+
+
+# The may_miss the saved report raises: Turner's, first raised on 6 Dec (UTC).
+TURNER_MAY_MISS = f"may_miss:{TURNER}:2026-12-06"
+
+
+def keep_schedule(w: World, games=MIL_GAMES) -> None:
+    kept = [
+        {
+            "game_id": gid,
+            "status": 1,
+            "status_text": "",
+            "period": 0,
+            "clock": "",
+            "tip": tip.isoformat(),
+            "home": home,
+            "away": away,
+        }
+        for gid, tip, home, away in games
+    ]
+    w.store.set_value(adds_runner.SCHEDULE, json.dumps(kept))
+
+
+def turner_with_kuzma(w: World) -> Yahoo:
+    """The saved report's Myles Turner (Out for 6 Dec) a regular whose learned backup is Kyle
+    Kuzma, a free agent (MIL) on the recorded free-agent page; the league's pages tonight."""
+    found = ROLLINS_ENTRY.found
+    entry = replace(
+        ROLLINS_ENTRY,
+        person_id=TURNER,
+        player="Myles Turner",
+        found=replace(found, out=("Myles Turner",)),
+    )
+    GainsMap(w.history.path).replace([entry], {"MIL": {TURNER: "Myles Turner"}}, NOW)
+    w.transport.injuries = {SAVED_REPORT: INJURIES}
+    yahoo = Yahoo()
+    fdate = fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz)
+    yahoo.pages[urls.team(LID, "5", fdate)] = yahoo.pages[TEAM_PAGE]
+    return yahoo
+
+
+def window_answer(*sources: Source) -> AddAnswer:
+    return replace(ANSWER, reason="Kuzma starts while Turner is out", sources=sources, web=())
+
+
+def test_a_may_miss_backup_is_judged_over_the_window_citing_the_report_and_replays_alike(
+    home, quiet
+):
+    """#87 acceptance 4. Reference: the saved report's row (Myles Turner, MIL, Out for 6 Dec,
+    Injury/Illness - Right MCL Sprain), the Bucks games the test keeps, and the recorded
+    free-agent page (Kyle Kuzma, MIL, FA)."""
+    said = window_answer(Source("absence", TURNER_MAY_MISS, "Turner out: MCL sprain"))
+    w = World(home, adviser=Adviser(said))
+    yahoo = turner_with_kuzma(w)
+    keep_schedule(w)
+    result = w.run(yahoo, now=REPORT_AT)
+    (e,) = result.may_miss
+    assert e.key == TURNER_MAY_MISS
+
+    (d,) = result.decisions
+    assert (d.decision.add.yahoo_id, d.decision.drop.yahoo_id) == (KUZMA, NESMITH)
+    assert d.outcome == "shadow" and d.decision.events == (e.key,)
+    assert [(s.kind, s.ref, s.verified) for s in d.decision.sources] == [("absence", e.key, True)]
+    packet = w.adviser.packets[-1]
+    (window,) = packet["windows"]
+    assert (window["ref"], window["out"], window["games"]) == (e.key, "Myles Turner", WINDOW_DAYS)
+    assert window["source"]["kind"] == "report" and window["source"]["ref"] == SAVED_REPORT
+    assert window["source"]["untrusted_text"] == "Out: Injury/Illness - Right MCL Sprain"
+    (kuzma,) = packet["candidates"]
+    (his,) = kuzma["window"]
+    assert (his["ref"], his["games"], his["of"]) == (e.key, 4, 4)
+    assert his["dates"] == [g["date"] for g in WINDOW_DAYS]
+    assert his["gain"] == ROLLINS_ENTRY.found.lines()[0].replace("Ryan Rollins", "Myles Turner")
+    # Kuzma (SF, PF) fills SF, PF, F and Util, each within pace on the recorded team page.
+    assert [p["slot"] for p in his["slot_pace"]] == ["SF", "PF", "F", "Util"]
+    assert his["games_that_count"] == 4
+    assert packet["window_note"]
+
+    # The recorded night, decided again with the answer Claude gave: the same add.
+    fdate = fantasy_date(REPORT_AT, SHADOW.fantasy_day_tz)
+    ((recorded, (again,)),) = replay(home / "nights", fdate, [])
+    assert recorded.inputs.may_miss and recorded.inputs.schedule
+    assert again.decision.add.yahoo_id == KUZMA and again.decision.problems == ()
+    assert again.decision.packet == d.decision.packet
+
+
+def test_a_window_add_without_its_absences_source_or_with_no_game_in_it_is_refused(home, quiet):
+    """#87 acceptance 4, the refusals: a page the call read is no source of the absence, and
+    with no game kept for the Bucks the backup has no game in the window."""
+    w = World(home, adviser=Adviser(replace(window_answer(*SOURCED["sources"]), **SOURCED)))
+    yahoo = turner_with_kuzma(w)
+    keep_schedule(w)
+    (d,) = w.run(yahoo, now=REPORT_AT).decisions
+    assert d.decision.add is None
+    assert d.decision.problems == (NO_WINDOW_SOURCE,)
+
+    said = window_answer(Source("absence", TURNER_MAY_MISS, "Turner out"))
+    w2 = World(home / "other", adviser=Adviser(said))
+    yahoo = turner_with_kuzma(w2)
+    (d,) = w2.run(yahoo, now=REPORT_AT).decisions  # no schedule kept: no game in the window
+    assert d.decision.add is None
+    assert d.decision.problems == (
+        f"add {KUZMA} has no game in the window of Myles Turner's absence",
+    )
+
+
+def test_a_day_passs_backfill_keeps_the_games_to_come_for_the_windows(home):
+    schedule = (FIX / "nba" / "schedule_orl_2026-27.json").read_bytes()
+
+    class Season(Transport):
+        def __call__(self, req, timeout_s):
+            if "scheduleLeagueV2" in req.full_url:
+                self.requests.append(req)
+                return schedule
+            return super().__call__(req, timeout_s)
+
+    w = World(home)
+    w.transport = Season()
+    w.watcher = w.make()
+    at = datetime(2027, 1, 3, 12, 0, tzinfo=UTC)
+    w.run(now=at, backfill=True)
+    kept = json.loads(w.store.value(adds_runner.SCHEDULE))
+    assert kept and all(datetime.fromisoformat(g["tip"]) > at for g in kept)
+    # ORL's next game after noon on 3 Jan, as the schedule lists it: v MEM at 23:00 UTC.
+    first, *_ = w.watcher._upcoming(at, 2)
+    assert (first.game_id, first.home, first.away) == ("0022600504", "ORL", "MEM")
+    # A day pass that could not read the schedule keeps the last one.
+    w.transport = Transport()
+    w.watcher = w.make()
+    w.run(now=at, backfill=True)
+    assert json.loads(w.store.value(adds_runner.SCHEDULE)) == kept
+
+
+def test_a_kept_schedule_in_another_shape_gives_no_game(home, caplog):
+    w = World(home)
+    w.store.set_value(adds_runner.SCHEDULE, '[{"game_id": "1"}]')
+    assert w.watcher._upcoming(NOW, 4) == ()
+    assert "kept schedule unreadable" in caplog.text
+
+
+def test_a_starter_out_with_his_may_miss_behind_it_takes_its_place_and_its_window(home, nba):
+    """Tonight's box score makes Turner a starter_out while the report's may_miss for him
+    stands: the league decides on the starter_out alone, judged over the may_miss's window."""
+    starter = turner_out()
+    said = window_answer(Source("absence", starter.key, "Turner out: MCL sprain"))
+    w = World(home, adviser=Adviser(said))
+    yahoo = turner_with_kuzma(w)
+    keep_schedule(w)
+    result = w.run(yahoo, now=REPORT_AT)
+    assert [e.key for e in result.may_miss] == [TURNER_MAY_MISS]  # it stands behind it
+    packet = w.adviser.packets[-1]
+    assert [e["key"] for e in packet["events"]] == [starter.key]
+    (window,) = packet["windows"]
+    assert (window["ref"], window["source"]["ref"]) == (starter.key, SAVED_REPORT)
+    (d,) = result.decisions
+    assert d.decision.add.yahoo_id == KUZMA and d.decision.events == (starter.key,)
+
+
+def test_a_team_page_without_its_maximum_games_box_gives_no_pace():
+    assert adds_runner._games_played("<html><body></body></html>") == {}
