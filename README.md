@@ -278,6 +278,7 @@ reread_minutes = 90                   # a league's free-agent list is read again
 x_source = "api"                      # X through the official X API, GET only
 x_accounts = ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]  # whole timelines
 x_filtered_accounts = ["ShamsCharania", "UnderdogNBA"]          # only posts with a keyword
+# x_filter_keywords = ["out", "contusion", ...]  # default: 28 injury words, in as many searches as X's 512-character limit needs
 x_bearer_token_file = "~/.local/share/fantasy-lineups-agent/x-token.txt"
 x_monthly_budget_usd = 20.0           # also set this limit in X's console
 bluesky_accounts = []                 # public, no key
@@ -294,8 +295,9 @@ An unknown key in a table makes loading fail with an error.
 `uv run lineups adds-mode shadow` (or `off` or `live`), or ask Claude for it.
 While it is not `off`, the daemon runs a watch pass for the roto account with each day pass and
 every 15 minutes from an hour before the night's first tip to an hour after its last final. A pass
-reads NBA.com's scoreboard and box scores and the posts of the sources above, and at most once
-an hour Yahoo's Transaction Trends (one page: today's adds and drops across all Yahoo leagues).
+reads NBA.com's scoreboard and box scores, the posts of the sources above, and at most once an
+hour the NBA's official injury report (the latest of its quarter-hourly PDFs) and Yahoo's
+Transaction Trends (one page: today's adds and drops across all Yahoo leagues).
 Only when a player is out, back, newly starting or breaking out, or is trending across Yahoo
 (many adds, or a jump in % rostered since the last read, at most 60% rostered) and a league has
 not yet decided on him, does it read each roto league's team page and free-agent list, and ask
@@ -326,7 +328,9 @@ the summary shows the night's.
 
 In shadow, nothing is added or dropped: the night summary lists each
 "would add X for Y" with its reason, evidence and confidence, and why nothing was added
-elsewhere. `lineups status` shows the last watch pass. With `off`, none of these sources is read.
+elsewhere. `lineups status` shows the last watch pass, what each source gave it (`NBA report: 41
+players`, `X: 3 posts`) and what X's reads cost this month against `x_monthly_budget_usd`. With
+`off`, none of these sources is read.
 
 A player on waivers is never claimed. One who stands to gain from an absence as a free agent
 would is listed instead, in the summary and on the league's Tonight tab in the cockpit: "worth a

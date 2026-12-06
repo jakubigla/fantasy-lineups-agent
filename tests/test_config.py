@@ -216,6 +216,10 @@ def test_x_and_bluesky_defaults(tmp_path, monkeypatch):
     assert a.x_accounts == ["redrock_bball", "MS_NBAFantasy", "DanBesbris"]
     assert a.x_filtered_accounts == ["ShamsCharania", "UnderdogNBA"]
     assert {"out", "questionable", "returning", "starting", "will play"} <= set(a.x_filter_keywords)
+    # #87: the words a news post uses of a player hurt before the report lists him.
+    hurt = {"contusion", "sprain", "strain", "soreness", "tightness", "X-rays", "MRI", "exited"}
+    hurt |= {"left the game", "won't return", "ruled out", "day-to-day", "sidelined"}
+    assert hurt | {"minutes restriction"} <= set(a.x_filter_keywords)
     assert a.x_bearer_token_file == str(paths.data_dir() / "x-token.txt")
     assert (a.x_monthly_budget_usd, a.x_post_price_usd, a.x_user_price_usd) == (20, 0.005, 0.01)
     assert a.bluesky_accounts == []

@@ -338,6 +338,13 @@ def test_status_shows_the_last_watch_pass_and_the_add_calls():
             "watch_shut_out": False,
         },
         "sources": None,
+        "x": {
+            "month": f"{datetime.now(UTC):%Y-%m}",
+            "posts": 0,
+            "users": 0,
+            "spent_usd": 0.0,
+            "budget_usd": 20.0,
+        },
         "last_season": None,
     }
     st = StateStore(paths.state_db())
@@ -433,6 +440,23 @@ def test_status_names_what_each_source_gave_the_last_watch_pass_that_read_them()
     assert datetime.fromisoformat(sources["at"]) == now - timedelta(hours=1)
     assert {datetime.fromisoformat(line["at"]) for line in sources["lines"]} == {
         now - timedelta(hours=1)
+    }
+
+
+def test_status_gives_this_months_x_reads_and_their_cost():
+    from lineups_agent.signals.x_api import POSTS, USERS
+
+    now = datetime.now(UTC)
+    st = StateStore(paths.state_db())
+    st.bump(POSTS, now.date().replace(day=1), by=100)
+    st.bump(USERS, now.date().replace(day=1), by=2)
+    st.close()
+    assert cs.status()["adds"]["x"] == {
+        "month": f"{now:%Y-%m}",
+        "posts": 100,
+        "users": 2,
+        "spent_usd": 0.52,
+        "budget_usd": 20.0,
     }
 
 
