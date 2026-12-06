@@ -83,6 +83,7 @@ from lineups_agent.names import normalize_name
 __all__ = [
     "ABSENCES",
     "MISSES",
+    "TEAM_WORDS",
     "EventThresholds",
     "detect",
     "link_posts",
@@ -687,6 +688,12 @@ _TEAMS: dict[str, tuple[str, ...]] = {
     "UTA": ("utah", "jazz"),
     "WAS": ("washington", "wizards"),
 }
+# Each word of a team's names, and each tricode, in lower case ("boston", "celtics", "trail",
+# "76ers", "bos"): ``may_miss`` reads a team after "vs" with them.
+TEAM_WORDS = frozenset(
+    {w for names in _TEAMS.values() for name in names for w in name.split()}
+    | {code.lower() for code in _TEAMS}
+)
 # Other sites' spellings of a tricode (ESPN's, Basketball Monster's), read as the one above.
 _TEAM_SPELLINGS = {
     "BRK": "BKN",
