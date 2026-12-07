@@ -1794,6 +1794,12 @@ def test_a_month_after_since_and_before_a_year_does_not_end_his_sentence(lead, m
     assert said(text.replace("since", "SINCE")) == []
 
 
+@pytest.mark.parametrize("after", ["2025 games", "2025 was", "20000", "2025s"])
+def test_a_month_after_since_and_a_lead_before_a_count_or_no_year_ends_his_sentence(after):
+    text = f"Alex Fakename hasn't played since mid-Dec. {after} without Bo Smithname"
+    assert said(text) == ["Alex Fakename"]
+
+
 @pytest.mark.parametrize("month", ["Nov", "Sept"])
 def test_a_month_right_after_since_and_before_a_day_does_not_end_his_sentence(month):
     text = f"Alex Fakename hasn't played since {month}. 20 without Bo Smithname"
