@@ -1719,7 +1719,7 @@ def test_a_postseason_but_this_one_after_yet_or_again_is_a_career_fact(text):
 
 
 @pytest.mark.parametrize("month", ["Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep",
-                                   "Sept", "Oct", "Nov", "Dec", "nov", "NOV"])  # fmt: skip
+                                   "Sept", "Oct", "Nov", "Dec", "NOV", "SEPT"])  # fmt: skip
 def test_a_month_before_a_day_does_not_end_his_sentence(month):
     assert said(f"Alex Fakename hasn't played since {month}. 20") == ["Alex Fakename"]
     assert said(f"Alex Fakename hasn't played since {month}. 20 without Bo Smithname") == []
@@ -1779,12 +1779,55 @@ def test_another_mark_after_a_month_still_ends_his_sentence(mark):
     assert said(text) == []
 
 
+@pytest.mark.parametrize("date", ["20", "2025"])
+@pytest.mark.parametrize("month", ["nov", "sept", "nOV", "dEC"])
+def test_a_month_in_lower_case_right_after_since_ends_his_sentence(month, date):
+    text = f"Alex Fakename hasn't played since {month}. {date} without Bo Smithname"
+    assert said(text) == ["Alex Fakename"]
+
+
 @pytest.mark.parametrize("lead", ["", "early ", "late ", "mid ", "mid-", "EARLY ", "Mid-"])
 @pytest.mark.parametrize("month", ["Nov", "Sept"])
-def test_a_month_after_since_and_before_a_day_does_not_end_his_sentence(lead, month):
-    text = f"Alex Fakename hasn't played since {lead}{month}. 20 without Bo Smithname"
+def test_a_month_after_since_and_before_a_year_does_not_end_his_sentence(lead, month):
+    text = f"Alex Fakename hasn't played since {lead}{month}. 2025 without Bo Smithname"
     assert said(text) == []
     assert said(text.replace("since", "SINCE")) == []
+
+
+@pytest.mark.parametrize("month", ["Nov", "Sept"])
+def test_a_month_right_after_since_and_before_a_day_does_not_end_his_sentence(month):
+    text = f"Alex Fakename hasn't played since {month}. 20 without Bo Smithname"
+    assert said(text) == []
+    assert said(text.replace("since", "SINCE")) == []
+
+
+@pytest.mark.parametrize("lead", ["early ", "late ", "mid ", "mid-", "EARLY ", "Mid-"])
+@pytest.mark.parametrize("month", ["Nov", "Sept"])
+def test_a_month_after_since_and_a_lead_before_a_day_ends_his_sentence(lead, month):
+    text = f"Alex Fakename hasn't played since {lead}{month}. 20 without Bo Smithname"
+    assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Alex Fakename has been great since mid-Nov. 3 of them sat out tonight",
+        "Alex Fakename has averaged 25 points since early Jan. 2 more players are out tonight",
+        "Alex Fakename has been great since nov. 3 of them sat out tonight",
+    ],
+)
+def test_a_month_after_a_lead_or_in_lower_case_ends_his_sentence_before_a_count(text):
+    assert said(text) == []
+
+
+def test_a_month_after_a_lead_ends_a_sentence_saying_he_is_out():
+    text = "Alex Fakename has been out since mid-Nov. 3 of them are available tonight"
+    assert said(text) == ["Alex Fakename"]
+
+
+def test_a_real_date_after_since_still_says_he_is_out():
+    text = "Alex Fakename has been out since Nov. 20 with a sprained ankle"
+    assert said(text) == ["Alex Fakename"]
 
 
 @pytest.mark.parametrize(
