@@ -318,8 +318,9 @@ count of something else ("in the 4th in three straight games", "30 all season") 
 played after it ("a single game together this season", "off the bench", "yet at the 5", "since the
 trade without Smith", "since November under 30 minutes"), though a cause after since still counts
 ("since spraining his ankle at the end of November", "since the trade that sent him to Boston").
-"fouling out" says nothing either. A month's abbreviation before a day or a year ("Nov. 20",
-"Dec. 2025") doesn't end a sentence; one before a count ("in Feb. 2 days later") does. A past or
+"fouling out" says nothing either. A month's abbreviation right after since, before a day or a
+year ("since Nov. 20", "since mid-Dec. 2025"), doesn't end a sentence; any other ("in Feb. 3
+nights later", "on Nov. 20", "since Feb. 2 days later") does. A past or
 habitual one says out only when a game's day follows it, directly or after "again", "at all" or a
 team ("didn't play Saturday",
 "doesn't play this weekend", "didn't play in Saturday's loss", "against Boston tonight"), with

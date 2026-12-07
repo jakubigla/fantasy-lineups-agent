@@ -419,11 +419,12 @@ _INNER_COMMA = re.compile(r",([^,]*)")  # a comma inside one, and what follows u
 # "Achilles Tendon", "MRI pending" or "Grade 2".
 _FULL_NAME = re.compile(rf"\s*(?!{_NOT_NAME})[A-Z][a-z][\w'.-]*\s+[A-Z][a-z]")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
-# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation before a day (1 to
+# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation right after
+# "since" (``_SINCE_MONTH``: "since", "since early", "late", "mid" or "mid-") before a day (1 to
 # 31, "st", "nd", "rd" or "th" after it or not) or a four-digit year, when none of ``_UNITS``,
-# "straight" or a team's word (``events.TEAM_WORDS``) follows it ("since Nov. 20", "Sept. 3rd",
-# "Dec. 2025"; "out in Nov. Next…", "traded in Feb. 2 days later", "in Jan. 3 Bucks are…" and "in
-# Dec. 76ers…" end one).
+# "straight" or a team's word (``events.TEAM_WORDS``) follows it ("since Nov. 20", "since mid-Sept.
+# 3rd", "since Dec. 2025"; "out in Nov. Next…", "traded in Feb. 3 nights later", "on Nov. 20",
+# "since Feb. 2 days…" and "since Dec. 76ers…" end one).
 _MONTHS = ("jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _UNITS = (
     "day",
@@ -444,9 +445,14 @@ _DATE = (
     r"\.\s+(?:(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?|\d{4})(?![\w'-])"
     rf"(?!\s+(?i:(?:{_words(_UNITS)})s?|straight|{_words(sorted(TEAM_WORDS))})(?![\w'-]))"
 )
+_SINCE_MONTH = "|".join(
+    rf"(?<=\b(?i:since\s{lead}{month}))"
+    for lead in ("", r"early\s", r"late\s", r"mid\s", "mid-")
+    for month in (f"(?:{_words(_MONTHS)})", "sept")
+)
 _SENTENCE = re.compile(
     r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])"
-    rf"(?!(?:(?<=\b(?i:{_words(_MONTHS)}))|(?<=\b(?i:sept))){_DATE})"
+    rf"(?!(?:{_SINCE_MONTH}){_DATE})"
     r"[.!?;]\s+|\n+"
 )
 
