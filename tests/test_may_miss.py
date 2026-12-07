@@ -1763,6 +1763,7 @@ def test_a_month_before_anything_but_a_day_still_ends_his_sentence(text):
 def test_a_month_before_a_count_of_something_still_ends_his_sentence(unit):
     text = f"Alex Fakename hasn't played since Feb. 2 {unit} without Bo Smithname"
     assert said(text) == ["Alex Fakename"]
+    assert said(text.replace(" 2 ", " 2\t")) == ["Alex Fakename"]
 
 
 @pytest.mark.parametrize("word", ["gameday", "pointers", "yearly", "weekend"])
