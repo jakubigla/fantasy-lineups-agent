@@ -369,7 +369,8 @@ pass: one decided on an earlier read has those pages read again and is decided a
 league whose team page loads but can't be read the same way in two passes in a row (a layout
 this version can't parse) is not read again that night, with one line in the summary. A team
 page that loads without its roster (Yahoo's anti-adblock page) is loaded once more first, as the
-lineup passes do, and a team page read fine ends the run; Yahoo or the browser failing (a
+lineup passes do, and a team page read fine ends the run; a league that hasn't drafted yet
+(Yahoo's pre-draft view in place of the roster) is loaded once and not read again that night; Yahoo or the browser failing (a
 refused connection, a 5xx, a timeout) never skips a league. A pass reads
 no Yahoo page once the day's count is within the lineups' reserve of `yahoo_daily_pages`: the
 pages the lineups read on the second busiest of the last 7 days that had any (the account's
@@ -498,6 +499,7 @@ running it again reloads it. `--dry-run` prints the plist without installing.
 | **needs login** | The Yahoo session expired or Yahoo asked for a check. Run `uv run lineups login <account>`, log in, then quit Chrome with Cmd+Q. |
 | **browser busy** | A login window (or another session) still holds that account's browser. Quit it; the next pass retries. |
 | **ad-block / broken page** | Yahoo served a page the agent could not read, often because of an ad blocker or a changed layout. Open the account's Chrome profile, allow yahoo.com, and check the page loads. |
+| **League not drafted yet** | The league's draft hasn't happened, so its team page has no roster yet. The agent loads it once a pass and skips the league until the draft; nothing to do. |
 | **roster illegal** | Yahoo shows the roster as illegal (for example a healthy player still on IL), and the agent saves no lineup that leaves it so. If an out player can take his IL slot, the agent swaps them (on a day the player coming back has no game or would sit on the bench, only when the lineup needs another change too); otherwise only an add or drop fixes it: make it yourself on Yahoo. |
 | **on battery** | The Mac is unplugged on a game night, so the overnight checks may not run. Plug it in. |
 | The plugin's tools do not show up | Run `/mcp` in Claude Code to see the server's error. |

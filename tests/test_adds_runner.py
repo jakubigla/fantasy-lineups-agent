@@ -2942,6 +2942,59 @@ def test_the_anti_adblock_page_is_loaded_once_more_and_skips_no_league(home):
     assert w.store.count(watch_pages("roto"), TODAY_LOCAL) == 2 * 9  # the reload is a page
 
 
+PREDRAFT = (FIX / "yahoo" / "roto" / "live" / "team_60014_predraft.html").read_text()
+
+
+class Asked(Adviser):
+    """Keeps the league of each Claude call."""
+
+    def __init__(self, *answers: AddAnswer | NoAnswer) -> None:
+        super().__init__(*answers)
+        self.leagues: list[str] = []
+
+    def decide(self, league_id, packet, timeout_s, today):
+        self.leagues.append(league_id)
+        return super().decide(league_id, packet, timeout_s, today)
+
+
+def test_a_league_that_hasnt_drafted_is_loaded_once_a_night_and_never_unread(home):
+    w = World(home, adviser=(adviser := Asked(WAIT)))
+    every = replace(SHADOW, adds=replace(SHADOW.adds, reread_minutes=0))
+    loads = []
+    for n in range(2):
+        yahoo, leagues = four_leagues(counted(w), {"2": PREDRAFT})
+        out = w.run(yahoo, cfg=every, now=NOW + n * MIN17, opener=Opener(yahoo, leagues=leagues))
+        assert out.unread == ()
+        assert [d.league.league_id for d in out.decisions] == [LID, "1", "3"]
+        assert ("GET", urls.free_agents("2")) not in yahoo.log
+        loads.append(yahoo.log.count(("GET", urls.team("2", "5", FDATE))))
+    assert loads == [1, 0]  # one load, no reload, and not read again tonight
+    assert adviser.leagues and "2" not in adviser.leagues  # no Claude call for it
+    assert w.store.events(NOW - timedelta(days=1), [adds_runner.SKIP]) == []
+    assert w.watcher._failures == {}
+    w.watcher._night_reads(FDATE + timedelta(days=1))
+    assert w.watcher._undrafted == set()  # the next night reads it again
+
+
+class AdblockThenPredraft(Counting):
+    """League 2's team page loads as the anti-adblock page, then as the pre-draft view."""
+
+    def fetch(self, url: str) -> PageResult:
+        r = super().fetch(url)
+        if url == urls.team("2", "5", FDATE):
+            first = self.log.count(("GET", url)) == 1
+            return replace(r, html=ADBLOCK if first else PREDRAFT)
+        return r
+
+
+def test_a_broken_load_reloaded_into_the_pre_draft_view_is_not_unread(home):
+    w = World(home, adviser=Adviser(WAIT))
+    yahoo, leagues = four_leagues(AdblockThenPredraft(w.store))
+    out = w.run(yahoo, opener=Opener(yahoo, leagues=leagues))
+    assert yahoo.log.count(("GET", urls.team("2", "5", FDATE))) == 2
+    assert out.unread == () and w.watcher._undrafted == {"2"}
+
+
 def test_a_page_broken_on_both_loads_of_a_pass_counts_once(home):
     w = World(home, adviser=Adviser(WAIT))
     yahoo, leagues = four_leagues(counted(w), {"2": ADBLOCK})

@@ -70,6 +70,7 @@ from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
     lineup_of,
+    not_drafted,
     parse_games_played,
     parse_league_list,
     parse_settings,
@@ -91,6 +92,9 @@ SWAP_REJECTED = "il_swap_rejected"  # a save with an IL swap Yahoo did not keep
 # every pass that night writes the one summary line the first one did.
 IL_HELD = "il_held"
 ILLEGAL_HELD = "roster flagged illegal by Yahoo; "
+# A league that hasn't drafted yet (#175): skipped, with one quiet alert a day.
+NOT_DRAFTED = "not drafted yet"
+NOT_DRAFTED_KEY = "not_drafted"
 
 GamesPlayed = dict[str, tuple[int, int]]
 T = TypeVar("T")
@@ -287,6 +291,10 @@ def _answer_from_json(league_id: str, text: str) -> AdviceAnswer:
 
 def _moves_json(moves: Sequence[Move]) -> list[dict]:
     return [{"id": m.yahoo_id, "name": m.name, "from": m.from_slot, "to": m.to_slot} for m in moves]
+
+
+class _NotDrafted(Exception):
+    """The league hasn't drafted yet: its team page shows Yahoo's pre-draft view."""
 
 
 class _Skip(Exception):
@@ -562,6 +570,22 @@ class _Pass:
         self._alert(f"fetch:{lid}", "Yahoo page failed", f"{league.name}: {exc}")
         return f"fetch failed: {exc}"
 
+    def _not_drafted(self, league: LeagueInfo, fdate: date) -> None:
+        """A league that hasn't drafted yet: skipped for the pass, with no outcome (no
+        summary line) and one quiet alert a local day, for ``status``."""
+        lid = league.league_id
+        self.failed.add(lid)
+        self._log(
+            "league_pass",
+            {"league": lid, "fdate": fdate.isoformat(), "skipped": NOT_DRAFTED},
+        )
+        if self.store.bump(f"{NOT_DRAFTED_KEY}:{lid}", self.now.date()) == 1:
+            self._alert(
+                f"{NOT_DRAFTED_KEY}:{lid}",
+                "League not drafted yet",
+                f"{league.name}: {NOT_DRAFTED}; no lineup to set until the draft.",
+            )
+
     def _guarded(self, league: LeagueInfo, fdate: date, step: Callable[[], T]) -> T | None:
         """Run one league step; per-league failures become an outcome.
 
@@ -573,6 +597,9 @@ class _Pass:
             return step()
         except (NeedsLogin, PageBudgetExceeded, BrowserBusy):
             raise
+        except _NotDrafted:
+            self._not_drafted(league, fdate)
+            return None
         except _Skip as skip:
             problem = skip.problem
         except FetchFailed as exc:
@@ -604,13 +631,17 @@ class _Pass:
 
     # -- pages and plans ---------------------------------------------------------
 
-    def _fetch_team(self, url: str) -> str:
+    def _fetch_team(self, url: str, *, undrafted_ok: bool = False) -> str:
         """The team page. A load without the roster table (Yahoo's anti-adblock
-        page) is reloaded once, then fails."""
+        page) is reloaded once, then fails. With ``undrafted_ok`` (a league's first read
+        for a date, never the re-read after a save), a load showing Yahoo's pre-draft
+        view raises ``_NotDrafted`` at once, with no reload."""
         for _ in range(2):
             html = self.session.fetch(url).html
             if not _roster_missing(html):
                 return html
+            if undrafted_ok and not_drafted(html):
+                raise _NotDrafted
             self._log("broken_page", {"url": url})
         raise FetchFailed(self.account, "broken team page (loaded twice)")
 
@@ -636,7 +667,7 @@ class _Pass:
     def _prepare(self, league: LeagueInfo, fdate: date, pregame: bool) -> _Work | None:
         lid = league.league_id
         url = urls.team(lid, league.team_id, fdate)
-        html = self._fetch_team(url)
+        html = self._fetch_team(url, undrafted_ok=True)
         if league.scoring == "roto" and lid not in self.gp:
             # Maximum Games box of the first date's page; unknown pace if missing.
             try:

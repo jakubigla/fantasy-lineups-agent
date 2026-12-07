@@ -543,6 +543,60 @@ def test_broken_page_twice_skips_league_and_alerts(store, notes, alerts):
     assert any(e["league"] == "83009" for e in events(store, "fetch_failed"))
 
 
+PREDRAFT = fixture("roto", "team_60014_predraft.html")  # before the league's draft (#175)
+ROTO_PREDRAFT = replace(ROTO_83009, league_id="60014", team_id="7", name="League 1")
+
+
+def test_a_league_that_hasnt_drafted_is_loaded_once_and_skipped_without_a_fetch_alert(
+    store, notes, alerts
+):
+    other = replace(ROTO_83009, league_id="L2")
+    session = FakeSession({url(ROTO_PREDRAFT): PREDRAFT, url(other): roto_83009_html()})
+    out = run(session, [ROTO_PREDRAFT, other], store, notes, alerts, LIVE)
+    assert session.fetched.count(url(ROTO_PREDRAFT)) == 1  # no reload
+    assert not any(u == url(ROTO_PREDRAFT) for u, _ in session.submitted)  # nothing written
+    assert [o.league_id for o in out] == ["L2"]  # no outcome: no summary line
+    assert alerts.keys == ["not_drafted:60014"]  # no fetch: alert, one quiet line
+    assert "League 1: not drafted yet" in alerts.bodies["not_drafted:60014"]
+    assert events(store, "fetch_failed") == [] and events(store, "broken_page") == []
+    skipped = [e for e in events(store, "league_pass") if e["league"] == "60014"]
+    assert skipped == [
+        {
+            "account": "roto",
+            "league": "60014",
+            "fdate": FDATE.isoformat(),
+            "skipped": "not drafted yet",
+        }
+    ]
+
+
+def test_a_league_that_hasnt_drafted_is_skipped_for_the_pass_with_one_alert_a_day(
+    store, notes, alerts
+):
+    session = FakeSession({url(ROTO_PREDRAFT): PREDRAFT})
+    for now in (NOW, NOW + timedelta(hours=3), NOW + timedelta(days=1)):
+        out = run(
+            session, [ROTO_PREDRAFT], store, notes, alerts, SHADOW, fdates=[FDATE, NEXT], now=now
+        )
+        assert out == []
+    assert session.fetched == [url(ROTO_PREDRAFT)] * 3  # one load a pass, no pre-set date
+    assert alerts.keys == ["not_drafted:60014"] * 2  # the first pass of each local day
+
+
+def test_a_pre_draft_page_on_the_reread_after_a_save_fails_as_a_broken_page(
+    store, notes, alerts, synthetic
+):
+    """Only a league's first read may be the pre-draft view: after a save, a page without
+    the roster table is a broken load, reloaded once, then a fetch failure as before."""
+    league = syn_league()
+    store.save_lineup("L1", FDATE, {"a": "BN", "b": "PG"})
+    before = synthetic.add(swap_page("BN", "PG", b_status="O"))
+    session = SynSession(url(league), before, [(PREDRAFT, before)])
+    o = only(run(session, [league], store, notes, alerts), "L1")
+    assert len(session.submitted) == 1 and session.fetched == [url(league)] * 3
+    assert not o.wrote and "fetch:L1" in alerts.keys and "not_drafted:L1" not in alerts.keys
+
+
 def test_fetch_failed_skips_only_that_league(store, notes, alerts):
     session = FakeSession(
         {
