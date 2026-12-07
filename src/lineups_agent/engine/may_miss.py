@@ -419,12 +419,14 @@ _INNER_COMMA = re.compile(r",([^,]*)")  # a comma inside one, and what follows u
 # "Achilles Tendon", "MRI pending" or "Grade 2".
 _FULL_NAME = re.compile(rf"\s*(?!{_NOT_NAME})[A-Z][a-z][\w'.-]*\s+[A-Z][a-z]")
 # A sentence ends at . ! ? ; followed by a space, or at a line break; never after "Jr." (in any
-# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation right after
-# "since" (``_SINCE_MONTH``: "since", "since early", "late", "mid" or "mid-") before a day (1 to
-# 31, "st", "nd", "rd" or "th" after it or not) or a four-digit year, when none of ``_UNITS``,
-# "straight" or a team's word (``events.TEAM_WORDS``) follows it ("since Nov. 20", "since mid-Sept.
-# 3rd", "since Dec. 2025"; "out in Nov. Next…", "traded in Feb. 3 nights later", "on Nov. 20",
-# "since Feb. 2 days…" and "since Dec. 76ers…" end one).
+# case), "vs.", a capital initial ("P.J. Washington") or a month's abbreviation after "since",
+# when none of ``_UNITS``, "straight" or a team's word (``events.TEAM_WORDS``) follows what comes
+# next: right after "since" (``_SINCE_MONTH``), a month with a capital ("Nov", "NOV") before a day
+# (1 to 31, "st", "nd", "rd" or "th" after it or not) or a four-digit year; after "since early",
+# "late", "mid" or "mid-" (``_SINCE_LEAD_MONTH``), a month before a four-digit year ("since Nov.
+# 20", "since Sept. 3rd", "since mid-Dec. 2025"; "out in Nov. Next…", "traded in Feb. 3 nights
+# later", "on Nov. 20", "since nov. 3 of them…", "since mid-Nov. 3 of them…", "since Feb. 2
+# days…" and "since Dec. 76ers…" end one).
 _MONTHS = ("jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _UNITS = (
     "day",
@@ -441,18 +443,26 @@ _UNITS = (
     "assist",
     "team",
 )
-_DATE = (
-    r"\.\s+(?:(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?|\d{4})(?![\w'-])"
-    rf"(?!\s+(?i:(?:{_words(_UNITS)})s?|straight|{_words(sorted(TEAM_WORDS))})(?![\w'-]))"
+_DAY = r"(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+_COUNT = (
+    rf"(?![\w'-])(?!\s+(?i:(?:{_words(_UNITS)})s?|straight|{_words(sorted(TEAM_WORDS))})(?![\w'-]))"
 )
 _SINCE_MONTH = "|".join(
+    rf"(?<=\b(?i:since)\s{month})"
+    for month in (
+        f"(?:{_words([m.title() for m in _MONTHS])}|{_words([m.upper() for m in _MONTHS])})",
+        "(?:Sept|SEPT)",
+    )
+)
+_SINCE_LEAD_MONTH = "|".join(
     rf"(?<=\b(?i:since\s{lead}{month}))"
-    for lead in ("", r"early\s", r"late\s", r"mid\s", "mid-")
+    for lead in (r"early\s", r"late\s", r"mid\s", "mid-")
     for month in (f"(?:{_words(_MONTHS)})", "sept")
 )
 _SENTENCE = re.compile(
     r"(?<!\b(?i:jr))(?<!\bvs)(?<!\b[A-Z])"
-    rf"(?!(?:{_SINCE_MONTH}){_DATE})"
+    rf"(?!(?:{_SINCE_MONTH})\.\s+(?:{_DAY}|\d{{4}}){_COUNT})"
+    rf"(?!(?:{_SINCE_LEAD_MONTH})\.\s+\d{{4}}{_COUNT})"
     r"[.!?;]\s+|\n+"
 )
 
