@@ -1783,6 +1783,7 @@ def test_another_mark_after_a_month_still_ends_his_sentence(mark):
 def test_a_month_after_since_and_before_a_day_does_not_end_his_sentence(lead, month):
     text = f"Alex Fakename hasn't played since {lead}{month}. 20 without Bo Smithname"
     assert said(text) == []
+    assert said(text.replace("since", "SINCE")) == []
 
 
 @pytest.mark.parametrize(
@@ -1797,6 +1798,7 @@ def test_a_month_after_since_and_before_a_day_does_not_end_his_sentence(lead, mo
         "Alex Fakename has been great since then in Nov. 3 of them sat out tonight",
         "Alex Fakename has been great sincere Nov. 3 of them sat out tonight",
         "Alex Fakename has been great since early-ish Nov. 3 of them sat out tonight",
+        "Alex Fakename has been great xsince Nov. 3 of them sat out tonight",
     ],
 )
 def test_a_month_not_after_since_ends_his_sentence(text):
