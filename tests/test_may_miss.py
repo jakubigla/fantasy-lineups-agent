@@ -1786,7 +1786,7 @@ def test_a_month_in_lower_case_right_after_since_ends_his_sentence(month, date):
     assert said(text) == ["Alex Fakename"]
 
 
-@pytest.mark.parametrize("lead", ["", "early ", "late ", "mid ", "mid-", "EARLY ", "Mid-"])
+@pytest.mark.parametrize("lead", ["", "early ", "late ", "mid ", "mid-", "EARLY ", "Mid-", "MID-"])
 @pytest.mark.parametrize("month", ["Nov", "Sept"])
 def test_a_month_after_since_and_before_a_year_does_not_end_his_sentence(lead, month):
     text = f"Alex Fakename hasn't played since {lead}{month}. 2025 without Bo Smithname"
@@ -1794,10 +1794,34 @@ def test_a_month_after_since_and_before_a_year_does_not_end_his_sentence(lead, m
     assert said(text.replace("since", "SINCE")) == []
 
 
-@pytest.mark.parametrize("after", ["2025 games", "2025 was", "20000", "2025s"])
+@pytest.mark.parametrize("lead", ["early ", "late ", "mid ", "mid-", "EARLY ", "MID-"])
+@pytest.mark.parametrize("month", ["nov", "NOV", "nOV", "sept", "SEPT"])
+def test_a_month_in_any_case_after_since_and_a_lead_before_a_year_does_not_end_his_sentence(
+    lead, month
+):
+    text = f"Alex Fakename hasn't played since {lead}{month}. 2025 without Bo Smithname"
+    assert said(text) == []
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "2025 games",
+        # "was" is Washington's team word, so it reads as a count of the Wizards, not a year.
+        pytest.param("2025 was", id="2025-was-is-Washington-team-word"),
+        "20000",
+        "2025s",
+    ],
+)
 def test_a_month_after_since_and_a_lead_before_a_count_or_no_year_ends_his_sentence(after):
     text = f"Alex Fakename hasn't played since mid-Dec. {after} without Bo Smithname"
     assert said(text) == ["Alex Fakename"]
+
+
+@pytest.mark.parametrize("after", ["2025 felt", "2025 is", "2025 and"])
+def test_a_month_after_a_lead_before_a_year_and_a_word_no_team_has_does_not_end_his_sentence(after):
+    text = f"Alex Fakename hasn't played since mid-Dec. {after} without Bo Smithname"
+    assert said(text) == []
 
 
 @pytest.mark.parametrize("month", ["Nov", "Sept"])
