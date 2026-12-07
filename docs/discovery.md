@@ -17,7 +17,8 @@ names `Team N`, managers `Manager N`; league ids replaced with fake ones):
   `links_L.txt`.
 - `tests/fixtures/yahoo/roto/live/`: the same set for the 8 roto leagues, plus
   `players_myteam_1801.html` (players page, used to check what `Current` rank means) and
-  `error_report_iframe.html` (a broken load, see "Broken page loads").
+  `error_report_iframe.html` (a broken load, see "Broken page loads") and
+  `team_60014_predraft.html` (a league before its draft, see the same section).
   These are missing because their loads came back broken: `team_2902_tomorrow`,
   `team_20003_season`, `team_51005_season` and `team_210012_tomorrow`.
 
@@ -281,6 +282,13 @@ watcher should treat that page as a transient failure and reload once.
 Detect it by the missing `table#statTable0`, or by `<iframe src="https://report.error-report.com`.
 Don't search for the bare string `error-report.com`: the anti-adblock script contains it
 inside every good page too.
+
+A league that hasn't drafted yet has no `table#statTable0` either, and it is not a broken
+load. Its team page shows the pre-draft view in its place: `section#predraft-message`
+("Your team will include the following roster positions:", "Edit Pre-Draft Player
+Rankings") and a Maximum Games box with 0 played (#175). `parsers.not_drafted` reads that
+section; the lineup pass and the watch passes skip the league after one load, with no reload.
+Fixture: `roto/live/team_60014_predraft.html`.
 
 ## Requests the guard blocked (fine)
 

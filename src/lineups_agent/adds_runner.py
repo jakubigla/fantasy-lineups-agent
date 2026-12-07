@@ -183,6 +183,7 @@ from lineups_agent.state import ADDS_DECISION, StateStore, watch_pages
 from lineups_agent.yahoo import urls
 from lineups_agent.yahoo.parsers import (
     ParseError,
+    not_drafted,
     parse_free_agents,
     parse_games_played,
     parse_standings,
@@ -1337,6 +1338,7 @@ class AddsWatcher:
         self._reads_fdate: date | None = None
         self._reads: dict[str, _Kept] = {}  # league id: its last read, this fantasy date
         self._failures: dict[str, tuple[str, int]] = {}  # league id: (why, passes in a row)
+        self._undrafted: set[str] = set()  # leagues not drafted yet, this fantasy date
         self._standings: dict[str, _KeptStandings] = {}  # league id: its read, this fdate
 
     def terminate_running(self) -> None:
@@ -1631,7 +1633,8 @@ class AddsWatcher:
         """Each league's pages, read again only when they are due (``_Kept.due``), else as
         last read; and per league with a page not read now, which (team page, free-agent
         list). A league whose team page can't be parsed the same way twice is not read again
-        tonight (``_count_failures``)."""
+        tonight (``_count_failures``). A league that hasn't drafted yet is left out, neither
+        read again on this fantasy date nor unread."""
         self._night_reads(base.fdate)
         every = timedelta(minutes=cfg.adds.reread_minutes)
         reads: list[LeagueRead] = []
@@ -1642,12 +1645,17 @@ class AddsWatcher:
                 out.unread += [(x.league_id, YIELDED) for x in ours[i:]]
                 break
             lid = lg.league_id
+            if lid in self._undrafted:
+                continue
             kept = self._reads.get(lid)
             team, players = (True, True) if kept is None else kept.due(base.at, every, marks)
             try:
                 read = self._read(
                     reader, lg, base, taken.get(lid), marks, team=team, players=players
                 )
+            except _NotDrafted:
+                self._undrafted.add(lid)
+                continue
             except _TeamUnread as e:
                 failed[lid] = e.why
                 out.unread.append((lid, f"could not read Yahoo: {e.why}"))
@@ -1679,6 +1687,7 @@ class AddsWatcher:
         """A new fantasy date starts with no kept read and no failure."""
         if self._reads_fdate != fdate:
             self._reads_fdate, self._reads, self._failures = fdate, {}, {}
+            self._undrafted = set()
             self._standings = {}
 
     def _skipped(self, now: datetime, fdate: date) -> set[str]:
@@ -1829,7 +1838,8 @@ class AddsWatcher:
         its free-agent list was read under. A team page that loaded but can't be parsed
         raises ``_TeamUnread``: the league's own failure, never Yahoo's or the session's. A
         load without the roster table (Yahoo's anti-adblock page) is loaded once more first,
-        as the lineup runner does. A team page that parses ends its league's run of
+        as the lineup runner does; a load showing Yahoo's pre-draft view is not, and raises
+        ``_NotDrafted``. A team page that parses ends its league's run of
         failures (``_count_failures``), whatever the free-agent list does next."""
         lid = lg.league_id
         kept = self._reads.get(lid)
@@ -1838,8 +1848,10 @@ class AddsWatcher:
             assert tz is not None
             url = urls.team(lid, lg.team_id, base.fdate)
             raw = reader.fetch(url).html
-            if roster_missing(raw):
+            if roster_missing(raw) and not not_drafted(raw):
                 raw = reader.fetch(url).html
+            if not_drafted(raw):
+                raise _NotDrafted(f"team {lid}/{lg.team_id}: not drafted yet")
             team_html = _as_fixture(raw)
             try:
                 page = parse_team_page(team_html, lid, lg.team_id, base.fdate, tz)
@@ -2307,6 +2319,10 @@ class _TeamUnread(Exception):
     def __init__(self, why: str) -> None:
         super().__init__(why)
         self.why = why
+
+
+class _NotDrafted(_TeamUnread):
+    """A league's team page shows Yahoo's pre-draft view: nothing to read until the draft."""
 
 
 @dataclass(frozen=True)

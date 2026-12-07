@@ -11,6 +11,7 @@ from lineups_agent.yahoo.parsers import (
     ParseError,
     is_broken_team_page,
     lineup_of,
+    not_drafted,
     parse_add_form,
     parse_free_agents,
     parse_games_played,
@@ -497,6 +498,36 @@ def test_broken_team_page_detection():
     # Only the roster table's absence calls for a reload: no form is every row locked.
     assert roster_missing(live("roto", "error_report_iframe.html"))
     assert not roster_missing(no_form)
+
+
+PREDRAFT = "team_60014_predraft.html"  # a roto league before its offline draft (#175)
+
+
+def test_a_league_that_hasnt_drafted_shows_the_pre_draft_view_not_a_broken_page():
+    html = live("roto", PREDRAFT)
+    assert "Your team will include the following roster positions:" in html
+    assert roster_missing(html) and not_drafted(html)
+    with pytest.raises(ParseError, match="statTable0"):
+        parse_team_page(html, "60014", "7", date(2026, 12, 6), WARSAW)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [("roto", "error_report_iframe.html")]
+    + [("roto", p.name) for p in sorted((LIVE / "roto/live").glob("team_*.html"))]
+    + [("h2h", p.name) for p in sorted((LIVE / "h2h/live").glob("team_*.html"))],
+)
+def test_only_the_pre_draft_view_reads_as_not_drafted(page):
+    account, name = page
+    assert not_drafted(live(account, name)) == (name == PREDRAFT)
+
+
+def test_a_roster_table_beside_a_pre_draft_message_is_a_drafted_team():
+    table = '<table class="Table-plain'
+    html = live("roto", "team_1801.html").replace(
+        table, f'<section id="predraft-message"></section>{table}', 1
+    )
+    assert "predraft-message" in html and not not_drafted(html)
 
 
 # --- available players and the add/drop page (roto, 2026-12-02) -----------------

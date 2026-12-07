@@ -360,6 +360,18 @@ def roster_missing(html: str) -> bool:
     return LexborHTMLParser(html).css_first("table#statTable0") is None
 
 
+def not_drafted(html: str) -> bool:
+    """True for the team page of a league that hasn't drafted yet: no roster table, and in
+    its place Yahoo's pre-draft view (``section#predraft-message``: the roster positions to
+    come and the pre-draft rankings link). Not a broken load: there is no lineup to set
+    until the draft, so the caller neither reloads it nor fails."""
+    tree = LexborHTMLParser(html)
+    return (
+        tree.css_first("table#statTable0") is None
+        and tree.css_first("section#predraft-message") is not None
+    )
+
+
 def parse_team_page(
     html: str, league_id: str, team_id: str, page_date: date, local_tz: ZoneInfo
 ) -> TeamPage:
